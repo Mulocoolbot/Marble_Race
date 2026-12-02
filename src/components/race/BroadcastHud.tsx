@@ -22,6 +22,7 @@ import type { LiveWeatherType } from '../../racing3d/weatherSystem';
 import type { CountryCode } from '../../types/tournament';
 import { LogoLoadingScreen } from '../brand/LogoLoadingScreen';
 import { LogoWipeTransition } from '../brand/LogoWipeTransition';
+import { RecordingControls } from '../RecordingControls';
 import { AudioControlsBar } from './AudioControlsBar';
 import { BroadcastBannerOverlay } from './BroadcastBannerOverlay';
 import { BroadcastLeaderboard } from './BroadcastLeaderboard';
@@ -36,6 +37,9 @@ export interface BroadcastHudProps {
   readonly racerRoster?: Readonly<Record<CountryCode, string>>;
   readonly track?: TrackBlueprint;
   readonly weather?: LiveWeatherType;
+  readonly recordingEventLabel?: string;
+  readonly getRecordingCanvas?: () => HTMLCanvasElement | null;
+  readonly getRecordingAudioStream?: () => MediaStream | null;
   readonly onExitArena: () => void;
   readonly onToggleMute: () => void;
   readonly onChangeVolumes: (partial: Partial<AudioChannelVolumes>) => void;
@@ -79,6 +83,9 @@ export function BroadcastHud({
   racerRoster,
   track,
   weather = 'clear',
+  recordingEventLabel = 'Live_Race',
+  getRecordingCanvas,
+  getRecordingAudioStream,
   onExitArena,
   onToggleMute,
   onChangeVolumes,
@@ -195,6 +202,17 @@ export function BroadcastHud({
                       )}
                     </span>
                   </span>
+                  {getRecordingCanvas && (
+                    <div className="pointer-events-auto">
+                      <RecordingControls
+                        variant="race_hud"
+                        eventLabel={recordingEventLabel}
+                        disabled={engineStatus !== 'ready'}
+                        getCanvas={getRecordingCanvas}
+                        getAudioStream={getRecordingAudioStream}
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
 

@@ -12,6 +12,10 @@ import {
   missingFirebaseEnvKeys as defaultMissingFirebaseEnvKeys,
 } from '../services/firebase';
 import {
+  createE2eMockStoreDeps,
+  isE2eMockModeEnabled,
+} from '../services/e2eMockProvider';
+import {
   deleteSlot as defaultDeleteSlot,
   listUserSlots as defaultListUserSlots,
   loadSlot as defaultLoadSlot,
@@ -35,17 +39,23 @@ import type {
 export * from './types';
 
 function resolveStoreDeps(deps: GameStoreDeps): ResolvedGameStoreDeps {
+  const mockDefaults = isE2eMockModeEnabled() ? createE2eMockStoreDeps() : {};
   return {
-    configured: deps.isFirebaseConfigured ?? defaultIsFirebaseConfigured,
-    configError: deps.firebaseConfigError ?? defaultFirebaseConfigError,
-    missingKeys: deps.missingEnvKeys ?? defaultMissingFirebaseEnvKeys,
-    subscribeAuth: deps.subscribeAuthState ?? defaultSubscribeAuthState,
-    googleLogin: deps.signInWithGoogle ?? defaultSignInWithGoogle,
-    logout: deps.signOutUser ?? defaultSignOutUser,
-    fetchSlots: deps.listUserSlots ?? defaultListUserSlots,
-    fetchSlotPayload: deps.loadSlot ?? defaultLoadSlot,
-    persistSlot: deps.saveSlot ?? defaultSaveSlot,
-    removeSlot: deps.deleteSlot ?? defaultDeleteSlot,
+    configured:
+      deps.isFirebaseConfigured ?? mockDefaults.isFirebaseConfigured ?? defaultIsFirebaseConfigured,
+    configError:
+      deps.firebaseConfigError ?? mockDefaults.firebaseConfigError ?? defaultFirebaseConfigError,
+    missingKeys:
+      deps.missingEnvKeys ?? mockDefaults.missingEnvKeys ?? defaultMissingFirebaseEnvKeys,
+    subscribeAuth:
+      deps.subscribeAuthState ?? mockDefaults.subscribeAuthState ?? defaultSubscribeAuthState,
+    googleLogin:
+      deps.signInWithGoogle ?? mockDefaults.signInWithGoogle ?? defaultSignInWithGoogle,
+    logout: deps.signOutUser ?? mockDefaults.signOutUser ?? defaultSignOutUser,
+    fetchSlots: deps.listUserSlots ?? mockDefaults.listUserSlots ?? defaultListUserSlots,
+    fetchSlotPayload: deps.loadSlot ?? mockDefaults.loadSlot ?? defaultLoadSlot,
+    persistSlot: deps.saveSlot ?? mockDefaults.saveSlot ?? defaultSaveSlot,
+    removeSlot: deps.deleteSlot ?? mockDefaults.deleteSlot ?? defaultDeleteSlot,
     raceAdapter: deps.raceAdapter ?? createMockRaceAdapter(),
   };
 }

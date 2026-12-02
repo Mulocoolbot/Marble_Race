@@ -1,5 +1,6 @@
 import type { CameraPovMode } from '../racing3d/cameraManager';
 import type { WeatherPhysicsState } from '../racing3d/weatherSystem';
+import { getAudioMasterBus } from './audioMasterBus';
 
 export const DEFAULT_MASTER_GAIN = 1.0;
 export const DEFAULT_COMMENTATOR_GAIN = 1.0;
@@ -79,15 +80,6 @@ export function clampMarbleSfxGain(value: number): number {
   return Math.max(MIN_MARBLE_SFX_GAIN, Math.min(MAX_MARBLE_SFX_GAIN, value));
 }
 
-function getAudioContextCtor(): (new () => AudioContext) | null {
-  const g = globalThis as typeof globalThis & {
-    webkitAudioContext?: new () => AudioContext;
-  };
-  if (typeof g.AudioContext === 'function') return g.AudioContext;
-  if (typeof g.webkitAudioContext === 'function') return g.webkitAudioContext;
-  return null;
-}
-
 function createPinkNoiseBuffer(ctx: AudioContext, seconds = 2.0): AudioBuffer {
   const length = Math.max(1024, Math.floor(ctx.sampleRate * seconds));
   const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
@@ -138,44 +130,32 @@ function getPovMarbleProximityFactor(pov: CameraPovMode): number {
   }
 }
 
-let pendingPrimedContext: AudioContext | null = null;
-
 /**
- * Synchronously creates and resumes an AudioContext inside a user click gesture
- * (e.g. clicking "Launch Live 3D Race") so the race arena starts unlocked.
+ * Synchronously creates and resumes the shared AudioMasterBus AudioContext inside
+ * a user click gesture (e.g. clicking "Launch Live 3D Race") so the race arena starts unlocked.
  */
 export function primeRaceAudioOnGesture(): void {
-  const Ctor = getAudioContextCtor();
-  if (!Ctor) return;
-  try {
-    if (!pendingPrimedContext || pendingPrimedContext.state === 'closed') {
-      pendingPrimedContext = new Ctor();
-    }
-    if (pendingPrimedContext.state === 'suspended') {
-      void pendingPrimedContext.resume().catch(() => {});
-    }
-  } catch {
-    pendingPrimedContext = null;
-  }
+  getAudioMasterBus().primeOnGesture();
 }
 
-function consumePrimedContext(Ctor: new () => AudioContext): AudioContext {
-  if (pendingPrimedContext && pendingPrimedContext.state !== 'closed') {
-    const adopted = pendingPrimedContext;
-    pendingPrimedContext = null;
-    return adopted;
+function disconnectSafe(nodes: readonly (AudioNode | null | undefined)[]): void {
+  for (const node of nodes) {
+    if (!node) continue;
+    try {
+      node.disconnect();
+    } catch {
+      // ignore already disconnected nodes
+    }
   }
-  pendingPrimedContext = null;
-  return new Ctor();
 }
 
 export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): RaceAudioEngine {
-  const Ctor = getAudioContextCtor();
-  const supported = Ctor !== null;
+  const masterBus = getAudioMasterBus();
+  const consumerToken = {};
+  const supported = masterBus.isSupported();
 
   let ctx: AudioContext | null = null;
   let compressorNode: DynamicsCompressorNode | null = null;
-  let mediaStreamDest: MediaStreamAudioDestinationNode | null = null;
   let masterGain: GainNode | null = null;
   let commentatorGain: GainNode | null = null;
   let crowdGain: GainNode | null = null;
@@ -219,7 +199,7 @@ export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): Rac
   const applyGains = (): void => {
     if (!ctx || !masterGain || !commentatorGain || !crowdGain || !marbleSfxGain) return;
     const now = ctx.currentTime;
-    const effectiveMaster = muted ? 0 : volumes.master;
+    const effectiveMaster = muted || paused ? 0 : volumes.master;
     masterGain.gain.setTargetAtTime(effectiveMaster, now, 0.04);
     commentatorGain.gain.setTargetAtTime(volumes.commentator, now, 0.04);
     crowdGain.gain.setTargetAtTime(volumes.crowd, now, 0.05);
@@ -227,18 +207,40 @@ export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): Rac
   };
 
   const ensureGraph = (): boolean => {
-    if (disposed || !Ctor) return false;
-    if (ctx) return true;
+    if (disposed || !supported) return false;
+    const sharedCtx = masterBus.getContext();
+    const masterInput = masterBus.getInputNode();
+    if (!sharedCtx || !masterInput) {
+      ctx = null;
+      return false;
+    }
+    if (ctx === sharedCtx && masterGain && compressorNode) return true;
+    if (ctx && ctx !== sharedCtx) {
+      disconnectSafe([
+        masterGain,
+        compressorNode,
+        commentatorGain,
+        crowdGain,
+        crowdDuckGain,
+        marbleSfxGain,
+        marbleRollGain,
+        marbleRollFilter,
+        weatherGain,
+        crowdBedFilter,
+      ]);
+      masterGain = null;
+      compressorNode = null;
+    }
 
     try {
-      ctx = consumePrimedContext(Ctor);
+      ctx = sharedCtx;
       const compressor = ctx.createDynamicsCompressor();
       compressor.threshold.value = -12;
       compressor.knee.value = 18;
       compressor.ratio.value = 4;
       compressor.attack.value = 0.005;
       compressor.release.value = 0.18;
-      compressor.connect(ctx.destination);
+      compressor.connect(masterInput);
       compressorNode = compressor;
 
       masterGain = ctx.createGain();
@@ -316,6 +318,7 @@ export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): Rac
       activeSources.push(rollSource);
 
       applyGains();
+      masterBus.acquireConsumer(consumerToken);
       return true;
     } catch {
       ctx = null;
@@ -466,13 +469,8 @@ export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): Rac
 
     getMasterAudioStream() {
       if (disposed) return null;
-      if (!ensureGraph() || !ctx || !compressorNode) return null;
-      if (typeof ctx.createMediaStreamDestination !== 'function') return null;
-      if (!mediaStreamDest) {
-        mediaStreamDest = ctx.createMediaStreamDestination();
-        compressorNode.connect(mediaStreamDest);
-      }
-      return mediaStreamDest.stream;
+      if (!ensureGraph()) return null;
+      return masterBus.getAudioStream();
     },
 
     triggerCrowdReaction(kind) {
@@ -668,12 +666,7 @@ export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): Rac
 
     setPaused(nextPaused) {
       paused = nextPaused;
-      if (!ctx) return;
-      if (nextPaused && ctx.state === 'running') {
-        void ctx.suspend().catch(() => {});
-      } else if (!nextPaused && unlocked && ctx.state === 'suspended') {
-        void ctx.resume().catch(() => {});
-      }
+      applyGains();
     },
 
     dispose() {
@@ -689,12 +682,30 @@ export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): Rac
         }
       }
       activeSources.length = 0;
-      mediaStreamDest = null;
+      disconnectSafe([
+        masterGain,
+        compressorNode,
+        commentatorGain,
+        crowdGain,
+        crowdDuckGain,
+        marbleSfxGain,
+        marbleRollGain,
+        marbleRollFilter,
+        weatherGain,
+        crowdBedFilter,
+      ]);
+      masterGain = null;
       compressorNode = null;
-      if (ctx) {
-        void ctx.close().catch(() => {});
-        ctx = null;
-      }
+      commentatorGain = null;
+      crowdGain = null;
+      crowdDuckGain = null;
+      marbleSfxGain = null;
+      marbleRollGain = null;
+      marbleRollFilter = null;
+      weatherGain = null;
+      crowdBedFilter = null;
+      ctx = null;
+      masterBus.releaseConsumer(consumerToken);
     },
   };
 }

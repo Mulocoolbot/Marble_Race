@@ -12,10 +12,12 @@ import {
   type RacerSeasonStats,
 } from '../audio/commentatorEngine';
 import { getAnthemEngine } from '../audio/anthemEngine';
+import { getAudioMasterBus } from '../audio/audioMasterBus';
 import type { NeuralTtsLoadProgress } from '../audio/neuralTtsEngine';
 import type { AudioChannelVolumes } from '../audio/raceAudioEngine';
 import { BroadcastHud } from '../components/race/BroadcastHud';
 import type { RaceExecutionRequest } from '../engine/raceAdapter';
+import { getVideoRecorder } from '../services/videoRecorder';
 import {
   createLiveRaceEngine,
   type LiveHudSnapshot,
@@ -153,6 +155,7 @@ export default function LiveRacePage({
       onRaceComplete: (result) => {
         if (abortController.signal.aborted || submittedRef.current) return;
         submittedRef.current = true;
+        void getVideoRecorder().handleRaceCompleted();
         submitTimerRef.current = window.setTimeout(() => {
           onSubmitResult(result);
         }, 1200);
@@ -189,6 +192,7 @@ export default function LiveRacePage({
     };
     const handlePageHide = () => {
       cancelGlobalSpeechSynthesis();
+      getVideoRecorder().abortAndReleaseStreams();
       engineRef.current?.dispose();
       engineRef.current = null;
     };
@@ -211,6 +215,15 @@ export default function LiveRacePage({
       if (submitTimerRef.current !== null) {
         window.clearTimeout(submitTimerRef.current);
         submitTimerRef.current = null;
+      }
+      const recorder = getVideoRecorder();
+      const recState = recorder.getState();
+      if (recState.mode === 'race_canvas') {
+        if (recState.status === 'recording') {
+          void recorder.stopRecording();
+        } else if (recState.status === 'starting') {
+          recorder.abortAndReleaseStreams();
+        }
       }
       engineRef.current?.dispose();
       engineRef.current = null;
@@ -247,6 +260,18 @@ export default function LiveRacePage({
     cancelGlobalSpeechSynthesis();
     onCancel();
   }, [onCancel]);
+
+  const getRecordingCanvas = useCallback(
+    () => viewportRef.current?.querySelector('canvas') ?? null,
+    [],
+  );
+
+  const getRecordingAudioStream = useCallback(
+    () => engineRef.current?.getMasterAudioStream() ?? getAudioMasterBus().getAudioStream(),
+    [],
+  );
+
+  const recordingEventLabel = `Round${request.race.globalRound}_${track.id}`;
 
   const snapshot = hud?.telemetry ?? null;
   const flagBadgeClass =
@@ -325,6 +350,9 @@ export default function LiveRacePage({
         racerRoster={request.racerRoster}
         track={track}
         weather={liveWeather}
+        recordingEventLabel={recordingEventLabel}
+        getRecordingCanvas={getRecordingCanvas}
+        getRecordingAudioStream={getRecordingAudioStream}
         onExitArena={handleExitArena}
         onToggleMute={handleToggleMute}
         onChangeVolumes={handleChangeVolumes}

@@ -1,6 +1,7 @@
 import { LogOut, Music, Radio, User, Volume2, VolumeX } from 'lucide-react';
 import type { AuthUser } from '../services/authService';
 import { MarbleGpLogo } from './brand/MarbleGpLogo';
+import { RecordingControls } from './RecordingControls';
 
 export interface AppHeaderProps {
   readonly user: AuthUser | null;
@@ -8,6 +9,7 @@ export interface AppHeaderProps {
   readonly authBusy: boolean;
   readonly anthemMuted?: boolean;
   readonly anthemVolume?: number;
+  readonly recordingEventLabel?: string;
   readonly onToggleAnthemMute?: () => void;
   readonly onChangeAnthemVolume?: (volume: number) => void;
   readonly onGoHome: () => void;
@@ -21,6 +23,7 @@ export function AppHeader({
   authBusy,
   anthemMuted = false,
   anthemVolume = 0.55,
+  recordingEventLabel = 'Full_Event',
   onToggleAnthemMute,
   onChangeAnthemVolume,
   onGoHome,
@@ -59,6 +62,8 @@ export function AppHeader({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <RecordingControls variant="header" eventLabel={recordingEventLabel} />
+
           {onToggleAnthemMute && (
             <div className="flex items-center gap-2 rounded-xl border border-[#242A36] bg-[#11141B] px-2 py-1">
               <button

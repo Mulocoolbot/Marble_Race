@@ -1,3 +1,5 @@
+import { getAudioMasterBus } from './audioMasterBus';
+
 export const MENU_ANTHEM_BPM = 124;
 export const OPENING_SEQUENCE_BPM = 128;
 export const OPENING_TOTAL_BEATS = 24;
@@ -107,15 +109,6 @@ export function getOpeningSceneForBeat(beatIndex: number): number {
   return OPENING_SCENES.length - 1;
 }
 
-function getAudioContextCtor(): (new () => AudioContext) | null {
-  const g = globalThis as typeof globalThis & {
-    webkitAudioContext?: new () => AudioContext;
-  };
-  if (typeof g.AudioContext === 'function') return g.AudioContext;
-  if (typeof g.webkitAudioContext === 'function') return g.webkitAudioContext;
-  return null;
-}
-
 function createWhiteNoiseBuffer(ctx: AudioContext, seconds = 0.5): AudioBuffer {
   const length = Math.max(512, Math.floor(ctx.sampleRate * seconds));
   const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
@@ -138,8 +131,9 @@ function disconnectSafe(nodes: readonly (AudioNode | null | undefined)[]): void 
 }
 
 export function createAnthemEngine(): AnthemEngine {
-  const Ctor = getAudioContextCtor();
-  const supported = Ctor !== null;
+  const masterBus = getAudioMasterBus();
+  const consumerToken = {};
+  const supported = masterBus.isSupported();
 
   let ctx: AudioContext | null = null;
   let volumeGain: GainNode | null = null;
@@ -258,10 +252,22 @@ export function createAnthemEngine(): AnthemEngine {
   };
 
   const ensureGraph = (): boolean => {
-    if (disposed || !Ctor) return false;
-    if (ctx) return true;
+    if (disposed || !supported) return false;
+    const sharedCtx = masterBus.getContext();
+    const masterInput = masterBus.getInputNode();
+    if (!sharedCtx || !masterInput) {
+      ctx = null;
+      return false;
+    }
+    if (ctx === sharedCtx && busInput && volumeGain && fadeGain) return true;
+    if (ctx && ctx !== sharedCtx) {
+      disconnectSafe([busInput, volumeGain, fadeGain]);
+      busInput = null;
+      volumeGain = null;
+      fadeGain = null;
+    }
     try {
-      ctx = new Ctor();
+      ctx = sharedCtx;
       const compressor = ctx.createDynamicsCompressor();
       compressor.threshold.value = -14;
       compressor.knee.value = 18;
@@ -277,10 +283,11 @@ export function createAnthemEngine(): AnthemEngine {
 
       compressor.connect(volumeGain);
       volumeGain.connect(fadeGain);
-      fadeGain.connect(ctx.destination);
+      fadeGain.connect(masterInput);
 
       busInput = compressor;
       noiseBuffer = createWhiteNoiseBuffer(ctx, 0.4);
+      masterBus.acquireConsumer(consumerToken);
       if (ctx.state === 'running') {
         unlocked = true;
       }
@@ -758,14 +765,13 @@ export function createAnthemEngine(): AnthemEngine {
       listeners.clear();
       playing = false;
       mode = 'idle';
-      if (ctx) {
-        void ctx.close().catch(() => {});
-        ctx = null;
-      }
+      disconnectSafe([busInput, volumeGain, fadeGain]);
+      ctx = null;
       busInput = null;
       volumeGain = null;
       fadeGain = null;
       noiseBuffer = null;
+      masterBus.releaseConsumer(consumerToken);
     },
   };
 }

@@ -1,3 +1,4 @@
+import { getAudioMasterBus } from './audioMasterBus';
 import {
   createBrowserSpeechSink,
   type CommentatorSpeechSink,
@@ -589,6 +590,49 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
     }
 
     initPromise = (async () => {
+      // Deterministic lightweight neural voice synthesis in Playwright E2E mode
+      // so headless Chromium exercises real Web Audio PCM routing without downloading 80MB weights.
+      if (
+        import.meta.env.VITE_E2E_MOCK_AUTH === 'true' &&
+        !useCustomLoader &&
+        typeof options.workerFactory !== 'function'
+      ) {
+        const steps: readonly { readonly pct: number; readonly msg: string; readonly delayMs: number }[] = [
+          { pct: 25, msg: 'Loading Kokoro-82M (WASM Q8)...', delayMs: 500 },
+          { pct: 70, msg: 'Warming neural voice pipeline...', delayMs: 600 },
+        ];
+        for (const step of steps) {
+          if (disposed || signal?.aborted) return currentProgress;
+          emitProgress(
+            {
+              status: 'loading',
+              backend: 'wasm',
+              progressPercent: step.pct,
+              message: step.msg,
+            },
+            extraListener,
+          );
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, step.delayMs);
+          });
+        }
+        if (disposed || signal?.aborted) return currentProgress;
+        instance = {
+          generate: async () => ({
+            audio: new Float32Array(2400),
+            sampling_rate: 24000,
+          }),
+        };
+        const readyProgress: NeuralTtsLoadProgress = {
+          status: 'ready',
+          backend: 'wasm',
+          progressPercent: 100,
+          message: 'Kokoro-82M Neural Voice active (WASM)',
+        };
+        emitProgress(readyProgress, extraListener);
+        return readyProgress;
+      }
+
       const preferWebGpu = options.preferWebGpu ?? true;
       const hasWebGpu = preferWebGpu ? await detectWebGpuSupport() : false;
       const hasWasm = detectWasmSupport();
@@ -757,16 +801,10 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
     speechOptions?: SpeechSynthesisOptions,
   ): void => {
     const audioEngine = options.audioEngine;
-    if (!audioEngine) {
-      fallbackSink.speak(text, volume, finish, speechOptions);
-      return;
-    }
+    const handle = audioEngine
+      ? audioEngine.playCommentatorPcm(generated.audio, generated.sampling_rate, finish)
+      : getAudioMasterBus().playPcm(generated.audio, generated.sampling_rate, volume, finish);
 
-    const handle = audioEngine.playCommentatorPcm(
-      generated.audio,
-      generated.sampling_rate,
-      finish,
-    );
     if (!handle) {
       fallbackSink.speak(text, volume, finish, speechOptions);
       return;
@@ -834,7 +872,7 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
         return;
       }
 
-      if (status === 'ready' && instance && options.audioEngine) {
+      if (status === 'ready' && instance && (options.audioEngine || getAudioMasterBus().isSupported())) {
         const tts = instance;
         void tts
           .generate(text, { voice, speed })

@@ -1,6 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { getAnthemEngine } from './audio/anthemEngine';
+import { getVideoRecorder } from './services/videoRecorder';
 import { AppHeader } from './components/AppHeader';
 import { AuthModal } from './components/AuthModal';
 import { LogoLoadingScreen } from './components/brand/LogoLoadingScreen';
@@ -131,6 +132,7 @@ export function App() {
 
     const handlePageHide = () => {
       anthemEngine.stop();
+      getVideoRecorder().abortAndReleaseStreams();
     };
 
     const handleVisibilityChange = () => {
@@ -443,6 +445,10 @@ export function App() {
           ? STAGE_LABELS[activeStage].toUpperCase()
           : VIEW_TRANSITION_LABELS[ui.currentView];
 
+  const recordingEventLabel = season.activeSeasonName
+    ? `${season.activeSeasonName}_${ui.currentView}`
+    : `MarbleGP_${ui.currentView}`;
+
   return (
     <div className="mgp-carbon-canvas flex min-h-screen flex-col bg-[#0A0C10] text-[#F4F6FA]">
       <LogoWipeTransition
@@ -457,6 +463,7 @@ export function App() {
         authBusy={auth.authBusy}
         anthemMuted={anthemState.muted}
         anthemVolume={anthemState.volume}
+        recordingEventLabel={recordingEventLabel}
         onToggleAnthemMute={handleToggleAnthemMute}
         onChangeAnthemVolume={handleChangeAnthemVolume}
         onGoHome={handleGoHome}

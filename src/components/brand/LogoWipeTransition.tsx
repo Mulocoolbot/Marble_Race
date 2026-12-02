@@ -40,7 +40,9 @@ export function LogoWipeTransition({
     if (prevKeyRef.current === triggerKey) {
       return;
     }
+    const previousKey = prevKeyRef.current;
     prevKeyRef.current = triggerKey;
+    let completed = false;
 
     setPhase('in');
 
@@ -53,6 +55,7 @@ export function LogoWipeTransition({
     }, outAt);
 
     const endTimer = window.setTimeout(() => {
+      completed = true;
       setPhase('idle');
       onCompleteRef.current?.();
     }, safeDuration);
@@ -61,6 +64,9 @@ export function LogoWipeTransition({
       window.clearTimeout(holdTimer);
       window.clearTimeout(outTimer);
       window.clearTimeout(endTimer);
+      if (!completed) {
+        prevKeyRef.current = previousKey;
+      }
     };
   }, [holdAt, outAt, safeDuration, triggerKey]);
 
