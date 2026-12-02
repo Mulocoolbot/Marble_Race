@@ -1,5 +1,11 @@
 import * as THREE from 'three';
 import type { CountryCode } from '../types/tournament';
+import {
+  createCameraDirector,
+  getBroadcastPovBadge,
+  type CameraDirector,
+  type DirectorShotReason,
+} from './cameraDirector';
 import type { MarbleTransformSnapshot, RaceTelemetrySnapshot } from './raceController';
 import {
   createReplayBuffer,
@@ -46,6 +52,8 @@ export interface ActiveIncidentInfo {
 
 export interface CameraFocusContext {
   readonly activePov: CameraPovMode;
+  readonly broadcastBadge: string;
+  readonly directorReason?: DirectorShotReason;
   readonly isReplayActive: boolean;
   readonly replayProgress: number;
   readonly pipVisible: boolean;
@@ -81,6 +89,7 @@ export interface CameraManagerOptions {
   readonly height: number;
   readonly replayCapacity?: number;
   readonly autoReplayOnIncident?: boolean;
+  readonly enableAutoDirector?: boolean;
 }
 
 export interface CameraManagerUpdateInput {
@@ -237,12 +246,16 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
     (sampled.bounds.min[2] + sampled.bounds.max[2]) * 0.5,
   );
 
-  let mode: CameraPovMode = 'follow_leader';
-  let previousMode: CameraPovMode = 'follow_leader';
+  let mode: CameraPovMode = options.enableAutoDirector ? 'drone' : 'follow_leader';
+  let previousMode: CameraPovMode = mode;
   let selectedRacerCode: CountryCode | null = null;
   let autoReplayEnabled = options.autoReplayOnIncident ?? true;
   let pipVisible = true;
   let pipCorner: PipCorner = 'bottom-right';
+  const director: CameraDirector | null = options.enableAutoDirector ? createCameraDirector() : null;
+  let directorReason: DirectorShotReason | undefined;
+  let directorStartMs: number | null = null;
+  let pendingIncident: ActiveIncidentInfo | null = null;
 
   // Replay playback state
   let replayActive = false;
@@ -503,12 +516,19 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
   const buildFocusContext = (): CameraFocusContext => {
     const snapshot = latestSnapshot;
     const leader = snapshot ? getLeaderTransform(snapshot, latestTransforms) : undefined;
-    const sampleT = leader?.sampleT ?? sampled.startFinishGate.t;
+    const effectivePov: CameraPovMode =
+      snapshot?.phase === 'TRACK_INTRO' ? 'drone' : mode;
+    const targetTr =
+      selectedRacerCode &&
+      (effectivePov === 'racer_3rd_person' || effectivePov === 'trackside')
+        ? latestTransforms.find((t) => t.code === selectedRacerCode) ?? leader
+        : leader;
+    const sampleT = targetTr?.sampleT ?? sampled.startFinishGate.t;
     const sample = samplePointAtT(sampled, sampleT);
     const activeMount = tracksideMounts.find((m) => m.id === activeMountId) ?? null;
 
     let focusedCode: CountryCode | null = leader?.code ?? null;
-    if (mode === 'racer_3rd_person' && selectedRacerCode) {
+    if ((effectivePov === 'racer_3rd_person' || effectivePov === 'trackside') && selectedRacerCode) {
       focusedCode = selectedRacerCode;
     } else if (replayActive && activeIncident?.primaryCode) {
       focusedCode = activeIncident.primaryCode;
@@ -520,7 +540,9 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
       : 0;
 
     return {
-      activePov: mode,
+      activePov: effectivePov,
+      broadcastBadge: getBroadcastPovBadge(effectivePov, replayActive),
+      directorReason,
       isReplayActive: replayActive,
       replayProgress,
       pipVisible: replayActive && pipVisible,
@@ -532,7 +554,7 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
         checkpointIndex: snapshot?.leaderboard[0]?.checkpointIndex ?? 0,
         slopeZone: sample.slopeZone,
         inConveyorZone: sampleT > 0.94,
-        mountRole: mode === 'trackside' ? (activeMount?.role ?? null) : null,
+        mountRole: effectivePov === 'trackside' ? (activeMount?.role ?? null) : null,
       },
       activeIncident: replayActive ? activeIncident : latestIncident,
     };
@@ -617,6 +639,13 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
         incident.kind === 'dnf_stuck' ||
         incident.kind === 'red_flag';
 
+      if (director) {
+        if (isUrgent || incident.kind === 'collision') {
+          pendingIncident = incident;
+        }
+        return;
+      }
+
       if (
         autoReplayEnabled &&
         !replayActive &&
@@ -655,6 +684,45 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
           endReplaySession();
         } else {
           sampledReplayFrame = replayBuffer.sampleAtTime(replayCursorSec);
+        }
+      }
+
+      if (director) {
+        if (directorStartMs === null) {
+          directorStartMs = wallNowMs;
+        }
+        const elapsedSec = Math.max(0, (wallNowMs - directorStartMs) / 1000);
+        const decision = director.evaluate({
+          nowSec: elapsedSec,
+          phase: snapshot.phase,
+          raceClockSec: snapshot.raceClockSec,
+          phaseClockSec: snapshot.phaseClockSec,
+          leaderCompletedLaps: snapshot.leaderCompletedLaps,
+          totalLaps: snapshot.totalLaps,
+          leaderSampleT: leader?.sampleT ?? sampled.startFinishGate.t,
+          leaderboard: snapshot.leaderboard,
+          isReplayActive: replayActive,
+          replayAvailable: replayBuffer.getDurationSec() >= 1.2,
+          hasPendingIncident: pendingIncident !== null,
+          activeIncident: pendingIncident ?? activeIncident ?? latestIncident,
+        });
+        directorReason = decision.reason;
+
+        if (decision.shouldTriggerReplay && autoReplayEnabled && !replayActive) {
+          pipVisible = true;
+          const started = startReplaySession(decision.incident ?? pendingIncident);
+          pendingIncident = null;
+          if (!started && decision.targetRacerCode) {
+            selectedRacerCode = decision.targetRacerCode;
+            mode = 'trackside';
+          }
+        } else if (!replayActive) {
+          if (pendingIncident && snapshot.phase === 'RACING_10_LAPS' && !decision.shouldTriggerReplay) {
+            pendingIncident = null;
+          }
+          mode = decision.pov;
+          previousMode = decision.pov;
+          selectedRacerCode = decision.targetRacerCode;
         }
       }
 
@@ -812,13 +880,17 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
         mainCamera.position.copy(smoothMainPos);
         mainCamera.lookAt(smoothMainLook);
       } else if (mode === 'trackside') {
-        const mount = chooseTracksideMount(snapshot, leader, dt);
+        const focusTarget =
+          (selectedRacerCode ? transforms.find((t) => t.code === selectedRacerCode) : undefined) ??
+          leader;
+        const focusPos = focusTarget?.position ?? leaderPos;
+        const mount = chooseTracksideMount(snapshot, focusTarget, dt);
         if (mount) {
           smoothMainPos.copy(mount.position);
           tmpDesiredLook.set(
-            leaderPos[0] * 0.7 + mount.lookAt.x * 0.3,
-            leaderPos[1] * 0.7 + mount.lookAt.y * 0.3,
-            leaderPos[2] * 0.7 + mount.lookAt.z * 0.3,
+            focusPos[0] * 0.7 + mount.lookAt.x * 0.3,
+            focusPos[1] * 0.7 + mount.lookAt.y * 0.3,
+            focusPos[2] * 0.7 + mount.lookAt.z * 0.3,
           );
           smoothMainLook.lerp(tmpDesiredLook, dampAlpha(6.5, dt));
           setCameraFovIfChanged(mainCamera, mount.fov);
@@ -954,6 +1026,9 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
       replayCooldownUntilSec = -999;
       latestIncident = null;
       activeIncident = null;
+      pendingIncident = null;
+      director?.reset();
+      directorStartMs = null;
     },
   };
 }

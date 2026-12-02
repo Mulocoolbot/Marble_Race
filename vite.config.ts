@@ -4,6 +4,9 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  worker: {
+    format: 'es',
+  },
   build: {
     rolldownOptions: {
       output: {
@@ -29,6 +32,11 @@ export default defineConfig({
               name: 'three-vendor',
               test: /node_modules\/three\//,
               priority: 22,
+            },
+            {
+              name: 'kokoro-tts-vendor',
+              test: /node_modules\/(kokoro-js|@huggingface\/transformers|onnxruntime-web|phonemizer)\//,
+              priority: 23,
             },
             {
               name: 'firebase-core',

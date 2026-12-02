@@ -1,11 +1,16 @@
 import { COUNTRY_BY_CODE } from '../data/countries';
 import type { CameraFocusContext, CameraPovMode } from '../racing3d/cameraManager';
 import type { RacePhase, RaceTelemetrySnapshot } from '../racing3d/raceController';
+import type { LiveWeatherType } from '../racing3d/weatherSystem';
 import type { CountryCode } from '../types/tournament';
+import type { KokoroVoiceId, NeuralTtsBackend } from './neuralTtsEngine';
 
 export type CommentaryPriority = 1 | 2 | 3;
 
 export type CommentaryEventKind =
+  | 'intro_welcome'
+  | 'intro_weather_analysis'
+  | 'weather_strategy'
   | 'lights_out'
   | 'red_flag'
   | 'final_lap'
@@ -18,6 +23,84 @@ export type CommentaryEventKind =
   | 'camera_incident_replay'
   | 'camera_sector_battle'
   | 'camera_pov_flavor';
+
+export type CommentatorSpeakerId = 'alex' | 'elena';
+
+export type CommentaryEmotion = 'calm' | 'analytical' | 'excited' | 'urgent' | 'explosive';
+
+export interface CommentatorPersona {
+  readonly id: CommentatorSpeakerId;
+  readonly name: string;
+  readonly role: string;
+  readonly kokoroVoice: KokoroVoiceId;
+  readonly gender: 'male' | 'female';
+  readonly accentColor: string;
+}
+
+export const COMMENTATOR_PERSONAS: Readonly<Record<CommentatorSpeakerId, CommentatorPersona>> = {
+  alex: {
+    id: 'alex',
+    name: 'Alex Mercer',
+    role: 'Lead Commentator',
+    kokoroVoice: 'am_michael',
+    gender: 'male',
+    accentColor: '#E10600',
+  },
+  elena: {
+    id: 'elena',
+    name: 'Elena Vance',
+    role: 'Trackside Analyst',
+    kokoroVoice: 'af_heart',
+    gender: 'female',
+    accentColor: '#38BDF8',
+  },
+};
+
+export interface EmotionProsodyProfile {
+  readonly emotion: CommentaryEmotion;
+  readonly speed: number;
+  readonly pitch: number;
+  readonly interLineGapMs: number;
+  readonly sentencePauseMs: number;
+}
+
+export const EMOTION_PROSODY_PROFILES: Readonly<Record<CommentaryEmotion, EmotionProsodyProfile>> = {
+  calm: {
+    emotion: 'calm',
+    speed: 0.95,
+    pitch: 0.98,
+    interLineGapMs: 600,
+    sentencePauseMs: 280,
+  },
+  analytical: {
+    emotion: 'analytical',
+    speed: 1.0,
+    pitch: 1.01,
+    interLineGapMs: 560,
+    sentencePauseMs: 240,
+  },
+  excited: {
+    emotion: 'excited',
+    speed: 1.09,
+    pitch: 1.05,
+    interLineGapMs: 480,
+    sentencePauseMs: 160,
+  },
+  urgent: {
+    emotion: 'urgent',
+    speed: 1.13,
+    pitch: 1.06,
+    interLineGapMs: 440,
+    sentencePauseMs: 120,
+  },
+  explosive: {
+    emotion: 'explosive',
+    speed: 1.18,
+    pitch: 1.1,
+    interLineGapMs: 420,
+    sentencePauseMs: 100,
+  },
+};
 
 export interface RacerSeasonStats {
   readonly rank: number;
@@ -35,26 +118,48 @@ export interface CommentaryLine {
   readonly kind: CommentaryEventKind;
   readonly pov: CameraPovMode;
   readonly focusedRacerCode: CountryCode | null;
+  readonly speaker: CommentatorSpeakerId;
+  readonly speakerName: string;
+  readonly speakerRole: string;
+  readonly emotion: CommentaryEmotion;
+  readonly speechSpeed: number;
   readonly createdAtMs: number;
 }
 
 export type VoiceFallbackReason = 'unsupported' | 'no_english_voice' | null;
 
+export interface SpeechSynthesisOptions {
+  readonly speaker: CommentatorSpeakerId;
+  readonly voiceId: KokoroVoiceId;
+  readonly gender: 'male' | 'female';
+  readonly emotion: CommentaryEmotion;
+  readonly speed: number;
+  readonly pitch: number;
+}
+
 export interface CommentatorState {
   readonly currentLine: CommentaryLine | null;
+  readonly activeSpeaker: CommentatorPersona | null;
   readonly isSpeaking: boolean;
   readonly ttsEnabled: boolean;
   readonly queueDepth: number;
   readonly voiceFallbackReason: VoiceFallbackReason;
+  readonly ttsBackend: NeuralTtsBackend;
 }
 
 export interface CommentatorSpeechSink {
   isSupported(): boolean;
-  speak(text: string, volume: number, onEnd: () => void): void;
+  speak(
+    text: string,
+    volume: number,
+    onEnd: () => void,
+    options?: SpeechSynthesisOptions,
+  ): void;
   cancel(): void;
   pause?(): void;
   resume?(): void;
   getVoiceFallbackReason?(): VoiceFallbackReason;
+  getBackend?(): NeuralTtsBackend;
   dispose?(): void;
 }
 
@@ -64,6 +169,9 @@ export interface EnqueueCommentaryInput {
   readonly kind: CommentaryEventKind;
   readonly pov: CameraPovMode;
   readonly focusedRacerCode?: CountryCode | null;
+  readonly speaker?: CommentatorSpeakerId;
+  readonly emotion?: CommentaryEmotion;
+  readonly ttlMs?: number;
   readonly dedupeKey?: string;
   readonly racerCooldownKey?: CountryCode | null;
 }
@@ -104,6 +212,9 @@ const TTL_BY_PRIORITY_MS: Readonly<Record<CommentaryPriority, number>> = {
 };
 
 const KIND_COOLDOWN_MS: Readonly<Record<CommentaryEventKind, number>> = {
+  intro_welcome: 0,
+  intro_weather_analysis: 0,
+  weather_strategy: 12000,
   lights_out: 0,
   red_flag: 0,
   final_lap: 0,
@@ -119,12 +230,72 @@ const KIND_COOLDOWN_MS: Readonly<Record<CommentaryEventKind, number>> = {
 };
 
 const RACER_P3_COOLDOWN_MS = 6500;
-const INTER_LINE_GAP_MS = 600;
 const SUBTITLE_HOLD_AFTER_SPEECH_MS = 2800;
 
-function estimateSpeechDurationMs(text: string): number {
+export function resolveEmotionProsody(emotion: CommentaryEmotion): EmotionProsodyProfile {
+  return EMOTION_PROSODY_PROFILES[emotion];
+}
+
+export function resolveDefaultSpeakerForKind(kind: CommentaryEventKind): CommentatorSpeakerId {
+  switch (kind) {
+    case 'intro_weather_analysis':
+    case 'weather_strategy':
+    case 'camera_racer_focus':
+    case 'yellow_flag_emergency':
+    case 'red_flag':
+    case 'dnf':
+    case 'camera_incident_replay':
+      return 'elena';
+    case 'intro_welcome':
+    case 'lights_out':
+    case 'lead_change':
+    case 'final_lap':
+    case 'race_winner':
+    case 'fastest_lap':
+    case 'camera_sector_battle':
+    case 'camera_pov_flavor':
+      return 'alex';
+  }
+}
+
+export function resolveDefaultEmotionForKind(kind: CommentaryEventKind): CommentaryEmotion {
+  switch (kind) {
+    case 'lights_out':
+    case 'final_lap':
+    case 'race_winner':
+      return 'explosive';
+    case 'red_flag':
+    case 'yellow_flag_emergency':
+    case 'dnf':
+      return 'urgent';
+    case 'lead_change':
+    case 'fastest_lap':
+    case 'camera_sector_battle':
+    case 'intro_welcome':
+      return 'excited';
+    case 'intro_weather_analysis':
+    case 'weather_strategy':
+    case 'camera_racer_focus':
+    case 'camera_incident_replay':
+      return 'analytical';
+    case 'camera_pov_flavor':
+      return 'calm';
+  }
+}
+
+function formatTextWithEmotionProsody(text: string, emotion: CommentaryEmotion): string {
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+  if (emotion === 'calm' || emotion === 'analytical') {
+    return trimmed.replace(/([.!?])\s+/g, '$1  ');
+  }
+  return trimmed;
+}
+
+function estimateSpeechDurationMs(text: string, speed = 1.0): number {
   const words = text.trim().split(/\s+/).filter(Boolean).length;
-  return Math.max(2200, Math.min(7200, Math.round(words * 340 + 700)));
+  const clampedSpeed = Math.max(0.8, Math.min(1.3, speed));
+  return Math.max(2000, Math.min(7600, Math.round((words * 340 + 700) / clampedSpeed)));
 }
 
 export function cancelGlobalSpeechSynthesis(): void {
@@ -157,16 +328,36 @@ export function createBrowserSpeechSink(): CommentatorSpeechSink {
 
   const resolveEnglishVoice = (
     synth: SpeechSynthesis,
+    preferredGender?: 'male' | 'female',
   ): { readonly voice: SpeechSynthesisVoice | null; readonly hasLoadedVoices: boolean } => {
     try {
       const voices = synth.getVoices();
       if (!Array.isArray(voices) || voices.length === 0) {
         return { voice: null, hasLoadedVoices: false };
       }
+      const englishVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('en'));
+      if (englishVoices.length === 0) {
+        return { voice: null, hasLoadedVoices: true };
+      }
+
+      if (preferredGender === 'female') {
+        const femaleMatch = englishVoices.find((v) =>
+          /female|samantha|victoria|karen|serena|martha|kate|emma|heart|google uk english female/i.test(
+            v.name,
+          ),
+        );
+        if (femaleMatch) return { voice: femaleMatch, hasLoadedVoices: true };
+      } else if (preferredGender === 'male') {
+        const maleMatch = englishVoices.find((v) =>
+          /male|daniel|alex|fred|oliver|george|michael|google uk english male/i.test(v.name),
+        );
+        if (maleMatch) return { voice: maleMatch, hasLoadedVoices: true };
+      }
+
       const englishVoice =
-        voices.find((v) => v.lang.toLowerCase().startsWith('en-gb')) ??
-        voices.find((v) => v.lang.toLowerCase().startsWith('en-us')) ??
-        voices.find((v) => v.lang.toLowerCase().startsWith('en')) ??
+        englishVoices.find((v) => v.lang.toLowerCase().startsWith('en-gb')) ??
+        englishVoices.find((v) => v.lang.toLowerCase().startsWith('en-us')) ??
+        englishVoices[0] ??
         null;
       return { voice: englishVoice, hasLoadedVoices: true };
     } catch {
@@ -203,25 +394,31 @@ export function createBrowserSpeechSink(): CommentatorSpeechSink {
       refreshFallbackReason();
       return fallbackReason;
     },
-    speak(text, volume, onEnd) {
+    getBackend() {
+      return getSynth() !== null && typeof SpeechSynthesisUtterance === 'function'
+        ? 'speech_synthesis'
+        : 'none';
+    },
+    speak(text, volume, onEnd, options) {
       clearTimer();
       const synth = getSynth();
+      const speed = options?.speed ?? 1.04;
       if (!synth || typeof SpeechSynthesisUtterance !== 'function') {
         fallbackReason = 'unsupported';
-        activeTimer = setTimeout(onEnd, estimateSpeechDurationMs(text));
+        activeTimer = setTimeout(onEnd, estimateSpeechDurationMs(text, speed));
         return;
       }
 
-      const { voice, hasLoadedVoices } = resolveEnglishVoice(synth);
+      const { voice, hasLoadedVoices } = resolveEnglishVoice(synth, options?.gender);
       if (hasLoadedVoices && !voice) {
         fallbackReason = 'no_english_voice';
-        activeTimer = setTimeout(onEnd, estimateSpeechDurationMs(text));
+        activeTimer = setTimeout(onEnd, estimateSpeechDurationMs(text, speed));
         return;
       }
       fallbackReason = null;
 
       if (volume <= 0.01) {
-        activeTimer = setTimeout(onEnd, estimateSpeechDurationMs(text));
+        activeTimer = setTimeout(onEnd, estimateSpeechDurationMs(text, speed));
         return;
       }
 
@@ -229,8 +426,11 @@ export function createBrowserSpeechSink(): CommentatorSpeechSink {
         synth.cancel();
         const utterance = new SpeechSynthesisUtterance(text);
         utterance.lang = 'en-US';
-        utterance.rate = 1.04;
-        utterance.pitch = 1.02;
+        utterance.rate = Math.max(0.85, Math.min(1.25, speed));
+        utterance.pitch = Math.max(
+          0.85,
+          Math.min(1.25, options?.pitch ?? (options?.gender === 'female' ? 1.08 : 0.98)),
+        );
         utterance.volume = Math.max(0, Math.min(1, volume));
         if (voice) {
           utterance.voice = voice;
@@ -246,12 +446,11 @@ export function createBrowserSpeechSink(): CommentatorSpeechSink {
 
         utterance.onend = finish;
         utterance.onerror = finish;
-        // Safety fallback timer in case browser suppresses or stalls onend
-        activeTimer = setTimeout(finish, estimateSpeechDurationMs(text) + 1800);
+        activeTimer = setTimeout(finish, estimateSpeechDurationMs(text, speed) + 1800);
         synth.speak(utterance);
       } catch {
         fallbackReason = 'unsupported';
-        activeTimer = setTimeout(onEnd, estimateSpeechDurationMs(text));
+        activeTimer = setTimeout(onEnd, estimateSpeechDurationMs(text, speed));
       }
     },
     cancel() {
@@ -315,6 +514,20 @@ function formatSectorName(slopeZone: string, inConveyor: boolean): string {
   }
 }
 
+function formatWeatherBriefing(weather: LiveWeatherType): string {
+  switch (weather) {
+    case 'rain':
+      return 'Rain is falling across the circuit, lowering track grip through the braking zones and rewarding smooth lines.';
+    case 'windy':
+      return 'Windy crosswinds are sweeping across the elevated chutes, testing marble stability on the exposed straights.';
+    case 'storm':
+      return 'Severe Storm conditions have arrived — slick surfaces, heavy gusts, and high turbulence could trigger a yellow or red flag at any moment.';
+    case 'clear':
+    default:
+      return 'Clear skies and dry track conditions mean maximum grip and blistering corner speeds right from lights out.';
+  }
+}
+
 export function createCommentatorEngine(options: CommentatorEngineOptions): CommentatorEngine {
   const nowFn = options.now ?? (() => Date.now());
   const speechSink = options.speechSink ?? createBrowserSpeechSink();
@@ -345,6 +558,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
   let prevEmergencyTarget: CountryCode | null = null;
   let prevDnfCodes = new Set<CountryCode>();
   let finalLapAnnounced = false;
+  let weatherAlertAnnounced = false;
   let prevReplayActive = false;
 
   const resolveRacerLabel = (code: CountryCode | null | undefined): string => {
@@ -354,13 +568,53 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     return racerName ? `${racerName} (${code})` : `${countryName} (${code})`;
   };
 
+  const resolveContendersHighlight = (snapshot: RaceTelemetrySnapshot): string => {
+    const statsMap = options.seasonStatsByCode;
+    const candidates =
+      snapshot.leaderboard.length > 0
+        ? snapshot.leaderboard.map((e) => e.code)
+        : snapshot.qualifyingGrid;
+
+    if (statsMap && Object.keys(statsMap).length > 0) {
+      const ranked = [...candidates]
+        .filter((code) => statsMap[code] !== undefined)
+        .sort((a, b) => (statsMap[a]!.rank ?? 999) - (statsMap[b]!.rank ?? 999));
+
+      if (ranked.length >= 2) {
+        const first = ranked[0]!;
+        const second = ranked[1]!;
+        const s1 = statsMap[first]!;
+        const s2 = statsMap[second]!;
+        return `Keep your eyes on championship leader ${resolveRacerLabel(first)} with ${s1.points} points and ${s1.wins} wins, alongside ${resolveRacerLabel(second)} (${s2.points} points).`;
+      }
+      if (ranked.length === 1) {
+        const first = ranked[0]!;
+        const s1 = statsMap[first]!;
+        return `Watch out for ${resolveRacerLabel(first)}, sitting P${s1.rank} in the standings with ${s1.points} points and ${s1.wins} wins.`;
+      }
+    }
+
+    const fallbackTop = candidates.slice(0, 2);
+    if (fallbackTop.length >= 2) {
+      return `Keep an eye on ${resolveRacerLabel(fallbackTop[0])} and ${resolveRacerLabel(fallbackTop[1])} as qualifying sets the starting grid.`;
+    }
+    if (fallbackTop.length === 1) {
+      return `Watch ${resolveRacerLabel(fallbackTop[0])} as qualifying gets underway.`;
+    }
+    return 'Every marble is hunting clean air ahead of the 1-lap qualifying sprint.';
+  };
+
   const emitState = (): void => {
+    const activeSpeaker = currentLine ? COMMENTATOR_PERSONAS[currentLine.speaker] : null;
     options.onStateChange?.({
       currentLine,
+      activeSpeaker,
       isSpeaking,
       ttsEnabled,
       queueDepth: queue.length,
       voiceFallbackReason: speechSink.getVoiceFallbackReason?.() ?? null,
+      ttsBackend:
+        speechSink.getBackend?.() ?? (speechSink.isSupported() ? 'speech_synthesis' : 'none'),
     });
   };
 
@@ -389,20 +643,39 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     }
 
     const token = ++activeSpeechToken;
+    const persona = COMMENTATOR_PERSONAS[item.line.speaker];
+    const prosody = resolveEmotionProsody(item.line.emotion);
     setSpeakingFlag(true);
-    subtitleExpiresAtMs = nowMs + estimateSpeechDurationMs(item.line.text) + SUBTITLE_HOLD_AFTER_SPEECH_MS;
+    subtitleExpiresAtMs =
+      nowMs +
+      estimateSpeechDurationMs(item.line.text, prosody.speed) +
+      SUBTITLE_HOLD_AFTER_SPEECH_MS;
     emitState();
 
     const vol = ttsEnabled ? getVolume() : 0;
-    speechSink.speak(item.line.text, vol, () => {
-      if (disposed || token !== activeSpeechToken) return;
-      const doneMs = nowFn();
-      setSpeakingFlag(false);
-      lastAnyLineEndedAtMs = doneMs;
-      nextAllowedSpeakMs = doneMs + INTER_LINE_GAP_MS;
-      subtitleExpiresAtMs = doneMs + SUBTITLE_HOLD_AFTER_SPEECH_MS;
-      emitState();
-    });
+    const spokenText = formatTextWithEmotionProsody(item.line.text, item.line.emotion);
+
+    speechSink.speak(
+      spokenText,
+      vol,
+      () => {
+        if (disposed || token !== activeSpeechToken) return;
+        const doneMs = nowFn();
+        setSpeakingFlag(false);
+        lastAnyLineEndedAtMs = doneMs;
+        nextAllowedSpeakMs = doneMs + prosody.interLineGapMs;
+        subtitleExpiresAtMs = doneMs + SUBTITLE_HOLD_AFTER_SPEECH_MS;
+        emitState();
+      },
+      {
+        speaker: persona.id,
+        voiceId: persona.kokoroVoice,
+        gender: persona.gender,
+        emotion: prosody.emotion,
+        speed: prosody.speed,
+        pitch: prosody.pitch,
+      },
+    );
   };
 
   const enqueue = (input: EnqueueCommentaryInput): boolean => {
@@ -430,6 +703,11 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
       return false;
     }
 
+    const speakerId = input.speaker ?? resolveDefaultSpeakerForKind(input.kind);
+    const persona = COMMENTATOR_PERSONAS[speakerId];
+    const emotion = input.emotion ?? resolveDefaultEmotionForKind(input.kind);
+    const prosody = resolveEmotionProsody(emotion);
+
     const line: CommentaryLine = {
       id: `comm-${++lineCounter}`,
       text: input.text,
@@ -437,6 +715,11 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
       kind: input.kind,
       pov: input.pov,
       focusedRacerCode: input.focusedRacerCode ?? null,
+      speaker: speakerId,
+      speakerName: persona.name,
+      speakerRole: persona.role,
+      emotion,
+      speechSpeed: prosody.speed,
       createdAtMs: nowMs,
     };
 
@@ -444,7 +727,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
       line,
       dedupeKey: input.dedupeKey,
       racerCooldownKey: input.racerCooldownKey ?? null,
-      expiresAtMs: nowMs + TTL_BY_PRIORITY_MS[input.priority],
+      expiresAtMs: nowMs + (input.ttlMs ?? TTL_BY_PRIORITY_MS[input.priority]),
     };
 
     // Preemption rule: P1 preempts active P2/P3; P2 preempts active P3. Never preempt equal or higher priority.
@@ -486,7 +769,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
   ): EnqueueCommentaryInput | null => {
     const leader = snapshot.leaderboard[0];
 
-    // 1. Incident Replay Focus
+    // 1. Incident Replay Focus (Elena Vance — chronological breakdown + PiP check)
     if ((focus.isReplayActive || focus.activePov === 'incident_replay') && focus.activeIncident) {
       const inc = focus.activeIncident;
       const who = resolveRacerLabel(inc.primaryCode);
@@ -510,10 +793,12 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
         pov: focus.activePov,
         focusedRacerCode: inc.primaryCode,
         racerCooldownKey: inc.primaryCode,
+        speaker: 'elena',
+        emotion: 'analytical',
       };
     }
 
-    // 2. Racer 3rd-Person Focus — use real season stats + gap + visible rival
+    // 2. Racer 3rd-Person Focus (Elena Vance — telemetry, season stats & visible rival)
     if (focus.activePov === 'racer_3rd_person' && focus.focusedRacerCode) {
       const code = focus.focusedRacerCode;
       const entry = snapshot.leaderboard.find((e) => e.code === code);
@@ -546,10 +831,12 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
         pov: focus.activePov,
         focusedRacerCode: code,
         racerCooldownKey: code,
+        speaker: 'elena',
+        emotion: 'analytical',
       };
     }
 
-    // 3. Sector / Duel Focus for Trackside, Drone, Spectator, Follow Leader
+    // 3. Sector / Duel Focus for Trackside, Drone, Spectator, Follow Leader (Alex Mercer)
     const sectorDesc = formatSectorName(
       focus.activeSector.slopeZone,
       focus.activeSector.inConveyorZone,
@@ -572,6 +859,8 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
         pov: focus.activePov,
         focusedRacerCode: aheadCode,
         racerCooldownKey: aheadCode,
+        speaker: 'alex',
+        emotion: 'excited',
       };
     }
 
@@ -595,6 +884,8 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
         pov: focus.activePov,
         focusedRacerCode: leader.code,
         racerCooldownKey: leader.code,
+        speaker: 'alex',
+        emotion: 'calm',
       };
     }
 
@@ -605,31 +896,49 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     ingestTelemetry(snapshot, focus) {
       if (disposed) return;
 
-      // Priority 2: Track Intro Welcome
+      // Priority 2: Pre-Race Opening Commentary (TRACK_INTRO) — Duo Alex Mercer + Elena Vance
       if (prevPhase !== 'TRACK_INTRO' && snapshot.phase === 'TRACK_INTRO') {
         enqueue({
-          text: `Welcome to ${options.trackName} in ${options.hostLocation}! We fly over the drops and active conveyor ahead of 1-lap qualifying.`,
+          text: `Welcome to ${options.trackName} in ${options.hostLocation}! I am Alex Mercer alongside Elena Vance as our helicopter camera sweeps across the drops and active conveyor lift ahead of qualifying!`,
           priority: 2,
-          kind: 'camera_pov_flavor',
-          pov: focus.activePov,
-          dedupeKey: 'phase:track_intro',
+          kind: 'intro_welcome',
+          pov: 'drone',
+          speaker: 'alex',
+          emotion: 'excited',
+          ttlMs: 12_000,
+          dedupeKey: 'phase:track_intro:alex',
+        });
+
+        const weatherBrief = formatWeatherBriefing(snapshot.weatherState.weather);
+        const contendersBrief = resolveContendersHighlight(snapshot);
+        enqueue({
+          text: `Thanks Alex. ${weatherBrief} ${contendersBrief}`,
+          priority: 2,
+          kind: 'intro_weather_analysis',
+          pov: 'drone',
+          speaker: 'elena',
+          emotion: 'analytical',
+          ttlMs: 14_000,
+          dedupeKey: 'phase:track_intro:elena',
         });
       }
 
-      // Priority 1: Lights Out
+      // Priority 1: Lights Out (Alex Mercer — Explosive)
       if (prevPhase === 'GRID_READY' && snapshot.phase === 'RACING_10_LAPS') {
         const pole = snapshot.qualifyingGrid[0];
         enqueue({
-          text: `Lights out and away we go at ${options.trackName}! ${resolveRacerLabel(pole)} leads the field from pole position!`,
+          text: `Lights out and away we go at ${options.trackName}! ${resolveRacerLabel(pole)} leads the charge off the grid!`,
           priority: 1,
           kind: 'lights_out',
           pov: focus.activePov,
           focusedRacerCode: pole ?? null,
+          speaker: 'alex',
+          emotion: 'explosive',
           dedupeKey: 'phase:lights_out',
         });
       }
 
-      // Priority 1: Red Flag
+      // Priority 1: Red Flag (Elena Vance — Urgent)
       if (prevPhase !== 'RED_FLAGGED' && snapshot.phase === 'RED_FLAGGED') {
         const reasonText =
           snapshot.redFlagReason === 'extreme_weather'
@@ -640,24 +949,28 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
           priority: 1,
           kind: 'red_flag',
           pov: focus.activePov,
+          speaker: 'elena',
+          emotion: 'urgent',
           dedupeKey: 'phase:red_flag',
         });
       }
 
-      // Priority 1: Race Winner
+      // Priority 1: Race Winner (Alex Mercer — Explosive)
       if (prevPhase !== 'FINISHED' && snapshot.phase === 'FINISHED') {
         const winnerCode = snapshot.result?.finishOrder[0] ?? snapshot.leaderboard[0]?.code ?? null;
         enqueue({
-          text: `Chequered flag! ${resolveRacerLabel(winnerCode)} wins at ${options.trackName} in ${options.hostLocation}!`,
+          text: `Chequered flag! ${resolveRacerLabel(winnerCode)} takes a sensational victory at ${options.trackName} in ${options.hostLocation}!`,
           priority: 1,
           kind: 'race_winner',
           pov: focus.activePov,
           focusedRacerCode: winnerCode,
+          speaker: 'alex',
+          emotion: 'explosive',
           dedupeKey: 'phase:race_winner',
         });
       }
 
-      // Priority 1: Final Lap
+      // Priority 1: Final Lap (Alex Mercer — Explosive)
       if (
         snapshot.phase === 'RACING_10_LAPS' &&
         !finalLapAnnounced &&
@@ -672,11 +985,13 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
           kind: 'final_lap',
           pov: focus.activePov,
           focusedRacerCode: leaderCode,
+          speaker: 'alex',
+          emotion: 'explosive',
           dedupeKey: 'race:final_lap',
         });
       }
 
-      // Priority 2: DNF events
+      // Priority 2: DNF events (Elena Vance — Urgent)
       for (const entry of snapshot.leaderboard) {
         if (entry.status === 'dnf' && !prevDnfCodes.has(entry.code)) {
           prevDnfCodes.add(entry.code);
@@ -691,13 +1006,15 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
               kind: 'dnf',
               pov: focus.activePov,
               focusedRacerCode: entry.code,
+              speaker: 'elena',
+              emotion: 'urgent',
               dedupeKey: `dnf:${entry.code}`,
             });
           }
         }
       }
 
-      // Priority 2: Yellow Flag + Emergency Marble
+      // Priority 2: Yellow Flag + Emergency Marble (Elena Vance — Urgent)
       const yellowNow = snapshot.flagStatus === 'YELLOW';
       const emergencyTargetNow = snapshot.emergencyMarble.active
         ? snapshot.emergencyMarble.targetCode
@@ -714,10 +1031,30 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
           kind: 'yellow_flag_emergency',
           pov: focus.activePov,
           focusedRacerCode: target,
+          speaker: 'elena',
+          emotion: 'urgent',
         });
       }
 
-      // Priority 2: New Fastest Lap
+      // Priority 2: Severe Weather Strategy Alert (Elena Vance — Analytical)
+      if (
+        snapshot.phase === 'RACING_10_LAPS' &&
+        !weatherAlertAnnounced &&
+        (snapshot.weatherState.stormSeverity >= 0.72 || snapshot.weatherState.gustIntensity >= 0.85)
+      ) {
+        weatherAlertAnnounced = true;
+        enqueue({
+          text: `Trackside weather update: ${snapshot.weatherState.weather} intensity is peaking now, cutting lateral grip across the banked corners.`,
+          priority: 2,
+          kind: 'weather_strategy',
+          pov: focus.activePov,
+          speaker: 'elena',
+          emotion: 'analytical',
+          dedupeKey: 'race:weather_alert',
+        });
+      }
+
+      // Priority 2: New Fastest Lap (Alex Mercer — Excited)
       if (
         snapshot.phase === 'RACING_10_LAPS' &&
         snapshot.fastestLapCode &&
@@ -730,11 +1067,13 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
           kind: 'fastest_lap',
           pov: focus.activePov,
           focusedRacerCode: snapshot.fastestLapCode,
+          speaker: 'alex',
+          emotion: 'excited',
           dedupeKey: `fl:${snapshot.fastestLapCode}:${snapshot.fastestLapMs}`,
         });
       }
 
-      // Priority 2: Lead Change
+      // Priority 2: Lead Change (Alex Mercer — Excited)
       const leaderCodeNow = snapshot.leaderboard[0]?.code ?? null;
       if (
         snapshot.phase === 'RACING_10_LAPS' &&
@@ -745,11 +1084,13 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
         leaderCodeNow !== prevLeaderCode
       ) {
         enqueue({
-          text: `Lead change! ${resolveRacerLabel(leaderCodeNow)} sweeps past ${resolveRacerLabel(prevLeaderCode)} to take P1!`,
+          text: `Lead change! ${resolveRacerLabel(leaderCodeNow)} sweeps past ${resolveRacerLabel(prevLeaderCode)} to snatch P1!`,
           priority: 2,
           kind: 'lead_change',
           pov: focus.activePov,
           focusedRacerCode: leaderCodeNow,
+          speaker: 'alex',
+          emotion: 'excited',
         });
       }
 
@@ -807,7 +1148,13 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     setTtsEnabled(enabled) {
       ttsEnabled = enabled;
       if (!enabled && isSpeaking) {
+        activeSpeechToken += 1;
         speechSink.cancel();
+        setSpeakingFlag(false);
+        const nowMs = nowFn();
+        lastAnyLineEndedAtMs = nowMs;
+        nextAllowedSpeakMs = nowMs + 300;
+        subtitleExpiresAtMs = nowMs + SUBTITLE_HOLD_AFTER_SPEECH_MS;
       }
       emitState();
     },
@@ -824,10 +1171,13 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     getState() {
       return {
         currentLine,
+        activeSpeaker: currentLine ? COMMENTATOR_PERSONAS[currentLine.speaker] : null,
         isSpeaking,
         ttsEnabled,
         queueDepth: queue.length,
         voiceFallbackReason: speechSink.getVoiceFallbackReason?.() ?? null,
+        ttsBackend:
+          speechSink.getBackend?.() ?? (speechSink.isSupported() ? 'speech_synthesis' : 'none'),
       };
     },
 

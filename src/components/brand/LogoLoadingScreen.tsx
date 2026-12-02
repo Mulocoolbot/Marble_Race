@@ -3,6 +3,7 @@ import { MarbleGpLogo } from './MarbleGpLogo';
 export interface LogoLoadingScreenProps {
   readonly status?: string;
   readonly detail?: string;
+  readonly progressPercent?: number | null;
   readonly variant?: 'fullscreen' | 'panel' | 'overlay';
   readonly className?: string;
 }
@@ -17,9 +18,15 @@ const VARIANT_CLASSES: Readonly<Record<NonNullable<LogoLoadingScreenProps['varia
 export function LogoLoadingScreen({
   status = 'Loading Marble GP...',
   detail = 'Synchronizing Three.js broadcast arena, Rapier3D physics & race audio',
+  progressPercent = null,
   variant = 'panel',
   className = '',
 }: LogoLoadingScreenProps) {
+  const hasDeterminateProgress =
+    typeof progressPercent === 'number' && Number.isFinite(progressPercent);
+  const clampedPercent = hasDeterminateProgress
+    ? Math.max(0, Math.min(100, Math.round(progressPercent)))
+    : null;
   return (
     <div
       role="status"
@@ -71,14 +78,32 @@ export function LogoLoadingScreen({
           </div>
         </div>
 
-        <div className="w-full max-w-[240px] space-y-2.5">
+        <div className="w-full max-w-[260px] space-y-2.5">
           <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-[#1C212C]">
-            <div className="mgp-bar-slide absolute inset-y-0 left-0 w-24 rounded-full bg-[#E10600]" />
+            {clampedPercent !== null ? (
+              <div
+                data-testid="loading-progress-fill"
+                style={{ width: `${clampedPercent}%` }}
+                className="h-full rounded-full bg-[#E10600] transition-all duration-200 ease-out"
+              />
+            ) : (
+              <div className="mgp-bar-slide absolute inset-y-0 left-0 w-24 rounded-full bg-[#E10600]" />
+            )}
           </div>
 
-          <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#F4F6FA]">
-            {status}
-          </p>
+          <div className="flex items-center justify-center gap-2">
+            <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#F4F6FA]">
+              {status}
+            </p>
+            {clampedPercent !== null && (
+              <span
+                data-testid="loading-progress-percent"
+                className="tabular-nums rounded bg-[#171B24] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#F4F6FA]"
+              >
+                {clampedPercent}%
+              </span>
+            )}
+          </div>
           {detail ? (
             <p className="text-xs leading-relaxed text-[#9BA5B7]">{detail}</p>
           ) : null}

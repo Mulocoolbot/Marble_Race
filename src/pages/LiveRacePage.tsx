@@ -4,7 +4,6 @@ import {
   CloudLightning,
   CloudRain,
   Flag,
-  SkipForward,
   Sun,
   Wind,
 } from 'lucide-react';
@@ -13,11 +12,10 @@ import {
   type RacerSeasonStats,
 } from '../audio/commentatorEngine';
 import { getAnthemEngine } from '../audio/anthemEngine';
+import type { NeuralTtsLoadProgress } from '../audio/neuralTtsEngine';
 import type { AudioChannelVolumes } from '../audio/raceAudioEngine';
 import { BroadcastHud } from '../components/race/BroadcastHud';
-import { simulateMockRace } from '../engine/mockRaceSimulator';
 import type { RaceExecutionRequest } from '../engine/raceAdapter';
-import type { CameraPovMode } from '../racing3d/cameraManager';
 import {
   createLiveRaceEngine,
   type LiveHudSnapshot,
@@ -106,10 +104,9 @@ export default function LiveRacePage({
     [request.race.groupId, request.race.stage, seasonStandings],
   );
 
-  const [paused, setPaused] = useState(false);
-  const [speedMultiplier, setSpeedMultiplier] = useState<1 | 2>(1);
   const [engineStatus, setEngineStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [engineError, setEngineError] = useState<string | null>(null);
+  const [loadingProgress, setLoadingProgress] = useState<NeuralTtsLoadProgress | null>(null);
   const [hud, setHud] = useState<LiveHudSnapshot | null>(null);
 
   const ensureAudioUnlocked = useCallback(() => {
@@ -129,6 +126,7 @@ export default function LiveRacePage({
     submittedRef.current = false;
     setEngineStatus('loading');
     setEngineError(null);
+    setLoadingProgress(null);
 
     void createLiveRaceEngine({
       container,
@@ -142,6 +140,11 @@ export default function LiveRacePage({
       racerRoster: request.racerRoster,
       seasonStatsByCode,
       signal: abortController.signal,
+      onLoadingProgress: (progress) => {
+        if (!abortController.signal.aborted) {
+          setLoadingProgress(progress);
+        }
+      },
       onHudUpdate: (nextHud) => {
         if (!abortController.signal.aborted) {
           setHud(nextHud);
@@ -215,50 +218,6 @@ export default function LiveRacePage({
     };
   }, [liveWeather, onSubmitResult, request, seasonStatsByCode, track]);
 
-  const handleTogglePause = useCallback(() => {
-    ensureAudioUnlocked();
-    setPaused((prev) => {
-      const next = !prev;
-      engineRef.current?.setPaused(next);
-      return next;
-    });
-  }, [ensureAudioUnlocked]);
-
-  const handleSpeedChange = useCallback(
-    (mult: 1 | 2) => {
-      ensureAudioUnlocked();
-      setSpeedMultiplier(mult);
-      engineRef.current?.setSpeedMultiplier(mult);
-    },
-    [ensureAudioUnlocked],
-  );
-
-  const handleSelectPov = useCallback(
-    (mode: CameraPovMode) => {
-      ensureAudioUnlocked();
-      engineRef.current?.setCameraMode(mode);
-    },
-    [ensureAudioUnlocked],
-  );
-
-  const handleSelectRacer = useCallback(
-    (code: CountryCode) => {
-      ensureAudioUnlocked();
-      engineRef.current?.selectRacer(code);
-    },
-    [ensureAudioUnlocked],
-  );
-
-  const handleTogglePip = useCallback(() => {
-    ensureAudioUnlocked();
-    engineRef.current?.togglePip();
-  }, [ensureAudioUnlocked]);
-
-  const handleDismissReplay = useCallback(() => {
-    ensureAudioUnlocked();
-    engineRef.current?.dismissReplay();
-  }, [ensureAudioUnlocked]);
-
   const handleToggleMute = useCallback(() => {
     ensureAudioUnlocked();
     const currentlyMuted = hud?.audio.muted ?? false;
@@ -284,47 +243,10 @@ export default function LiveRacePage({
     engineRef.current?.setTtsEnabled(!enabled);
   }, [ensureAudioUnlocked, hud?.commentary.ttsEnabled]);
 
-  const handleSkipTrackIntro = useCallback(() => {
-    ensureAudioUnlocked();
-    engineRef.current?.skipTrackIntro();
-  }, [ensureAudioUnlocked]);
-
-  const handleSkipCountdown = useCallback(() => {
-    ensureAudioUnlocked();
-    engineRef.current?.skipCountdown();
-  }, [ensureAudioUnlocked]);
-
   const handleExitArena = useCallback(() => {
     cancelGlobalSpeechSynthesis();
     onCancel();
   }, [onCancel]);
-
-  const handleSkipToResult = useCallback(() => {
-    if (submittedRef.current || isSaving) return;
-    submittedRef.current = true;
-    cancelGlobalSpeechSynthesis();
-    const simulated = simulateMockRace(
-      request.race.participantCodes,
-      request.totalLaps ?? 10,
-      {
-        scenario: request.scenario ?? 'normal',
-        seed: request.seed ?? `${request.seasonId}:${request.race.id}:skip`,
-        trackId: track.id,
-        weather: liveWeather,
-      },
-    );
-    const snapshot = hud?.telemetry;
-    const preservedGrid =
-      snapshot &&
-      snapshot.phase !== 'IDLE' &&
-      snapshot.phase !== 'TRACK_INTRO' &&
-      snapshot.phase !== 'QUALIFYING_SPRINT' &&
-      snapshot.qualifyingGrid.length === request.race.participantCodes.length
-        ? snapshot.qualifyingGrid
-        : simulated.qualifyingGrid;
-
-    onSubmitResult({ ...simulated, qualifyingGrid: preservedGrid });
-  }, [hud?.telemetry, isSaving, liveWeather, onSubmitResult, request, track.id]);
 
   const snapshot = hud?.telemetry ?? null;
   const flagBadgeClass =
@@ -384,18 +306,9 @@ export default function LiveRacePage({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={handleSkipToResult}
-            disabled={isSaving}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:bg-[#1E2430] active:scale-[0.98] disabled:opacity-50"
-          >
-            <SkipForward className="h-4 w-4 text-[#E10600]" aria-hidden="true" />
-            <span>Skip to Result (Quick Sim)</span>
-          </button>
-          <button
-            type="button"
             onClick={handleExitArena}
             disabled={isSaving}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#0D1016] px-4 text-sm font-semibold text-[#9BA5B7] hover:bg-[#171B24] hover:text-[#F4F6FA] disabled:opacity-50"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#0D1016] px-4 text-sm font-semibold text-[#9BA5B7] transition-all duration-150 ease-out hover:bg-[#171B24] hover:text-[#F4F6FA] active:scale-[0.98] disabled:opacity-50"
           >
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
             <span>Exit Arena</span>
@@ -407,25 +320,16 @@ export default function LiveRacePage({
         viewportRef={viewportRef}
         engineStatus={engineStatus}
         engineError={engineError}
+        loadingProgress={loadingProgress}
         hud={hud}
-        paused={paused}
-        speedMultiplier={speedMultiplier}
         racerRoster={request.racerRoster}
         track={track}
         weather={liveWeather}
-        onTogglePause={handleTogglePause}
-        onSpeedChange={handleSpeedChange}
-        onSkipTrackIntro={handleSkipTrackIntro}
-        onSkipCountdown={handleSkipCountdown}
-        onSelectPov={handleSelectPov}
-        onSelectRacer={handleSelectRacer}
-        onTogglePip={handleTogglePip}
-        onDismissReplay={handleDismissReplay}
+        onExitArena={handleExitArena}
         onToggleMute={handleToggleMute}
         onChangeVolumes={handleChangeVolumes}
         onResetVolumes={handleResetVolumes}
         onToggleTts={handleToggleTts}
-        onSkipToResult={handleSkipToResult}
       />
     </section>
   );

@@ -43,6 +43,10 @@ export interface RaceAudioEngineOptions {
   readonly onStateChange?: () => void;
 }
 
+export interface CommentatorAudioPlaybackHandle {
+  stop(): void;
+}
+
 export interface RaceAudioEngine {
   unlock(): void;
   setMuted(muted: boolean): void;
@@ -51,6 +55,12 @@ export interface RaceAudioEngine {
   getState(): RaceAudioState;
   getEffectiveCommentatorVolume(): number;
   setCommentatorSpeaking(speaking: boolean): void;
+  playCommentatorPcm(
+    samples: Float32Array,
+    sampleRate: number,
+    onEnd?: () => void,
+  ): CommentatorAudioPlaybackHandle | null;
+  getMasterAudioStream(): MediaStream | null;
   triggerCrowdReaction(kind: CrowdReactionKind): void;
   triggerBroadcastChime(kind: BroadcastChimeKind): void;
   triggerMarbleCollision(impulse: number): void;
@@ -164,6 +174,8 @@ export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): Rac
   const supported = Ctor !== null;
 
   let ctx: AudioContext | null = null;
+  let compressorNode: DynamicsCompressorNode | null = null;
+  let mediaStreamDest: MediaStreamAudioDestinationNode | null = null;
   let masterGain: GainNode | null = null;
   let commentatorGain: GainNode | null = null;
   let crowdGain: GainNode | null = null;
@@ -175,6 +187,7 @@ export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): Rac
   let crowdBedFilter: BiquadFilterNode | null = null;
   let noiseBuffer: AudioBuffer | null = null;
   const activeSources: AudioBufferSourceNode[] = [];
+  const activeCommentatorSources = new Set<AudioBufferSourceNode>();
 
   let unlocked = false;
   let muted = false;
@@ -188,6 +201,19 @@ export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): Rac
     commentator: DEFAULT_COMMENTATOR_GAIN,
     crowd: DEFAULT_CROWD_GAIN,
     marbleSfx: DEFAULT_MARBLE_SFX_GAIN,
+  };
+
+  const stopAllCommentatorSources = (): void => {
+    for (const src of activeCommentatorSources) {
+      src.onended = null;
+      try {
+        src.stop();
+        src.disconnect();
+      } catch {
+        // ignore already stopped sources
+      }
+    }
+    activeCommentatorSources.clear();
   };
 
   const applyGains = (): void => {
@@ -213,6 +239,7 @@ export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): Rac
       compressor.attack.value = 0.005;
       compressor.release.value = 0.18;
       compressor.connect(ctx.destination);
+      compressorNode = compressor;
 
       masterGain = ctx.createGain();
       masterGain.connect(compressor);
@@ -378,6 +405,74 @@ export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): Rac
       } else {
         crowdDuckGain.gain.setTargetAtTime(1.0, now, 0.25);
       }
+    },
+
+    playCommentatorPcm(samples, sampleRate, onEnd) {
+      if (disposed || samples.length === 0) return null;
+      if (!ensureGraph() || !ctx || !commentatorGain) return null;
+
+      // Guarantee strict single-voice exclusivity on the Web Audio master bus
+      stopAllCommentatorSources();
+
+      if (ctx.state === 'suspended' && !paused) {
+        void ctx.resume().catch(() => {});
+      }
+
+      const safeRate = Math.max(8000, Math.min(96000, Math.round(sampleRate || 24000)));
+      const buffer = ctx.createBuffer(1, samples.length, safeRate);
+      buffer.getChannelData(0).set(samples);
+
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(commentatorGain);
+      activeCommentatorSources.add(source);
+
+      let settled = false;
+      const cleanup = (notifyEnd: boolean) => {
+        if (settled) return;
+        settled = true;
+        activeCommentatorSources.delete(source);
+        source.onended = null;
+        try {
+          source.disconnect();
+        } catch {
+          // ignore already disconnected source
+        }
+        if (notifyEnd) {
+          onEnd?.();
+        }
+      };
+
+      source.onended = () => cleanup(true);
+      try {
+        source.start(ctx.currentTime);
+      } catch {
+        cleanup(false);
+        return null;
+      }
+
+      return {
+        stop() {
+          if (settled) return;
+          try {
+            source.stop();
+          } catch {
+            // ignore already stopped source
+          }
+          cleanup(false);
+        },
+      };
+    },
+
+    getMasterAudioStream() {
+      if (disposed) return null;
+      if (!ensureGraph() || !ctx || !compressorNode) return null;
+      if (typeof ctx.createMediaStreamDestination !== 'function') return null;
+      if (!mediaStreamDest) {
+        mediaStreamDest = ctx.createMediaStreamDestination();
+        compressorNode.connect(mediaStreamDest);
+      }
+      return mediaStreamDest.stream;
     },
 
     triggerCrowdReaction(kind) {
@@ -584,6 +679,7 @@ export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): Rac
     dispose() {
       if (disposed) return;
       disposed = true;
+      stopAllCommentatorSources();
       for (const src of activeSources) {
         try {
           src.stop();
@@ -593,6 +689,8 @@ export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): Rac
         }
       }
       activeSources.length = 0;
+      mediaStreamDest = null;
+      compressorNode = null;
       if (ctx) {
         void ctx.close().catch(() => {});
         ctx = null;

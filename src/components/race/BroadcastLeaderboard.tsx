@@ -13,7 +13,6 @@ export interface BroadcastLeaderboardProps {
   readonly racerRoster?: Readonly<Record<CountryCode, string>>;
   readonly selectedRacerCode: CountryCode | null;
   readonly isThirdPersonActive: boolean;
-  readonly onSelectRacer: (code: CountryCode) => void;
 }
 
 const FALLBACK_COLORS: FlagColors = ['#D4D4D8', '#71717A'];
@@ -48,7 +47,6 @@ export const BroadcastLeaderboard = memo(function BroadcastLeaderboard({
   racerRoster,
   selectedRacerCode,
   isThirdPersonActive,
-  onSelectRacer,
 }: BroadcastLeaderboardProps) {
   return (
     <aside
@@ -62,7 +60,7 @@ export const BroadcastLeaderboard = memo(function BroadcastLeaderboard({
             <h3 className="text-xs font-extrabold uppercase tracking-[0.14em] text-[#F4F6FA]">
               Live Timing Tower
             </h3>
-            <p className="text-[11px] text-[#9BA5B7]">Click any racer for 3rd-Person POV</p>
+            <p className="text-[11px] text-[#9BA5B7]">Official AI-Directed Broadcast</p>
           </div>
         </div>
         {fastestLapCode && fastestLapMs ? (
@@ -85,22 +83,20 @@ export const BroadcastLeaderboard = memo(function BroadcastLeaderboard({
             const racerName = racerRoster?.[entry.code] ?? country?.name ?? entry.code;
             const isFastest = fastestLapCode === entry.code;
             const isDnf = entry.status === 'dnf';
-            const isSelected = isThirdPersonActive && selectedRacerCode === entry.code;
+            const isFocused = isThirdPersonActive && selectedRacerCode === entry.code;
 
             return (
               <li key={entry.code}>
-                <button
-                  type="button"
-                  onClick={() => onSelectRacer(entry.code)}
-                  aria-pressed={isSelected}
-                  className={`flex min-h-[44px] w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs transition-all duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] active:scale-[0.99] ${
-                    isSelected
+                <div
+                  data-focused={isFocused ? 'true' : 'false'}
+                  className={`flex min-h-[44px] w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs transition-colors duration-150 ${
+                    isFocused
                       ? 'border-l-2 border-l-[#E10600] bg-[#1D2330] text-white'
                       : isDnf
-                        ? 'opacity-60 hover:bg-[#151923]'
+                        ? 'opacity-60'
                         : entry.isStuck
-                          ? 'bg-amber-950/30 hover:bg-amber-950/45'
-                          : 'hover:bg-[#151923]'
+                          ? 'bg-amber-950/30'
+                          : ''
                   }`}
                 >
                   <div className="flex min-w-0 items-center gap-2">
@@ -134,7 +130,7 @@ export const BroadcastLeaderboard = memo(function BroadcastLeaderboard({
                             STUCK
                           </span>
                         )}
-                        {isSelected && (
+                        {isFocused && (
                           <Video className="h-3.5 w-3.5 shrink-0 text-[#E10600]" aria-hidden="true" />
                         )}
                       </div>
@@ -158,7 +154,7 @@ export const BroadcastLeaderboard = memo(function BroadcastLeaderboard({
                       {formatGap(entry, idx)}
                     </p>
                   </div>
-                </button>
+                </div>
               </li>
             );
           })}

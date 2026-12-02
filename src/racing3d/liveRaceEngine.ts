@@ -6,6 +6,10 @@ import {
   type RacerSeasonStats,
 } from '../audio/commentatorEngine';
 import {
+  createNeuralTtsEngine,
+  type NeuralTtsLoadProgress,
+} from '../audio/neuralTtsEngine';
+import {
   createRaceAudioEngine,
   type AudioChannelVolumes,
   type RaceAudioState,
@@ -17,7 +21,6 @@ import {
   createCameraManager,
   type CameraFocusContext,
   type CameraPovMode,
-  type PipCorner,
   type PipRectNormalized,
 } from './cameraManager';
 import {
@@ -79,6 +82,7 @@ export interface LiveRaceEngineOptions {
   readonly racerRoster?: Readonly<Record<CountryCode, string>>;
   readonly seasonStatsByCode?: Readonly<Record<CountryCode, RacerSeasonStats>>;
   readonly signal?: AbortSignal;
+  readonly onLoadingProgress?: (progress: NeuralTtsLoadProgress) => void;
   readonly onTelemetry?: (snapshot: RaceTelemetrySnapshot) => void;
   readonly onHudUpdate?: (hud: LiveHudSnapshot) => void;
   readonly onRaceComplete?: (result: RaceResultInput) => void;
@@ -86,21 +90,12 @@ export interface LiveRaceEngineOptions {
 }
 
 export interface LiveRaceEngine {
-  setPaused(paused: boolean): void;
-  setSpeedMultiplier(multiplier: 1 | 2): void;
-  setCameraMode(mode: LiveCameraMode): void;
-  selectRacer(code: CountryCode): void;
-  dismissReplay(): void;
-  triggerInstantReplay(): void;
-  togglePip(): void;
-  setPipCorner(corner: PipCorner): void;
   unlockAudio(): void;
   setMuted(muted: boolean): void;
   setAudioVolumes(volumes: Partial<AudioChannelVolumes>): void;
   resetAudioVolumes(): void;
   setTtsEnabled(enabled: boolean): void;
-  skipTrackIntro(): void;
-  skipCountdown(): void;
+  getMasterAudioStream(): MediaStream | null;
   resize(width: number, height: number): void;
   getSnapshot(): RaceTelemetrySnapshot;
   dispose(): void;
@@ -141,10 +136,22 @@ function buildFallbackCountry(code: CountryCode): Country {
 export async function createLiveRaceEngine(
   options: LiveRaceEngineOptions,
 ): Promise<LiveRaceEngine> {
+  options.onLoadingProgress?.({
+    status: 'loading',
+    backend: 'none',
+    progressPercent: 10,
+    message: 'Initializing Rapier3D physics engine...',
+  });
   await ensureRapierInit();
   if (options.signal?.aborted) {
     throw new Error('Live 3D race initialization was aborted.');
   }
+  options.onLoadingProgress?.({
+    status: 'loading',
+    backend: 'none',
+    progressPercent: 25,
+    message: 'Building 3D circuit & stadium arena...',
+  });
 
   const { container, blueprint, onTelemetry, onHudUpdate, onRaceComplete, onError } = options;
   const width = Math.max(320, container.clientWidth || 960);
@@ -186,6 +193,7 @@ export async function createLiveRaceEngine(
     width,
     height,
     autoReplayOnIncident: true,
+    enableAutoDirector: true,
   });
 
   const theme = STADIUM_THEMES[blueprint.stadiumTheme];
@@ -249,11 +257,37 @@ export async function createLiveRaceEngine(
   let hudDirty = true;
   let currentLeaderLap = 1;
 
+  const neuralTts = createNeuralTtsEngine({
+    audioEngine,
+    onProgress: options.onLoadingProgress,
+  });
+  await neuralTts.initialize(options.onLoadingProgress, options.signal);
+  if (options.signal?.aborted) {
+    neuralTts.dispose();
+    audioEngine.dispose();
+    cameraManager.clearReplayBuffer();
+    gateGeo.dispose();
+    gateMat.dispose();
+    weatherVisuals.dispose();
+    trackVisuals.dispose();
+    stadiumBackdrop.dispose();
+    emergencyVisual.dispose();
+    for (const built of marbleMeshes.values()) {
+      built.dispose();
+    }
+    marbleMeshes.clear();
+    controller.dispose();
+    renderer.renderLists.dispose();
+    renderer.dispose();
+    throw new Error('Live 3D race initialization was aborted.');
+  }
+
   const commentator = createCommentatorEngine({
     trackName: blueprint.name,
     hostLocation: blueprint.hostLocation,
     racerRoster: options.racerRoster,
     seasonStatsByCode: options.seasonStatsByCode,
+    speechSink: neuralTts.asSpeechSink(),
     getVolume: () => audioEngine.getEffectiveCommentatorVolume(),
     onSpeakingChange: (speaking) => {
       audioEngine.setCommentatorSpeaking(speaking);
@@ -269,8 +303,6 @@ export async function createLiveRaceEngine(
     controller.startTrackIntro(options.trackIntroDurationSec ?? 9.0);
   }
 
-  let paused = false;
-  let speedMultiplier: 1 | 2 = 1;
   let disposed = false;
   let rafId = 0;
   let completionNotified = false;
@@ -696,59 +728,52 @@ export async function createLiveRaceEngine(
     const frameDt = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
     lastTime = now;
 
-    if (!paused) {
-      accumulator += frameDt * speedMultiplier;
-      let subSteps = 0;
-      while (accumulator >= PHYSICS_DT && subSteps < 6) {
-        const syncState = controller.step(PHYSICS_DT);
-        if (syncState) {
-          trackVisuals.syncVisuals(syncState, PHYSICS_DT);
-        }
-
-        const clockState = controller.getClockState();
-        const phaseNow = clockState.phase;
-        if (phaseNow === 'RACING_10_LAPS' || phaseNow === 'QUALIFYING_SPRINT') {
-          const simTime =
-            phaseNow === 'QUALIFYING_SPRINT' ? clockState.phaseClockSec : clockState.raceClockSec;
-          cameraManager.recordFrame(buildCurrentReplayFrame(simTime));
-        }
-
-        const impacts = controller.consumeImpactEvents();
-        for (const imp of impacts) {
-          audioEngine.triggerMarbleCollision(imp.impulse);
-          if (imp.impulse >= 8.2 && phaseNow === 'RACING_10_LAPS') {
-            cameraManager.notifyIncident({
-              kind: 'collision',
-              primaryCode: imp.code,
-              secondaryCodes: [],
-              position: imp.position,
-              lap: currentLeaderLap,
-              startedAtSec: imp.simTimeSec,
-            });
-          }
-        }
-
-        accumulator -= PHYSICS_DT;
-        subSteps += 1;
+    accumulator += frameDt;
+    let subSteps = 0;
+    while (accumulator >= PHYSICS_DT && subSteps < 6) {
+      const syncState = controller.step(PHYSICS_DT);
+      if (syncState) {
+        trackVisuals.syncVisuals(syncState, PHYSICS_DT);
       }
-      if (accumulator > PHYSICS_DT * 4) {
-        accumulator = 0;
+
+      const clockState = controller.getClockState();
+      const phaseNow = clockState.phase;
+      if (phaseNow === 'RACING_10_LAPS' || phaseNow === 'QUALIFYING_SPRINT') {
+        const simTime =
+          phaseNow === 'QUALIFYING_SPRINT' ? clockState.phaseClockSec : clockState.raceClockSec;
+        cameraManager.recordFrame(buildCurrentReplayFrame(simTime));
       }
+
+      const impacts = controller.consumeImpactEvents();
+      for (const imp of impacts) {
+        audioEngine.triggerMarbleCollision(imp.impulse);
+        if (imp.impulse >= 8.2 && phaseNow === 'RACING_10_LAPS') {
+          cameraManager.notifyIncident({
+            kind: 'collision',
+            primaryCode: imp.code,
+            secondaryCodes: [],
+            position: imp.position,
+            lap: currentLeaderLap,
+            startedAtSec: imp.simTimeSec,
+          });
+        }
+      }
+
+      accumulator -= PHYSICS_DT;
+      subSteps += 1;
+    }
+    if (accumulator > PHYSICS_DT * 4) {
+      accumulator = 0;
     }
 
     const snapshot = controller.getSnapshot();
     currentLeaderLap = Math.max(1, snapshot.leaderCompletedLaps + 1);
     const transforms = controller.getMarbleTransforms();
 
-    if (!paused) {
-      weatherVisuals.update(frameDt * speedMultiplier, snapshot.weatherState);
-    }
+    weatherVisuals.update(frameDt, snapshot.weatherState);
     updateAtmosphere(snapshot);
     syncLiveTransforms(snapshot, transforms);
-
-    if (!paused) {
-      processEventsAndBanners(snapshot, transforms, now);
-    }
+    processEventsAndBanners(snapshot, transforms, now);
 
     const focus = cameraManager.update({
       dt: frameDt,
@@ -780,14 +805,11 @@ export async function createLiveRaceEngine(
       activePov: focus.activePov,
       weatherState: snapshot.weatherState,
       isRacing:
-        !paused &&
-        (snapshot.phase === 'RACING_10_LAPS' || snapshot.phase === 'QUALIFYING_SPRINT'),
+        snapshot.phase === 'RACING_10_LAPS' || snapshot.phase === 'QUALIFYING_SPRINT',
     });
 
-    if (!paused) {
-      commentator.ingestTelemetry(snapshot, focus);
-      commentator.tick(now);
-    }
+    commentator.ingestTelemetry(snapshot, focus);
+    commentator.tick(now);
 
     if (hudDirty || now - lastHudEmitTime >= HUD_THROTTLE_MS) {
       emitHudNow(snapshot, focus, now);
@@ -810,39 +832,6 @@ export async function createLiveRaceEngine(
   rafId = window.requestAnimationFrame(tick);
 
   return {
-    setPaused(nextPaused) {
-      paused = nextPaused;
-      audioEngine.setPaused(nextPaused);
-      commentator.setPaused(nextPaused);
-      hudDirty = true;
-    },
-    setSpeedMultiplier(mult) {
-      speedMultiplier = mult;
-    },
-    setCameraMode(mode) {
-      cameraManager.setMode(mode);
-      hudDirty = true;
-    },
-    selectRacer(code) {
-      cameraManager.selectRacer(code);
-      hudDirty = true;
-    },
-    dismissReplay() {
-      cameraManager.dismissReplay();
-      hudDirty = true;
-    },
-    triggerInstantReplay() {
-      cameraManager.triggerManualReplay();
-      hudDirty = true;
-    },
-    togglePip() {
-      cameraManager.togglePip();
-      hudDirty = true;
-    },
-    setPipCorner(corner) {
-      cameraManager.setPipCorner(corner);
-      hudDirty = true;
-    },
     unlockAudio() {
       audioEngine.unlock();
       hudDirty = true;
@@ -863,13 +852,8 @@ export async function createLiveRaceEngine(
       commentator.setTtsEnabled(enabled);
       hudDirty = true;
     },
-    skipTrackIntro() {
-      controller.skipTrackIntro();
-      hudDirty = true;
-    },
-    skipCountdown() {
-      controller.skipCountdown();
-      hudDirty = true;
+    getMasterAudioStream() {
+      return audioEngine.getMasterAudioStream();
     },
     resize(nextW, nextH) {
       const w = Math.max(320, nextW);
@@ -886,6 +870,7 @@ export async function createLiveRaceEngine(
       window.cancelAnimationFrame(rafId);
 
       commentator.dispose();
+      neuralTts.dispose();
       audioEngine.dispose();
       cameraManager.clearReplayBuffer();
 

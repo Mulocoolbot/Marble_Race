@@ -1,26 +1,39 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import {
+  COMMENTATOR_PERSONAS,
   createCommentatorEngine,
+  resolveEmotionProsody,
+  type CommentaryEmotion,
   type CommentatorSpeechSink,
+  type SpeechSynthesisOptions,
 } from '../commentatorEngine';
 import type { CameraFocusContext } from '../../racing3d/cameraManager';
 import type { RaceTelemetrySnapshot } from '../../racing3d/raceController';
+import type { LiveWeatherType } from '../../racing3d/weatherSystem';
+
+interface SpokenCall {
+  readonly text: string;
+  readonly options?: SpeechSynthesisOptions;
+}
 
 interface MockSpeechController {
   readonly sink: CommentatorSpeechSink;
   readonly spokenTexts: string[];
+  readonly spokenCalls: SpokenCall[];
   readonly cancelCount: () => number;
   completeActive(): void;
 }
 
 function createMockSpeechSink(): MockSpeechController {
   const spokenTexts: string[] = [];
+  const spokenCalls: SpokenCall[] = [];
   let cancels = 0;
   let pendingEnd: (() => void) | null = null;
 
   return {
     spokenTexts,
+    spokenCalls,
     cancelCount: () => cancels,
     completeActive() {
       const cb = pendingEnd;
@@ -29,8 +42,9 @@ function createMockSpeechSink(): MockSpeechController {
     },
     sink: {
       isSupported: () => true,
-      speak(text, _volume, onEnd) {
+      speak(text, _volume, onEnd, options) {
         spokenTexts.push(text);
+        spokenCalls.push({ text, options });
         pendingEnd = onEnd;
       },
       cancel() {
@@ -137,6 +151,7 @@ function makeSnapshot(overrides: Partial<RaceTelemetrySnapshot> = {}): RaceTelem
 function makeFocus(overrides: Partial<CameraFocusContext> = {}): CameraFocusContext {
   return {
     activePov: 'follow_leader',
+    broadcastBadge: 'FOLLOW CAM',
     isReplayActive: false,
     replayProgress: 0,
     pipVisible: true,
@@ -371,5 +386,129 @@ describe('Sprint 8 — Camera-Aware English Commentator Engine', () => {
     expect(line3).toContain('Trackside camera at the tight hairpin');
     expect(line3).toContain('0.21 seconds');
     engine.dispose();
+  });
+});
+
+describe('Sprint 11 — Duo Personas, Pre-Race Intro & Emotion Intonation Engine', () => {
+  it('assigns distinct Kokoro voices/roles to Alex Mercer and Elena Vance across play-by-play vs analysis', () => {
+    let nowMs = 5_000;
+    const mock = createMockSpeechSink();
+    const engine = createCommentatorEngine({
+      trackName: 'Suzuka Marble Dome',
+      hostLocation: 'Suzuka, Japan',
+      racerRoster: { IDN: 'Raka Putra', JPN: 'Haruto Sato' },
+      now: () => nowMs,
+      speechSink: mock.sink,
+    });
+
+    // Lights out -> Alex Mercer (am_michael, explosive 1.18x)
+    engine.enqueue({
+      text: 'Lights out!',
+      priority: 1,
+      kind: 'lights_out',
+      pov: 'trackside',
+    });
+    expect(engine.getState().activeSpeaker?.id).toBe('alex');
+    expect(engine.getState().activeSpeaker?.name).toBe('Alex Mercer');
+    expect(mock.spokenCalls[0]?.options?.voiceId).toBe(COMMENTATOR_PERSONAS.alex.kokoroVoice);
+    expect(mock.spokenCalls[0]?.options?.speed).toBeCloseTo(1.18, 2);
+    mock.completeActive();
+
+    // Yellow flag -> Elena Vance (af_heart, urgent 1.13x)
+    nowMs += 1_000;
+    engine.tick(nowMs);
+    engine.enqueue({
+      text: 'Yellow flag in Sector 2!',
+      priority: 2,
+      kind: 'yellow_flag_emergency',
+      pov: 'incident_replay',
+    });
+    expect(engine.getState().activeSpeaker?.id).toBe('elena');
+    expect(engine.getState().activeSpeaker?.name).toBe('Elena Vance');
+    expect(mock.spokenCalls[1]?.options?.voiceId).toBe(COMMENTATOR_PERSONAS.elena.kokoroVoice);
+    expect(mock.spokenCalls[1]?.options?.speed).toBeCloseTo(1.13, 2);
+    engine.dispose();
+  });
+
+  it('produces pre-race TRACK_INTRO duo commentary covering circuit, weather condition, and championship contenders', () => {
+    const weathers: ReadonlyArray<{ readonly weather: LiveWeatherType; readonly keyword: RegExp }> = [
+      { weather: 'clear', keyword: /Clear skies/i },
+      { weather: 'rain', keyword: /Rain is falling/i },
+      { weather: 'windy', keyword: /Windy crosswinds/i },
+      { weather: 'storm', keyword: /Severe Storm/i },
+    ];
+
+    for (const entry of weathers) {
+      let nowMs = 1_000;
+      const mock = createMockSpeechSink();
+      const engine = createCommentatorEngine({
+        trackName: 'Monaco Skyway',
+        hostLocation: 'Monte Carlo',
+        racerRoster: { IDN: 'Raka Putra', JPN: 'Haruto Sato' },
+        seasonStatsByCode: {
+          IDN: { rank: 1, points: 92, wins: 4, podiums: 5, fastestLaps: 2, racesCompleted: 6 },
+          JPN: { rank: 2, points: 78, wins: 2, podiums: 4, fastestLaps: 1, racesCompleted: 6 },
+        },
+        now: () => nowMs,
+        speechSink: mock.sink,
+      });
+
+      const introSnap = makeSnapshot({
+        phase: 'TRACK_INTRO',
+        raceClockSec: 0,
+        phaseClockSec: 0.2,
+        weatherState: {
+          weather: entry.weather,
+          trackFriction: 0.03,
+          windAccelX: 0,
+          windAccelZ: 0,
+          gustIntensity: 0,
+          stormSeverity: 0,
+          extremeStormDurationSec: 0,
+          shouldTriggerRedFlag: false,
+        },
+      });
+
+      engine.ingestTelemetry(
+        introSnap,
+        makeFocus({ activePov: 'drone', broadcastBadge: 'HELI CAM' }),
+      );
+
+      // Line 1: Alex Mercer intro welcome
+      expect(engine.getState().currentLine?.speaker).toBe('alex');
+      expect(engine.getState().currentLine?.text).toContain('Alex Mercer');
+      expect(engine.getState().currentLine?.text).toContain('Elena Vance');
+      expect(engine.getState().currentLine?.text).toContain('Monaco Skyway');
+      expect(engine.getState().queueDepth).toBe(1);
+
+      // Complete Alex's line and advance past inter-line gap -> Elena speaks weather & contenders
+      mock.completeActive();
+      nowMs += 700;
+      engine.tick(nowMs);
+
+      expect(engine.getState().currentLine?.speaker).toBe('elena');
+      const elenaText = engine.getState().currentLine?.text ?? '';
+      expect(elenaText).toMatch(entry.keyword);
+      expect(elenaText).toContain('Raka Putra (IDN)');
+      expect(elenaText).toContain('92 points');
+      engine.dispose();
+    }
+  });
+
+  it('maps all 5 commentary emotions to dynamic speed and pitch prosody profiles', () => {
+    const expected: ReadonlyArray<{ readonly emotion: CommentaryEmotion; readonly speed: number }> = [
+      { emotion: 'calm', speed: 0.95 },
+      { emotion: 'analytical', speed: 1.0 },
+      { emotion: 'excited', speed: 1.09 },
+      { emotion: 'urgent', speed: 1.13 },
+      { emotion: 'explosive', speed: 1.18 },
+    ];
+
+    for (const item of expected) {
+      const profile = resolveEmotionProsody(item.emotion);
+      expect(profile.speed).toBe(item.speed);
+      expect(profile.interLineGapMs).toBeGreaterThan(300);
+      expect(profile.interLineGapMs).toBeLessThan(700);
+    }
   });
 });

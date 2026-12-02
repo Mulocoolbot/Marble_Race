@@ -1,20 +1,19 @@
 import type { RefObject } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
+  Camera,
   CloudLightning,
   CloudRain,
-  FastForward,
   Flag,
   MapPin,
-  Pause,
-  Play,
-  SkipForward,
   Sun,
   Wind,
-  X,
 } from 'lucide-react';
+import type { NeuralTtsLoadProgress } from '../../audio/neuralTtsEngine';
 import type { AudioChannelVolumes } from '../../audio/raceAudioEngine';
 import { REGION_BY_ID } from '../../data/regions';
+import { getBroadcastPovBadge } from '../../racing3d/cameraDirector';
 import type { CameraPovMode } from '../../racing3d/cameraManager';
 import type { LiveHudSnapshot } from '../../racing3d/liveRaceEngine';
 import type { RacePhase } from '../../racing3d/raceController';
@@ -26,32 +25,22 @@ import { LogoWipeTransition } from '../brand/LogoWipeTransition';
 import { AudioControlsBar } from './AudioControlsBar';
 import { BroadcastBannerOverlay } from './BroadcastBannerOverlay';
 import { BroadcastLeaderboard } from './BroadcastLeaderboard';
-import { CameraSwitcherBar } from './CameraSwitcherBar';
 import { LiveSubtitleBar } from './LiveSubtitleBar';
 
 export interface BroadcastHudProps {
   readonly viewportRef: RefObject<HTMLDivElement | null>;
   readonly engineStatus: 'loading' | 'ready' | 'error';
   readonly engineError: string | null;
+  readonly loadingProgress?: NeuralTtsLoadProgress | null;
   readonly hud: LiveHudSnapshot | null;
-  readonly paused: boolean;
-  readonly speedMultiplier: 1 | 2;
   readonly racerRoster?: Readonly<Record<CountryCode, string>>;
   readonly track?: TrackBlueprint;
   readonly weather?: LiveWeatherType;
-  readonly onTogglePause: () => void;
-  readonly onSpeedChange: (mult: 1 | 2) => void;
-  readonly onSkipTrackIntro?: () => void;
-  readonly onSkipCountdown: () => void;
-  readonly onSelectPov: (mode: CameraPovMode) => void;
-  readonly onSelectRacer: (code: CountryCode) => void;
-  readonly onTogglePip: () => void;
-  readonly onDismissReplay: () => void;
+  readonly onExitArena: () => void;
   readonly onToggleMute: () => void;
   readonly onChangeVolumes: (partial: Partial<AudioChannelVolumes>) => void;
   readonly onResetVolumes: () => void;
   readonly onToggleTts: () => void;
-  readonly onSkipToResult: () => void;
 }
 
 const PHASE_LABELS: Readonly<Record<RacePhase, string>> = {
@@ -85,30 +74,23 @@ export function BroadcastHud({
   viewportRef,
   engineStatus,
   engineError,
+  loadingProgress = null,
   hud,
-  paused,
-  speedMultiplier,
   racerRoster,
   track,
   weather = 'clear',
-  onTogglePause,
-  onSpeedChange,
-  onSkipTrackIntro,
-  onSkipCountdown,
-  onSelectPov,
-  onSelectRacer,
-  onTogglePip,
-  onDismissReplay,
+  onExitArena,
   onToggleMute,
   onChangeVolumes,
   onResetVolumes,
   onToggleTts,
-  onSkipToResult,
 }: BroadcastHudProps) {
   const snapshot = hud?.telemetry ?? null;
   const focus = hud?.cameraFocus ?? null;
   const pipRect = hud?.pipRect ?? null;
   const activePov: CameraPovMode = focus?.activePov ?? 'follow_leader';
+  const povBadge =
+    focus?.broadcastBadge ?? getBroadcastPovBadge(activePov, focus?.isReplayActive ?? false);
   const wipePhaseKey = snapshot && snapshot.phase !== 'IDLE' ? snapshot.phase : 'IDLE';
 
   return (
@@ -127,8 +109,12 @@ export function BroadcastHud({
           {engineStatus === 'loading' && (
             <LogoLoadingScreen
               variant="overlay"
-              status="Initializing 3D Physics & Broadcast Audio..."
-              detail="Loading Three.js stadium, Rapier3D WASM & commentator TTS"
+              status="Initializing 3D Broadcast & Neural Voice..."
+              detail={
+                loadingProgress?.message ??
+                'Loading Three.js stadium, Rapier3D WASM & Kokoro-82M duo commentators'
+              }
+              progressPercent={loadingProgress?.progressPercent ?? null}
             />
           )}
 
@@ -144,11 +130,11 @@ export function BroadcastHud({
               </p>
               <button
                 type="button"
-                onClick={onSkipToResult}
-                className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#E10600] px-4 text-sm font-bold text-white hover:bg-[#FF1E17]"
+                onClick={onExitArena}
+                className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#E10600] px-4 text-sm font-bold text-white transition-all duration-150 hover:bg-[#FF1E17] active:scale-[0.98]"
               >
-                <SkipForward className="h-4 w-4" aria-hidden="true" />
-                <span>Resolve with Quick Sim</span>
+                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                <span>Exit Arena</span>
               </button>
             </div>
           )}
@@ -184,11 +170,32 @@ export function BroadcastHud({
                   )}
                 </div>
 
-                {focus?.isReplayActive && (
-                  <span className="mgp-skew-pill inline-flex bg-[#E10600] px-3 py-1.5 text-xs font-extrabold uppercase tracking-wider text-white">
-                    <span className="tabular-nums">Instant Replay 0.6x</span>
+                <div className="flex items-center gap-2">
+                  {focus?.isReplayActive && (
+                    <span className="mgp-skew-pill inline-flex bg-[#E10600] px-3 py-1.5 text-xs font-extrabold uppercase tracking-wider text-white">
+                      <span className="tabular-nums">Instant Replay 0.6x</span>
+                    </span>
+                  )}
+                  <span
+                    data-testid="active-pov-badge"
+                    aria-label={`Active Camera: ${povBadge}`}
+                    className="mgp-skew-pill inline-flex items-center border border-[#343D4E] bg-[#0A0C10]/92 px-3 py-1.5 text-xs font-extrabold uppercase tracking-wider text-[#F4F6FA]"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <span
+                        aria-hidden="true"
+                        className={`h-2 w-2 rounded-full ${
+                          focus?.isReplayActive ? 'bg-amber-400' : 'bg-[#E10600]'
+                        }`}
+                      />
+                      <Camera className="h-3.5 w-3.5 text-[#9BA5B7]" aria-hidden="true" />
+                      <span>{povBadge}</span>
+                      {activePov === 'racer_3rd_person' && focus?.focusedRacerCode && (
+                        <span className="font-mono text-[#FF7B76]">{focus.focusedRacerCode}</span>
+                      )}
+                    </span>
                   </span>
-                )}
+                </div>
               </div>
 
               <BroadcastBannerOverlay banner={hud?.banner ?? null} />
@@ -234,26 +241,17 @@ export function BroadcastHud({
                 </p>
               </div>
 
-              <div className="pointer-events-auto flex items-center gap-3">
+              <div className="flex items-center gap-3">
                 <span className="tabular-nums text-xs font-bold text-[#9BA5B7]">
                   Qualifying in {Math.max(0, snapshot.countdownSec).toFixed(1)}s
                 </span>
-                {onSkipTrackIntro && (
-                  <button
-                    type="button"
-                    onClick={onSkipTrackIntro}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#E10600]/70 bg-[#E10600]/20 px-3 text-xs font-bold text-[#F4F6FA] transition-all duration-150 hover:bg-[#E10600] hover:text-white active:scale-[0.98]"
-                  >
-                    <span>Skip Flyover</span>
-                    <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                )}
               </div>
             </div>
           )}
 
           {focus?.isReplayActive && pipRect?.visible && (
             <div
+              data-testid="live-pip-frame"
               style={{
                 left: `${(pipRect.left * 100).toFixed(2)}%`,
                 top: `${(pipRect.top * 100).toFixed(2)}%`,
@@ -262,18 +260,10 @@ export function BroadcastHud({
               }}
               className="pointer-events-none absolute z-20 rounded-lg border-2 border-[#F4F6FA]/90 shadow-lg"
             >
-              <div className="pointer-events-auto flex items-center justify-between px-1.5 py-1">
+              <div className="flex items-center justify-between px-1.5 py-1">
                 <span className="rounded bg-[#E10600] px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white">
                   Live Race
                 </span>
-                <button
-                  type="button"
-                  onClick={onDismissReplay}
-                  aria-label="Close Replay and Return to Live Feed"
-                  className="inline-flex h-6 w-6 items-center justify-center rounded bg-[#0A0C10]/85 text-white hover:bg-[#171B24]"
-                >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
               </div>
             </div>
           )}
@@ -283,89 +273,40 @@ export function BroadcastHud({
           commentary={
             hud?.commentary ?? {
               currentLine: null,
+              activeSpeaker: null,
               isSpeaking: false,
               ttsEnabled: true,
               queueDepth: 0,
               voiceFallbackReason: null,
+              ttsBackend: 'speech_synthesis',
             }
           }
           activePov={activePov}
           muted={hud?.audio.muted ?? false}
         />
 
-        <div className="space-y-3 rounded-2xl border border-[#242A36] bg-[#11141B] p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={onTogglePause}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] hover:bg-[#1E2430]"
-              >
-                {paused ? (
-                  <>
-                    <Play className="h-4 w-4 text-[#E10600]" aria-hidden="true" />
-                    <span>Resume</span>
-                  </>
-                ) : (
-                  <>
-                    <Pause className="h-4 w-4 text-[#9BA5B7]" aria-hidden="true" />
-                    <span>Pause</span>
-                  </>
-                )}
-              </button>
-
-              {([1, 2] as const).map((mult) => (
-                <button
-                  key={mult}
-                  type="button"
-                  onClick={() => onSpeedChange(mult)}
-                  aria-pressed={speedMultiplier === mult}
-                  className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-4 text-sm font-bold transition-all duration-150 ${
-                    speedMultiplier === mult
-                      ? 'border-[#E10600] bg-[#E10600] text-white'
-                      : 'border-[#2C3342] bg-[#171B24] text-[#F4F6FA] hover:bg-[#1E2430]'
-                  }`}
-                >
-                  <FastForward className="h-4 w-4" aria-hidden="true" />
-                  <span className="tabular-nums">{mult}x</span>
-                </button>
-              ))}
-
-              {snapshot?.phase === 'GRID_READY' && (
-                <button
-                  type="button"
-                  onClick={onSkipCountdown}
-                  className="inline-flex min-h-[44px] items-center rounded-xl border border-[#E10600]/60 bg-[#E10600]/15 px-3 text-xs font-bold text-[#F4F6FA] hover:bg-[#E10600] hover:text-white"
-                >
-                  Start Now
-                </button>
-              )}
-            </div>
-
-            {hud && (
-              <AudioControlsBar
-                audio={hud.audio}
-                ttsEnabled={hud.commentary.ttsEnabled}
-                onToggleMute={onToggleMute}
-                onChangeVolumes={onChangeVolumes}
-                onResetVolumes={onResetVolumes}
-                onToggleTts={onToggleTts}
-              />
-            )}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#242A36] bg-[#11141B] p-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#0D1016] px-3.5 text-xs font-bold uppercase tracking-wider text-[#F4F6FA]">
+              <span className="h-2 w-2 rounded-full bg-[#E10600]" aria-hidden="true" />
+              <Camera className="h-3.5 w-3.5 text-[#9BA5B7]" aria-hidden="true" />
+              <span>AI Camera Director</span>
+              <span className="rounded bg-[#171B24] px-2 py-0.5 text-[10px] font-extrabold text-[#F4F6FA]">
+                {povBadge}
+              </span>
+            </span>
           </div>
 
-          <CameraSwitcherBar
-            activePov={activePov}
-            isReplayActive={focus?.isReplayActive ?? false}
-            pipVisible={focus?.pipVisible ?? true}
-            selectedRacerCode={focus?.focusedRacerCode ?? null}
-            leaderboard={snapshot?.leaderboard ?? []}
-            racerRoster={racerRoster}
-            onSelectPov={onSelectPov}
-            onSelectRacer={onSelectRacer}
-            onTogglePip={onTogglePip}
-            onDismissReplay={onDismissReplay}
-          />
+          {hud && (
+            <AudioControlsBar
+              audio={hud.audio}
+              ttsEnabled={hud.commentary.ttsEnabled}
+              onToggleMute={onToggleMute}
+              onChangeVolumes={onChangeVolumes}
+              onResetVolumes={onResetVolumes}
+              onToggleTts={onToggleTts}
+            />
+          )}
         </div>
       </div>
 
@@ -377,7 +318,6 @@ export function BroadcastHud({
           racerRoster={racerRoster}
           selectedRacerCode={focus?.focusedRacerCode ?? null}
           isThirdPersonActive={activePov === 'racer_3rd_person'}
-          onSelectRacer={onSelectRacer}
         />
       </div>
     </div>
