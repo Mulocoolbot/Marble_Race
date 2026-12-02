@@ -1,0 +1,425 @@
+import * as THREE from 'three';
+import {
+  MARBLE_RADIUS,
+  type CheckpointGateSpec,
+  type SampledTrackData,
+  type SlopeZoneType,
+  type TrackBlueprint,
+  type TrackBounds,
+  type TrackControlPoint,
+  type TrackSamplePoint,
+  type Vec3Tuple,
+} from './trackTypes';
+
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
+
+function toTuple(v: THREE.Vector3): Vec3Tuple {
+  return [v.x, v.y, v.z];
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function smoothstep(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return c * c * (3 - 2 * c);
+}
+
+/**
+ * Computes a right-handed orthonormal frame { lateral (+X when facing +Z), up (+Y), forward (+Z) }.
+ * lateral x up = forward (det = +1).
+ */
+export function buildOrthonormalFrame(
+  forward: THREE.Vector3,
+  bankAngleDeg = 0,
+): { lateral: THREE.Vector3; up: THREE.Vector3; forward: THREE.Vector3 } {
+  const fwd = forward.clone().normalize();
+  const flatLateral = new THREE.Vector3().crossVectors(WORLD_UP, fwd);
+  if (flatLateral.lengthSq() < 1e-6) {
+    flatLateral.set(1, 0, 0);
+  } else {
+    flatLateral.normalize();
+  }
+  const flatUp = new THREE.Vector3().crossVectors(fwd, flatLateral).normalize();
+
+  if (Math.abs(bankAngleDeg) < 1e-4) {
+    return { lateral: flatLateral, up: flatUp, forward: fwd };
+  }
+
+  const rad = THREE.MathUtils.degToRad(bankAngleDeg);
+  const cosB = Math.cos(rad);
+  const sinB = Math.sin(rad);
+
+  // Rotate around forward axis so lateral x up = forward stays preserved.
+  const lateral = flatLateral
+    .clone()
+    .multiplyScalar(cosB)
+    .addScaledVector(flatUp, sinB)
+    .normalize();
+  const up = flatUp
+    .clone()
+    .multiplyScalar(cosB)
+    .addScaledVector(flatLateral, -sinB)
+    .normalize();
+
+  return { lateral, up, forward: fwd };
+}
+
+function computeControlPointFractions(controlPoints: readonly TrackControlPoint[]): number[] {
+  const n = controlPoints.length;
+  const dists = new Array<number>(n).fill(0);
+  let total = 0;
+  for (let i = 1; i < n; i += 1) {
+    const a = controlPoints[i - 1]!.position;
+    const b = controlPoints[i]!.position;
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const dz = b[2] - a[2];
+    total += Math.hypot(dx, dy, dz);
+    dists[i] = total;
+  }
+  if (total <= 1e-6) {
+    return controlPoints.map((_, idx) => idx / Math.max(1, n - 1));
+  }
+  return dists.map((d) => d / total);
+}
+
+function interpolateControlAttributes(
+  controlPoints: readonly TrackControlPoint[],
+  fractions: readonly number[],
+  u: number,
+): {
+  width: number;
+  bankAngleDeg: number;
+  guardrailLeftHeight: number;
+  guardrailRightHeight: number;
+  slopeZone: SlopeZoneType;
+  hasKerb: boolean;
+  isSplitPath: boolean;
+} {
+  const n = controlPoints.length;
+  if (u <= 0) {
+    const p = controlPoints[0]!;
+    return {
+      width: p.width,
+      bankAngleDeg: p.bankAngleDeg,
+      guardrailLeftHeight: p.guardrailLeftHeight,
+      guardrailRightHeight: p.guardrailRightHeight,
+      slopeZone: p.slopeZone,
+      hasKerb: p.hasKerb,
+      isSplitPath: Boolean(p.isSplitPath),
+    };
+  }
+  if (u >= 1) {
+    const p = controlPoints[n - 1]!;
+    return {
+      width: p.width,
+      bankAngleDeg: p.bankAngleDeg,
+      guardrailLeftHeight: p.guardrailLeftHeight,
+      guardrailRightHeight: p.guardrailRightHeight,
+      slopeZone: p.slopeZone,
+      hasKerb: p.hasKerb,
+      isSplitPath: Boolean(p.isSplitPath),
+    };
+  }
+
+  let segIdx = 0;
+  for (let i = 0; i < n - 1; i += 1) {
+    if (u >= fractions[i]! && u <= fractions[i + 1]!) {
+      segIdx = i;
+      break;
+    }
+  }
+
+  const f0 = fractions[segIdx]!;
+  const f1 = fractions[segIdx + 1]!;
+  const localT = f1 > f0 ? (u - f0) / (f1 - f0) : 0;
+  const s = smoothstep(localT);
+  const a = controlPoints[segIdx]!;
+  const b = controlPoints[segIdx + 1]!;
+  const nearest = localT < 0.5 ? a : b;
+
+  return {
+    width: lerp(a.width, b.width, s),
+    bankAngleDeg: lerp(a.bankAngleDeg, b.bankAngleDeg, s),
+    guardrailLeftHeight: lerp(a.guardrailLeftHeight, b.guardrailLeftHeight, s),
+    guardrailRightHeight: lerp(a.guardrailRightHeight, b.guardrailRightHeight, s),
+    slopeZone: nearest.slopeZone,
+    hasKerb: nearest.hasKerb,
+    isSplitPath: Boolean(nearest.isSplitPath),
+  };
+}
+
+export function samplePointAtT(sampled: SampledTrackData, t: number): TrackSamplePoint {
+  const clamped = Math.max(0, Math.min(1, t));
+  const samples = sampled.samples;
+  const lastIdx = samples.length - 1;
+  const scaled = clamped * lastIdx;
+  const idx0 = Math.min(lastIdx, Math.floor(scaled));
+  const idx1 = Math.min(lastIdx, idx0 + 1);
+  if (idx0 === idx1) {
+    return samples[idx0]!;
+  }
+  const alpha = scaled - idx0;
+  const a = samples[idx0]!;
+  const b = samples[idx1]!;
+
+  const pos = new THREE.Vector3(...a.position).lerp(new THREE.Vector3(...b.position), alpha);
+  const tangent = new THREE.Vector3(...a.tangent)
+    .lerp(new THREE.Vector3(...b.tangent), alpha)
+    .normalize();
+  const bankAngleDeg = lerp(a.bankAngleDeg, b.bankAngleDeg, alpha);
+  const frame = buildOrthonormalFrame(tangent, bankAngleDeg);
+
+  return {
+    t: clamped,
+    arcLength: lerp(a.arcLength, b.arcLength, alpha),
+    position: toTuple(pos),
+    tangent: toTuple(frame.forward),
+    right: toTuple(frame.lateral),
+    up: toTuple(frame.up),
+    width: lerp(a.width, b.width, alpha),
+    bankAngleDeg,
+    guardrailLeftHeight: lerp(a.guardrailLeftHeight, b.guardrailLeftHeight, alpha),
+    guardrailRightHeight: lerp(a.guardrailRightHeight, b.guardrailRightHeight, alpha),
+    slopeZone: alpha < 0.5 ? a.slopeZone : b.slopeZone,
+    hasKerb: alpha < 0.5 ? a.hasKerb : b.hasKerb,
+    isSplitPath: alpha < 0.5 ? a.isSplitPath : b.isSplitPath,
+  };
+}
+
+function makeGateSpec(
+  index: number,
+  label: string,
+  sample: TrackSamplePoint,
+): CheckpointGateSpec {
+  return {
+    index,
+    label,
+    t: sample.t,
+    position: sample.position,
+    tangent: sample.tangent,
+    right: sample.right,
+    up: sample.up,
+    width: sample.width,
+    height: 2.2,
+  };
+}
+
+export function sampleTrackBlueprint(
+  blueprint: TrackBlueprint,
+  targetStepMeters = 1.15,
+): SampledTrackData {
+  if (blueprint.controlPoints.length < 4) {
+    throw new Error(`Track ${blueprint.id} must define at least 4 control points.`);
+  }
+
+  const vectors = blueprint.controlPoints.map(
+    (pt) => new THREE.Vector3(pt.position[0], pt.position[1], pt.position[2]),
+  );
+  const curve = new THREE.CatmullRomCurve3(vectors, false, 'centripetal', 0.45);
+  const totalLength = curve.getLength();
+  const sampleCount = Math.max(72, Math.min(200, Math.round(totalLength / targetStepMeters)));
+  const fractions = computeControlPointFractions(blueprint.controlPoints);
+
+  const samples: TrackSamplePoint[] = [];
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let minZ = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  let maxZ = Number.NEGATIVE_INFINITY;
+
+  const includePointInBounds = (p: Vec3Tuple, pad = 0): void => {
+    minX = Math.min(minX, p[0] - pad);
+    minY = Math.min(minY, p[1] - pad);
+    minZ = Math.min(minZ, p[2] - pad);
+    maxX = Math.max(maxX, p[0] + pad);
+    maxY = Math.max(maxY, p[1] + pad);
+    maxZ = Math.max(maxZ, p[2] + pad);
+  };
+
+  for (let i = 0; i < sampleCount; i += 1) {
+    const u = i / (sampleCount - 1);
+    const pos = curve.getPointAt(u);
+    const tan = curve.getTangentAt(u).normalize();
+    const attrs = interpolateControlAttributes(blueprint.controlPoints, fractions, u);
+    const frame = buildOrthonormalFrame(tan, attrs.bankAngleDeg);
+
+    const posTuple = toTuple(pos);
+    includePointInBounds(posTuple, attrs.width * 0.5 + 1.0);
+
+    samples.push({
+      t: u,
+      arcLength: u * totalLength,
+      position: posTuple,
+      tangent: toTuple(frame.forward),
+      right: toTuple(frame.lateral),
+      up: toTuple(frame.up),
+      width: attrs.width,
+      bankAngleDeg: attrs.bankAngleDeg,
+      guardrailLeftHeight: attrs.guardrailLeftHeight,
+      guardrailRightHeight: attrs.guardrailRightHeight,
+      slopeZone: attrs.slopeZone,
+      hasKerb: attrs.hasKerb,
+      isSplitPath: attrs.isSplitPath,
+    });
+  }
+
+  includePointInBounds(blueprint.conveyor.entryPoint, blueprint.conveyor.width);
+  includePointInBounds(blueprint.conveyor.exitPoint, blueprint.conveyor.width);
+
+  const bounds: TrackBounds = {
+    min: [minX, minY, minZ],
+    max: [maxX, maxY, maxZ],
+  };
+
+  const sampledTemp: SampledTrackData = {
+    samples,
+    totalLength,
+    verticalDrop: samples[0]!.position[1] - samples[samples.length - 1]!.position[1],
+    bounds,
+    checkpoints: [],
+    startFinishGate: makeGateSpec(0, 'Start / Finish', samples[0]!),
+    startSpawnPoints: [],
+  };
+
+  const startFinishSample = samplePointAtT(sampledTemp, blueprint.startFinishT);
+  const startFinishGate = makeGateSpec(0, 'Start / Finish', startFinishSample);
+  const checkpoints = blueprint.checkpointTs.map((cpT, index) =>
+    makeGateSpec(index + 1, `Sector ${index + 1}`, samplePointAtT(sampledTemp, cpT)),
+  );
+
+  // Build 22 staggered grid spawn points just behind startFinishT (slot 0 centered for solo tests)
+  const startSpawnPoints: Vec3Tuple[] = [];
+  const spawnDropHeight = MARBLE_RADIUS + 0.08;
+  const startBaseT = Math.max(0.015, blueprint.startFinishT - 0.014);
+  const rowStepT = Math.max(0.004, (startBaseT - 0.01) / 5.5);
+
+  const s0 = samplePointAtT(sampledTemp, startBaseT);
+  startSpawnPoints.push([
+    s0.position[0] + s0.up[0] * spawnDropHeight,
+    s0.position[1] + s0.up[1] * spawnDropHeight,
+    s0.position[2] + s0.up[2] * spawnDropHeight,
+  ]);
+
+  const lateralSlots = [-0.34, -0.17, 0, 0.17, 0.34];
+  for (let idx = 1; idx < 22; idx += 1) {
+    const row = Math.floor((idx + 1) / 5) + 1;
+    const col = idx % 5;
+    const tRow = Math.max(0.006, startBaseT - row * rowStepT);
+    const sp = samplePointAtT(sampledTemp, tRow);
+    const latOffset = (lateralSlots[col] ?? 0) * sp.width * 0.72;
+    startSpawnPoints.push([
+      sp.position[0] + sp.right[0] * latOffset + sp.up[0] * spawnDropHeight,
+      sp.position[1] + sp.right[1] * latOffset + sp.up[1] * spawnDropHeight,
+      sp.position[2] + sp.right[2] * latOffset + sp.up[2] * spawnDropHeight,
+    ]);
+  }
+
+  return {
+    samples,
+    totalLength,
+    verticalDrop: sampledTemp.verticalDrop,
+    bounds,
+    checkpoints,
+    startFinishGate,
+    startSpawnPoints,
+  };
+}
+
+export interface LapProgressState {
+  readonly lap: number;
+  readonly nextCheckpointIndex: number;
+  readonly totalCheckpoints: number;
+}
+
+export interface LapProgressTracker {
+  update(position: Vec3Tuple): LapProgressState;
+  getState(): LapProgressState;
+  reset(): void;
+}
+
+function signedGateDistance(pos: Vec3Tuple, gate: CheckpointGateSpec): {
+  signedForward: number;
+  lateral: number;
+  vertical: number;
+} {
+  const dx = pos[0] - gate.position[0];
+  const dy = pos[1] - gate.position[1];
+  const dz = pos[2] - gate.position[2];
+
+  const signedForward = dx * gate.tangent[0] + dy * gate.tangent[1] + dz * gate.tangent[2];
+  const lateral = dx * gate.right[0] + dy * gate.right[1] + dz * gate.right[2];
+  const vertical = dx * gate.up[0] + dy * gate.up[1] + dz * gate.up[2];
+
+  return { signedForward, lateral, vertical };
+}
+
+function didCrossGateForward(
+  prevPos: Vec3Tuple,
+  currPos: Vec3Tuple,
+  gate: CheckpointGateSpec,
+): boolean {
+  const prev = signedGateDistance(prevPos, gate);
+  const curr = signedGateDistance(currPos, gate);
+  if (prev.signedForward >= 0 || curr.signedForward < 0) {
+    return false;
+  }
+  const span = Math.abs(curr.signedForward - prev.signedForward);
+  if (span > 5.0) {
+    return false;
+  }
+  return (
+    Math.abs(curr.lateral) <= gate.width * 0.75 &&
+    curr.vertical >= -0.6 &&
+    curr.vertical <= gate.height + 1.4
+  );
+}
+
+/**
+ * Tracks sequential checkpoint crossings (0..N-1) before allowing Start/Finish
+ * to increment the lap counter, preventing lap skipping.
+ */
+export function createLapProgressTracker(sampled: SampledTrackData): LapProgressTracker {
+  let lap = 0;
+  let nextCheckpointIndex = 0;
+  let prevPos: Vec3Tuple | null = null;
+  const totalCheckpoints = sampled.checkpoints.length;
+
+  return {
+    update(position) {
+      if (prevPos === null) {
+        prevPos = position;
+        return { lap, nextCheckpointIndex, totalCheckpoints };
+      }
+
+      if (lap === 0) {
+        if (didCrossGateForward(prevPos, position, sampled.startFinishGate)) {
+          lap = 1;
+          nextCheckpointIndex = 0;
+        }
+      } else if (nextCheckpointIndex < totalCheckpoints) {
+        const targetGate = sampled.checkpoints[nextCheckpointIndex]!;
+        if (didCrossGateForward(prevPos, position, targetGate)) {
+          nextCheckpointIndex += 1;
+        }
+      } else if (didCrossGateForward(prevPos, position, sampled.startFinishGate)) {
+        lap += 1;
+        nextCheckpointIndex = 0;
+      }
+
+      prevPos = position;
+      return { lap, nextCheckpointIndex, totalCheckpoints };
+    },
+    getState() {
+      return { lap, nextCheckpointIndex, totalCheckpoints };
+    },
+    reset() {
+      lap = 0;
+      nextCheckpointIndex = 0;
+      prevPos = null;
+    },
+  };
+}

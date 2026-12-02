@@ -20,6 +20,16 @@ export default defineConfig({
               priority: 25,
             },
             {
+              name: 'rapier-vendor',
+              test: /node_modules\/@dimforge\/rapier3d-compat\//,
+              priority: 24,
+            },
+            {
+              name: 'three-vendor',
+              test: /node_modules\/three\//,
+              priority: 22,
+            },
+            {
               name: 'firebase-core',
               test: /node_modules\/(@firebase|firebase)\//,
               priority: 20,

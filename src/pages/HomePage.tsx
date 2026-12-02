@@ -1,4 +1,4 @@
-import { ArrowRight, Flag, Globe2, Trophy } from 'lucide-react';
+import { ArrowRight, Box, Flag, Globe2, Trophy } from 'lucide-react';
 import { getRegionQualifierCount } from '../data/regions';
 import type { RegionConfig, RegionId } from '../types/tournament';
 
@@ -9,6 +9,7 @@ export interface HomePageProps {
   readonly isLoggedIn: boolean;
   readonly onStart: () => void;
   readonly onOpenCountries: () => void;
+  readonly onOpenTrackPreview?: () => void;
 }
 
 export function HomePage({
@@ -18,6 +19,7 @@ export function HomePage({
   isLoggedIn,
   onStart,
   onOpenCountries,
+  onOpenTrackPreview,
 }: HomePageProps) {
   return (
     <div className="space-y-8">
@@ -57,6 +59,17 @@ export function HomePage({
               <Globe2 className="h-4 w-4 text-zinc-500" aria-hidden="true" />
               <span>Country Directory</span>
             </button>
+
+            {onOpenTrackPreview && (
+              <button
+                type="button"
+                onClick={onOpenTrackPreview}
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-zinc-200/80 bg-[#FAFAFA] px-4 text-sm font-semibold text-zinc-800 transition-all duration-150 ease-out hover:bg-zinc-100 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+              >
+                <Box className="h-4 w-4 text-red-600" aria-hidden="true" />
+                <span>3D Track Sandbox</span>
+              </button>
+            )}
 
             <span className="text-xs text-zinc-500">
               {isLoggedIn

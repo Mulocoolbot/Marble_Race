@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { AppHeader } from './components/AppHeader';
 import { AuthModal } from './components/AuthModal';
@@ -19,12 +19,15 @@ import {
 } from './store/useGameStore';
 import type { RegionId } from './types/tournament';
 
+const TrackPreviewModal = lazy(() => import('./components/TrackPreviewModal'));
+
 const ALLOWED_QUERY_REGEX = /^[a-zA-Z0-9\s.'-]*$/;
 
 export function App() {
   const [selectedRegion, setSelectedRegion] = useState<'all' | RegionId>('all');
   const [query, setQuery] = useState('');
   const [isRevalidating, setIsRevalidating] = useState(false);
+  const [trackSandboxOpen, setTrackSandboxOpen] = useState(false);
   const timerRef = useRef<number | null>(null);
 
   const auth = useAuthSlice();
@@ -121,6 +124,7 @@ export function App() {
             isLoggedIn={auth.user !== null}
             onStart={ui.handleStartClick}
             onOpenCountries={handleOpenCountries}
+            onOpenTrackPreview={() => setTrackSandboxOpen(true)}
           />
         )}
 
@@ -231,9 +235,18 @@ export function App() {
         onClearError={auth.clearAuthError}
       />
 
+      {trackSandboxOpen && (
+        <Suspense fallback={null}>
+          <TrackPreviewModal
+            isOpen={trackSandboxOpen}
+            onClose={() => setTrackSandboxOpen(false)}
+          />
+        </Suspense>
+      )}
+
       <footer className="border-t border-zinc-200/80 bg-white py-5">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 text-xs text-zinc-500 sm:px-6 lg:px-8">
-          <span>Marble Race Championship — Sprint 5</span>
+          <span>Marble Race Championship — Sprint 6</span>
           <span className="tabular-nums">
             {COUNTRIES.length} Countries • {REGIONS.length} Qualification Regions
           </span>
