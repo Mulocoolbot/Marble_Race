@@ -1,5 +1,6 @@
 import { memo, useState } from 'react';
 import { AlertCircle, CheckCircle2, Flag, Play, RefreshCw, Video } from 'lucide-react';
+import { primeRaceAudioOnGesture } from '../audio/raceAudioEngine';
 import { COUNTRY_BY_CODE } from '../data/countries';
 import { REGION_BY_ID } from '../data/regions';
 import { getPointTableForGrid, type RaceScenario } from '../engine';
@@ -247,7 +248,10 @@ export const NextRacePanel = memo(function NextRacePanel({
                 <button
                   type="button"
                   disabled={simulationBlocked}
-                  onClick={() => void onLaunchLiveRace({ weather, scenario })}
+                  onClick={() => {
+                    primeRaceAudioOnGesture();
+                    void onLaunchLiveRace({ weather, scenario });
+                  }}
                   className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-red-600 px-5 text-sm font-semibold text-white transition-all duration-150 ease-out hover:bg-red-700 active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
                 >
                   <Video className="h-4 w-4" aria-hidden="true" />

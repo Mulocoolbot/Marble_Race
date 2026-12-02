@@ -200,6 +200,7 @@ export function App() {
               <LiveRacePage
                 slotId={season.activeSlotId}
                 request={season.activeLiveRaceRequest}
+                seasonStandings={season.activeSeason.standings}
                 isSaving={season.saveSyncStatus === 'saving'}
                 onSubmitResult={season.submitLiveRaceResult}
                 onCancel={season.cancelLiveRace}
@@ -269,7 +270,7 @@ export function App() {
 
       <footer className="border-t border-zinc-200/80 bg-white py-5">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 text-xs text-zinc-500 sm:px-6 lg:px-8">
-          <span>Marble Race Championship — Sprint 7</span>
+          <span>Marble Race Championship — Sprint 8</span>
           <span className="tabular-nums">
             {COUNTRIES.length} Countries • {REGIONS.length} Qualification Regions
           </span>

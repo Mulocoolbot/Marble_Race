@@ -1,8 +1,25 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
+import {
+  createCommentatorEngine,
+  type CommentatorState,
+  type RacerSeasonStats,
+} from '../audio/commentatorEngine';
+import {
+  createRaceAudioEngine,
+  type AudioChannelVolumes,
+  type RaceAudioState,
+} from '../audio/raceAudioEngine';
 import { COUNTRY_BY_CODE } from '../data/countries';
 import type { RaceScenario } from '../engine/raceAdapter';
 import type { Country, CountryCode, RaceResultInput, RaceWeather } from '../types/tournament';
+import {
+  createCameraManager,
+  type CameraFocusContext,
+  type CameraPovMode,
+  type PipCorner,
+  type PipRectNormalized,
+} from './cameraManager';
 import {
   createEmergencyMarbleMesh,
   createMarbleMesh,
@@ -10,15 +27,43 @@ import {
 } from './marbleFactory';
 import {
   createRaceSimulationController,
+  type RacePhase,
   type RaceSimulationController,
   type RaceTelemetrySnapshot,
 } from './raceController';
+import type { ReplayFrame, ReplayMarblePose } from './replayBuffer';
 import { buildStadiumBackdrop, STADIUM_THEMES } from './stadiumThemes';
 import { buildTrackVisuals } from './trackBuilder';
 import { PHYSICS_DT, type TrackBlueprint } from './trackTypes';
 import { createWeatherVisuals, normalizeLiveWeather } from './weatherSystem';
 
-export type LiveCameraMode = 'leader_chase' | 'tv_overview' | 'conveyor' | 'incident';
+export type LiveCameraMode = CameraPovMode;
+
+export type BroadcastBannerKind =
+  | 'qualifying_pole'
+  | 'yellow_flag'
+  | 'fastest_lap'
+  | 'dnf'
+  | 'weather_alert'
+  | 'final_lap'
+  | 'red_flag';
+
+export interface BroadcastBanner {
+  readonly id: string;
+  readonly kind: BroadcastBannerKind;
+  readonly title: string;
+  readonly subtitle: string;
+  readonly expiresAtMs: number;
+}
+
+export interface LiveHudSnapshot {
+  readonly telemetry: RaceTelemetrySnapshot;
+  readonly cameraFocus: CameraFocusContext;
+  readonly pipRect: PipRectNormalized;
+  readonly banner: BroadcastBanner | null;
+  readonly commentary: CommentatorState;
+  readonly audio: RaceAudioState;
+}
 
 export interface LiveRaceEngineOptions {
   readonly container: HTMLElement;
@@ -29,8 +74,11 @@ export interface LiveRaceEngineOptions {
   readonly weather?: RaceWeather;
   readonly scenario?: RaceScenario;
   readonly seed?: string;
+  readonly racerRoster?: Readonly<Record<CountryCode, string>>;
+  readonly seasonStatsByCode?: Readonly<Record<CountryCode, RacerSeasonStats>>;
   readonly signal?: AbortSignal;
   readonly onTelemetry?: (snapshot: RaceTelemetrySnapshot) => void;
+  readonly onHudUpdate?: (hud: LiveHudSnapshot) => void;
   readonly onRaceComplete?: (result: RaceResultInput) => void;
   readonly onError?: (message: string) => void;
 }
@@ -39,11 +87,23 @@ export interface LiveRaceEngine {
   setPaused(paused: boolean): void;
   setSpeedMultiplier(multiplier: 1 | 2): void;
   setCameraMode(mode: LiveCameraMode): void;
+  selectRacer(code: CountryCode): void;
+  dismissReplay(): void;
+  triggerInstantReplay(): void;
+  togglePip(): void;
+  setPipCorner(corner: PipCorner): void;
+  unlockAudio(): void;
+  setMuted(muted: boolean): void;
+  setAudioVolumes(volumes: Partial<AudioChannelVolumes>): void;
+  resetAudioVolumes(): void;
+  setTtsEnabled(enabled: boolean): void;
   skipCountdown(): void;
   resize(width: number, height: number): void;
   getSnapshot(): RaceTelemetrySnapshot;
   dispose(): void;
 }
+
+const HUD_THROTTLE_MS = 125; // ~8 Hz (strictly within 5–10 Hz)
 
 let rapierInitPromise: Promise<void> | null = null;
 function ensureRapierInit(): Promise<void> {
@@ -83,7 +143,7 @@ export async function createLiveRaceEngine(
     throw new Error('Live 3D race initialization was aborted.');
   }
 
-  const { container, blueprint, onTelemetry, onRaceComplete, onError } = options;
+  const { container, blueprint, onTelemetry, onHudUpdate, onRaceComplete, onError } = options;
   const width = Math.max(320, container.clientWidth || 960);
   const height = Math.max(240, container.clientHeight || 540);
 
@@ -106,7 +166,6 @@ export async function createLiveRaceEngine(
   container.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(52, width / height, 0.2, 520);
 
   const controller: RaceSimulationController = createRaceSimulationController(RAPIER, {
     blueprint,
@@ -116,6 +175,14 @@ export async function createLiveRaceEngine(
     weather: options.weather,
     scenario: options.scenario,
     seed: options.seed,
+  });
+
+  const cameraManager = createCameraManager({
+    blueprint,
+    sampled: controller.sampled,
+    width,
+    height,
+    autoReplayOnIncident: true,
   });
 
   const theme = STADIUM_THEMES[blueprint.stadiumTheme];
@@ -171,85 +238,173 @@ export async function createLiveRaceEngine(
   emergencyVisual.mesh.visible = false;
   scene.add(emergencyVisual.mesh);
 
+  const audioEngine = createRaceAudioEngine({
+    onStateChange: () => {
+      hudDirty = true;
+    },
+  });
+  let hudDirty = true;
+  let currentLeaderLap = 1;
+
+  const commentator = createCommentatorEngine({
+    trackName: blueprint.name,
+    hostLocation: blueprint.hostLocation,
+    racerRoster: options.racerRoster,
+    seasonStatsByCode: options.seasonStatsByCode,
+    getVolume: () => audioEngine.getEffectiveCommentatorVolume(),
+    onSpeakingChange: (speaking) => {
+      audioEngine.setCommentatorSpeaking(speaking);
+    },
+    onStateChange: () => {
+      hudDirty = true;
+    },
+  });
+
   controller.startQualifying();
 
   let paused = false;
   let speedMultiplier: 1 | 2 = 1;
-  let cameraMode: LiveCameraMode = 'leader_chase';
   let disposed = false;
   let rafId = 0;
   let completionNotified = false;
   let lastTime = performance.now();
   let accumulator = 0;
-  let lastTelemetryTime = 0;
+  let lastHudEmitTime = 0;
 
-  const smoothCamPos = new THREE.Vector3(0, 34, -12);
-  const smoothLookAt = new THREE.Vector3(0, 26, 8);
+  let activeBanner: BroadcastBanner | null = null;
+  let bannerSeq = 0;
+
+  // Transition trackers for banners, incidents & audio reactions
+  let prevPhase: RacePhase = controller.getPhase();
+  let prevCountdownWhole = 99;
+  let prevYellow = false;
+  let prevFastestMs: number | null = null;
+  let prevDnfCodes = new Set<CountryCode>();
+  let prevLeaderCode: CountryCode | null = null;
+  let weatherAlertShown = false;
+  let finalLapShown = false;
+
   const skyColorTarget = new THREE.Color();
 
-  const updateAtmosphere = (snapshot: RaceTelemetrySnapshot): void => {
-    const atmo = weatherVisuals.getAtmosphereOverrides(snapshot.weatherState);
-    skyColorTarget.set(atmo.skyColor);
-    if (scene.background instanceof THREE.Color) {
-      scene.background.lerp(skyColorTarget, 0.1);
-    }
-    fog.color.set(atmo.fogColor);
-    fog.density = atmo.fogDensity;
-
-    for (const light of stadiumBackdrop.lights.children) {
-      if (light instanceof THREE.DirectionalLight) {
-        light.intensity = atmo.sunIntensity;
-      } else if (light instanceof THREE.AmbientLight) {
-        light.intensity = atmo.ambientIntensity;
-      }
-    }
+  const resolveRacerDisplay = (code: CountryCode | null | undefined): string => {
+    if (!code) return 'Field';
+    const racerName = options.racerRoster?.[code];
+    return racerName ? `${racerName} (${code})` : code;
   };
 
-  const updateCamera = (snapshot: RaceTelemetrySnapshot): void => {
-    if (cameraMode === 'tv_overview' || cameraMode === 'conveyor') {
-      const role = cameraMode === 'tv_overview' ? 'tv_overview' : 'conveyor_cam';
-      const mount = blueprint.cameras.find((c) => c.role === role) ?? blueprint.cameras[0];
-      if (mount) {
-        camera.fov = mount.fov;
-        camera.updateProjectionMatrix();
-        camera.position.set(mount.position[0], mount.position[1], mount.position[2]);
-        camera.lookAt(mount.lookAt[0], mount.lookAt[1], mount.lookAt[2]);
-        return;
-      }
-    }
+  const pushBanner = (
+    kind: BroadcastBannerKind,
+    title: string,
+    subtitle: string,
+    durationMs = 4500,
+  ): void => {
+    activeBanner = {
+      id: `banner-${++bannerSeq}`,
+      kind,
+      title,
+      subtitle,
+      expiresAtMs: performance.now() + durationMs,
+    };
+    hudDirty = true;
+  };
 
+  const buildCurrentReplayFrame = (simTimeSec: number): ReplayFrame => {
+    const marbles: Record<CountryCode, ReplayMarblePose> = {};
     const transforms = controller.getMarbleTransforms();
-    let focusPos: readonly [number, number, number] | null = null;
+    const byCode = new Map(transforms.map((t) => [t.code, t]));
+    for (const code of options.participantCodes) {
+      const tr = byCode.get(code);
+      if (tr) {
+        marbles[code] = {
+          position: tr.position,
+          quaternion: tr.quaternion,
+          visible: true,
+          speed: Math.hypot(tr.velocity[0], tr.velocity[1], tr.velocity[2]),
+        };
+      } else {
+        marbles[code] = {
+          position: [0, 0, 0],
+          quaternion: [0, 0, 0, 1],
+          visible: false,
+          speed: 0,
+        };
+      }
+    }
+    const emergency = controller.getEmergencyMarbleSnapshot();
+    const gate = controller.getStartGateTransform();
+    return {
+      simTimeSec,
+      marbles,
+      emergency: {
+        active: emergency.active,
+        position: emergency.position,
+        quaternion: emergency.quaternion,
+      },
+      startGate: {
+        position: gate.position,
+        quaternion: gate.quaternion,
+      },
+    };
+  };
 
-    if (cameraMode === 'incident') {
-      if (snapshot.emergencyMarble.active && snapshot.emergencyMarble.position) {
-        focusPos = snapshot.emergencyMarble.position;
-      } else if (snapshot.activeStuckCodes.length > 0) {
-        const stuckTr = transforms.find((t) => t.code === snapshot.activeStuckCodes[0]);
-        focusPos = stuckTr?.position ?? null;
+  const applyFrameToScene = (frame: ReplayFrame): void => {
+    for (const [code, built] of marbleMeshes.entries()) {
+      const pose = frame.marbles[code];
+      if (pose && pose.visible) {
+        built.mesh.visible = true;
+        built.mesh.position.set(pose.position[0], pose.position[1], pose.position[2]);
+        built.mesh.quaternion.set(
+          pose.quaternion[0],
+          pose.quaternion[1],
+          pose.quaternion[2],
+          pose.quaternion[3],
+        );
+      } else {
+        built.mesh.visible = false;
       }
     }
 
-    if (!focusPos) {
-      const leaderCode = snapshot.leaderboard[0]?.code;
-      const leaderTr = transforms.find((t) => t.code === leaderCode) ?? transforms[0];
-      focusPos = leaderTr?.position ?? controller.sampled.startFinishGate.position;
+    if (frame.emergency.active && frame.emergency.position) {
+      emergencyVisual.mesh.visible = true;
+      emergencyVisual.mesh.position.set(
+        frame.emergency.position[0],
+        frame.emergency.position[1],
+        frame.emergency.position[2],
+      );
+      if (frame.emergency.quaternion) {
+        emergencyVisual.mesh.quaternion.set(
+          frame.emergency.quaternion[0],
+          frame.emergency.quaternion[1],
+          frame.emergency.quaternion[2],
+          frame.emergency.quaternion[3],
+        );
+      }
+    } else {
+      emergencyVisual.mesh.visible = false;
     }
 
-    const desiredCam = new THREE.Vector3(focusPos[0] + 6.5, focusPos[1] + 5.2, focusPos[2] - 8.2);
-    const desiredLook = new THREE.Vector3(focusPos[0], focusPos[1] - 0.3, focusPos[2] + 1.5);
-    smoothCamPos.lerp(desiredCam, 0.1);
-    smoothLookAt.lerp(desiredLook, 0.18);
-    camera.fov = 54;
-    camera.updateProjectionMatrix();
-    camera.position.copy(smoothCamPos);
-    camera.lookAt(smoothLookAt);
+    gateMesh.position.set(
+      frame.startGate.position[0],
+      frame.startGate.position[1],
+      frame.startGate.position[2],
+    );
+    gateMesh.quaternion.set(
+      frame.startGate.quaternion[0],
+      frame.startGate.quaternion[1],
+      frame.startGate.quaternion[2],
+      frame.startGate.quaternion[3],
+    );
   };
 
-  const syncSceneTransforms = (snapshot: RaceTelemetrySnapshot): void => {
-    const activeSet = new Set<CountryCode>();
-    for (const tr of controller.getMarbleTransforms()) {
-      activeSet.add(tr.code);
+  const activeLiveSet = new Set<CountryCode>();
+
+  const syncLiveTransforms = (
+    snapshot: RaceTelemetrySnapshot,
+    transforms: readonly ReturnType<RaceSimulationController['getMarbleTransforms']>[number][],
+  ): void => {
+    activeLiveSet.clear();
+    for (const tr of transforms) {
+      activeLiveSet.add(tr.code);
       const built = marbleMeshes.get(tr.code);
       if (built) {
         built.mesh.visible = true;
@@ -264,7 +419,7 @@ export async function createLiveRaceEngine(
     }
 
     for (const [code, built] of marbleMeshes.entries()) {
-      if (!activeSet.has(code)) {
+      if (!activeLiveSet.has(code)) {
         built.mesh.visible = false;
       }
     }
@@ -298,6 +453,229 @@ export async function createLiveRaceEngine(
     );
   };
 
+  const updateAtmosphere = (snapshot: RaceTelemetrySnapshot): void => {
+    const atmo = weatherVisuals.getAtmosphereOverrides(snapshot.weatherState);
+    skyColorTarget.set(atmo.skyColor);
+    if (scene.background instanceof THREE.Color) {
+      scene.background.lerp(skyColorTarget, 0.1);
+    }
+    fog.color.set(atmo.fogColor);
+    fog.density = atmo.fogDensity;
+
+    for (const light of stadiumBackdrop.lights.children) {
+      if (light instanceof THREE.DirectionalLight) {
+        light.intensity = atmo.sunIntensity;
+      } else if (light instanceof THREE.AmbientLight) {
+        light.intensity = atmo.ambientIntensity;
+      }
+    }
+  };
+
+  const processEventsAndBanners = (
+    snapshot: RaceTelemetrySnapshot,
+    transforms: readonly ReturnType<RaceSimulationController['getMarbleTransforms']>[number][],
+    nowMs: number,
+  ): void => {
+    if (activeBanner && nowMs >= activeBanner.expiresAtMs) {
+      activeBanner = null;
+      hudDirty = true;
+    }
+
+    // Qualifying -> Grid Ready Pole Position banner
+    if (prevPhase === 'QUALIFYING_SPRINT' && snapshot.phase === 'GRID_READY') {
+      const poleCode = snapshot.qualifyingGrid[0];
+      pushBanner(
+        'qualifying_pole',
+        'POLE POSITION LOCKED',
+        `${resolveRacerDisplay(poleCode)} starts P1 for the ${snapshot.totalLaps}-lap main race`,
+        4800,
+      );
+      audioEngine.triggerCrowdReaction('cheer');
+    }
+
+    // Grid countdown ticks & Lights Out
+    if (snapshot.phase === 'GRID_READY') {
+      const whole = Math.ceil(snapshot.countdownSec);
+      if (whole > 0 && whole <= 3 && whole < prevCountdownWhole) {
+        audioEngine.triggerBroadcastChime('countdown_tick');
+      }
+      prevCountdownWhole = whole;
+    }
+
+    if (prevPhase === 'GRID_READY' && snapshot.phase === 'RACING_10_LAPS') {
+      cameraManager.clearReplayBuffer();
+      audioEngine.triggerBroadcastChime('lights_out');
+      audioEngine.triggerCrowdReaction('roar');
+      hudDirty = true;
+    }
+
+    // Yellow Flag + Emergency Marble
+    const isYellow = snapshot.flagStatus === 'YELLOW';
+    if (isYellow && !prevYellow && snapshot.phase === 'RACING_10_LAPS') {
+      const targetCode = snapshot.emergencyMarble.targetCode ?? snapshot.activeStuckCodes[0] ?? null;
+      const targetTr = transforms.find((t) => t.code === targetCode);
+      const pos =
+        snapshot.emergencyMarble.position ??
+        targetTr?.position ??
+        controller.sampled.startFinishGate.position;
+      const entry = snapshot.leaderboard.find((e) => e.code === targetCode);
+
+      pushBanner(
+        'yellow_flag',
+        'YELLOW FLAG — EMERGENCY MARBLE DEPLOYED',
+        `Incident involving ${resolveRacerDisplay(targetCode)} on Lap ${entry?.lap || 1}`,
+        5200,
+      );
+      audioEngine.triggerBroadcastChime('yellow_flag');
+      audioEngine.triggerCrowdReaction('gasp');
+      cameraManager.notifyIncident({
+        kind: snapshot.emergencyMarble.active ? 'emergency_marble' : 'yellow_flag',
+        primaryCode: targetCode,
+        secondaryCodes: snapshot.activeStuckCodes,
+        position: pos,
+        lap: entry?.lap || 1,
+        startedAtSec: snapshot.raceClockSec,
+      });
+    }
+    prevYellow = isYellow;
+
+    // DNF events
+    for (const entry of snapshot.leaderboard) {
+      if (entry.status === 'dnf' && !prevDnfCodes.has(entry.code)) {
+        prevDnfCodes.add(entry.code);
+        if (snapshot.phase === 'RACING_10_LAPS') {
+          const reasonLabel =
+            entry.dnfReason === 'stuck_timeout' ? 'Stuck > 1 Lap Timeout' : 'Out of Bounds';
+          pushBanner(
+            'dnf',
+            `RETIREMENT — ${entry.code} DNF`,
+            `${resolveRacerDisplay(entry.code)} out on Lap ${entry.dnfLap ?? Math.max(1, entry.lap)} (${reasonLabel})`,
+            4600,
+          );
+          audioEngine.triggerCrowdReaction('gasp');
+
+          const livePos =
+            transforms.find((t) => t.code === entry.code)?.position ??
+            controller.sampled.startFinishGate.position;
+          cameraManager.notifyIncident({
+            kind: entry.dnfReason === 'stuck_timeout' ? 'dnf_stuck' : 'dnf_oob',
+            primaryCode: entry.code,
+            secondaryCodes: [],
+            position: livePos,
+            lap: entry.dnfLap ?? Math.max(1, entry.lap),
+            startedAtSec: snapshot.raceClockSec,
+          });
+        }
+      }
+    }
+
+    // Fastest Lap
+    if (
+      snapshot.phase === 'RACING_10_LAPS' &&
+      snapshot.fastestLapCode &&
+      snapshot.fastestLapMs !== null &&
+      snapshot.fastestLapMs !== prevFastestMs
+    ) {
+      pushBanner(
+        'fastest_lap',
+        'NEW FASTEST LAP',
+        `${resolveRacerDisplay(snapshot.fastestLapCode)} • ${(snapshot.fastestLapMs / 1000).toFixed(3)}s`,
+        4200,
+      );
+      audioEngine.triggerBroadcastChime('fastest_lap');
+      prevFastestMs = snapshot.fastestLapMs;
+    }
+
+    // Lead change cheer
+    const leaderCodeNow = snapshot.leaderboard[0]?.code ?? null;
+    if (
+      snapshot.phase === 'RACING_10_LAPS' &&
+      snapshot.raceClockSec >= 1.8 &&
+      prevLeaderCode &&
+      leaderCodeNow &&
+      leaderCodeNow !== prevLeaderCode
+    ) {
+      audioEngine.triggerCrowdReaction('cheer');
+    }
+    prevLeaderCode = leaderCodeNow;
+
+    // Weather Alert (severe storm / heavy gusts)
+    if (
+      snapshot.phase === 'RACING_10_LAPS' &&
+      !weatherAlertShown &&
+      (snapshot.weatherState.stormSeverity >= 0.72 || snapshot.weatherState.gustIntensity >= 0.85)
+    ) {
+      weatherAlertShown = true;
+      pushBanner(
+        'weather_alert',
+        'WEATHER ALERT',
+        `Severe ${snapshot.weatherState.weather} conditions affecting track grip & crosswinds`,
+        4800,
+      );
+    }
+
+    // Final Lap
+    if (
+      snapshot.phase === 'RACING_10_LAPS' &&
+      !finalLapShown &&
+      snapshot.totalLaps > 1 &&
+      snapshot.leaderCompletedLaps >= snapshot.totalLaps - 1
+    ) {
+      finalLapShown = true;
+      pushBanner(
+        'final_lap',
+        'FINAL LAP',
+        `${resolveRacerDisplay(leaderCodeNow)} leads into the final lap!`,
+        5000,
+      );
+      audioEngine.triggerCrowdReaction('roar');
+    }
+
+    // Red Flag / Finish
+    if (prevPhase !== 'RED_FLAGGED' && snapshot.phase === 'RED_FLAGGED') {
+      const reason =
+        snapshot.redFlagReason === 'extreme_weather'
+          ? 'Extreme Storm Conditions'
+          : 'Mass Track Incident';
+      pushBanner('red_flag', 'RED FLAG — RACE STOPPED', reason, 6000);
+      audioEngine.triggerBroadcastChime('red_flag');
+      audioEngine.triggerCrowdReaction('gasp');
+      cameraManager.notifyIncident({
+        kind: 'red_flag',
+        primaryCode: leaderCodeNow,
+        secondaryCodes: snapshot.activeStuckCodes,
+        position: transforms[0]?.position ?? controller.sampled.startFinishGate.position,
+        lap: Math.max(1, snapshot.leaderCompletedLaps),
+        startedAtSec: snapshot.raceClockSec,
+      });
+    }
+
+    if (prevPhase !== 'FINISHED' && snapshot.phase === 'FINISHED') {
+      audioEngine.triggerBroadcastChime('chequered');
+      audioEngine.triggerCrowdReaction('applause');
+    }
+
+    prevPhase = snapshot.phase;
+  };
+
+  const emitHudNow = (
+    snapshot: RaceTelemetrySnapshot,
+    focus: CameraFocusContext,
+    nowMs: number,
+  ): void => {
+    lastHudEmitTime = nowMs;
+    hudDirty = false;
+    onTelemetry?.(snapshot);
+    onHudUpdate?.({
+      telemetry: snapshot,
+      cameraFocus: focus,
+      pipRect: cameraManager.getPipRectNormalized(),
+      banner: activeBanner,
+      commentary: commentator.getState(),
+      audio: audioEngine.getState(),
+    });
+  };
+
   const tick = (now: number): void => {
     if (disposed) return;
     rafId = window.requestAnimationFrame(tick);
@@ -313,6 +691,30 @@ export async function createLiveRaceEngine(
         if (syncState) {
           trackVisuals.syncVisuals(syncState, PHYSICS_DT);
         }
+
+        const clockState = controller.getClockState();
+        const phaseNow = clockState.phase;
+        if (phaseNow === 'RACING_10_LAPS' || phaseNow === 'QUALIFYING_SPRINT') {
+          const simTime =
+            phaseNow === 'QUALIFYING_SPRINT' ? clockState.phaseClockSec : clockState.raceClockSec;
+          cameraManager.recordFrame(buildCurrentReplayFrame(simTime));
+        }
+
+        const impacts = controller.consumeImpactEvents();
+        for (const imp of impacts) {
+          audioEngine.triggerMarbleCollision(imp.impulse);
+          if (imp.impulse >= 8.2 && phaseNow === 'RACING_10_LAPS') {
+            cameraManager.notifyIncident({
+              kind: 'collision',
+              primaryCode: imp.code,
+              secondaryCodes: [],
+              position: imp.position,
+              lap: currentLeaderLap,
+              startedAtSec: imp.simTimeSec,
+            });
+          }
+        }
+
         accumulator -= PHYSICS_DT;
         subSteps += 1;
       }
@@ -322,17 +724,60 @@ export async function createLiveRaceEngine(
     }
 
     const snapshot = controller.getSnapshot();
+    currentLeaderLap = Math.max(1, snapshot.leaderCompletedLaps + 1);
+    const transforms = controller.getMarbleTransforms();
+
     if (!paused) {
       weatherVisuals.update(frameDt * speedMultiplier, snapshot.weatherState);
     }
     updateAtmosphere(snapshot);
-    syncSceneTransforms(snapshot);
-    updateCamera(snapshot);
-    renderer.render(scene, camera);
+    syncLiveTransforms(snapshot, transforms);
 
-    if (onTelemetry && now - lastTelemetryTime >= 80) {
-      lastTelemetryTime = now;
-      onTelemetry(snapshot);
+    if (!paused) {
+      processEventsAndBanners(snapshot, transforms, now);
+    }
+
+    const focus = cameraManager.update({
+      dt: frameDt,
+      wallNowMs: now,
+      snapshot,
+      transforms,
+    });
+
+    cameraManager.render(
+      renderer,
+      scene,
+      applyFrameToScene,
+      () => syncLiveTransforms(snapshot, transforms),
+    );
+
+    // Update procedural audio rolling friction & weather ambience
+    let speedSum = 0;
+    let focusedSpeed = 0;
+    for (const tr of transforms) {
+      const spd = Math.hypot(tr.velocity[0], tr.velocity[1], tr.velocity[2]);
+      speedSum += spd;
+      if (tr.code === focus.focusedRacerCode) {
+        focusedSpeed = spd;
+      }
+    }
+    audioEngine.updateFrame({
+      averageSpeed: transforms.length > 0 ? speedSum / transforms.length : 0,
+      focusedSpeed,
+      activePov: focus.activePov,
+      weatherState: snapshot.weatherState,
+      isRacing:
+        !paused &&
+        (snapshot.phase === 'RACING_10_LAPS' || snapshot.phase === 'QUALIFYING_SPRINT'),
+    });
+
+    if (!paused) {
+      commentator.ingestTelemetry(snapshot, focus);
+      commentator.tick(now);
+    }
+
+    if (hudDirty || now - lastHudEmitTime >= HUD_THROTTLE_MS) {
+      emitHudNow(snapshot, focus, now);
     }
 
     if (
@@ -341,32 +786,78 @@ export async function createLiveRaceEngine(
       snapshot.result
     ) {
       completionNotified = true;
-      onTelemetry?.(snapshot);
+      emitHudNow(snapshot, focus, now);
       onRaceComplete?.(snapshot.result);
     }
   };
 
-  onTelemetry?.(controller.getSnapshot());
+  const initialSnap = controller.getSnapshot();
+  const initialFocus = cameraManager.getFocusContext();
+  emitHudNow(initialSnap, initialFocus, performance.now());
   rafId = window.requestAnimationFrame(tick);
 
   return {
     setPaused(nextPaused) {
       paused = nextPaused;
+      audioEngine.setPaused(nextPaused);
+      commentator.setPaused(nextPaused);
+      hudDirty = true;
     },
     setSpeedMultiplier(mult) {
       speedMultiplier = mult;
     },
     setCameraMode(mode) {
-      cameraMode = mode;
+      cameraManager.setMode(mode);
+      hudDirty = true;
+    },
+    selectRacer(code) {
+      cameraManager.selectRacer(code);
+      hudDirty = true;
+    },
+    dismissReplay() {
+      cameraManager.dismissReplay();
+      hudDirty = true;
+    },
+    triggerInstantReplay() {
+      cameraManager.triggerManualReplay();
+      hudDirty = true;
+    },
+    togglePip() {
+      cameraManager.togglePip();
+      hudDirty = true;
+    },
+    setPipCorner(corner) {
+      cameraManager.setPipCorner(corner);
+      hudDirty = true;
+    },
+    unlockAudio() {
+      audioEngine.unlock();
+      hudDirty = true;
+    },
+    setMuted(muted) {
+      audioEngine.setMuted(muted);
+      hudDirty = true;
+    },
+    setAudioVolumes(volumes) {
+      audioEngine.setVolumes(volumes);
+      hudDirty = true;
+    },
+    resetAudioVolumes() {
+      audioEngine.resetDefaultVolumes();
+      hudDirty = true;
+    },
+    setTtsEnabled(enabled) {
+      commentator.setTtsEnabled(enabled);
+      hudDirty = true;
     },
     skipCountdown() {
       controller.skipCountdown();
+      hudDirty = true;
     },
     resize(nextW, nextH) {
       const w = Math.max(320, nextW);
       const h = Math.max(240, nextH);
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
+      cameraManager.resize(w, h);
       renderer.setSize(w, h);
     },
     getSnapshot() {
@@ -376,6 +867,10 @@ export async function createLiveRaceEngine(
       if (disposed) return;
       disposed = true;
       window.cancelAnimationFrame(rafId);
+
+      commentator.dispose();
+      audioEngine.dispose();
+      cameraManager.clearReplayBuffer();
 
       gateGeo.dispose();
       gateMat.dispose();

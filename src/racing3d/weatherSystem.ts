@@ -242,7 +242,9 @@ export function createWeatherVisuals(
       positions[i * 3 + 2] = minZ + seedRand(i, 3) * spanZ;
     }
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const posAttr = new THREE.BufferAttribute(positions, 3);
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('position', posAttr);
     const mat = new THREE.PointsMaterial({
       color: weather === 'storm' ? '#BAE6FD' : '#E0F2FE',
       size: weather === 'storm' ? 0.32 : 0.24,
@@ -265,7 +267,9 @@ export function createWeatherVisuals(
       positions[i * 3 + 2] = minZ + seedRand(i, 6) * spanZ;
     }
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const posAttr = new THREE.BufferAttribute(positions, 3);
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('position', posAttr);
     const mat = new THREE.PointsMaterial({
       color: '#F1F5F9',
       size: 0.22,

@@ -65,8 +65,17 @@ export interface MarbleTransformSnapshot {
   readonly code: CountryCode;
   readonly position: Vec3Tuple;
   readonly quaternion: readonly [number, number, number, number];
+  readonly velocity: Vec3Tuple;
+  readonly sampleT: number;
   readonly status: MarbleRaceStatus;
   readonly isStuck: boolean;
+}
+
+export interface MarbleImpactEvent {
+  readonly code: CountryCode;
+  readonly position: Vec3Tuple;
+  readonly impulse: number;
+  readonly simTimeSec: number;
 }
 
 export interface EmergencyMarbleSnapshot {
@@ -145,8 +154,15 @@ export interface RaceSimulationController {
   skipCountdown(): void;
   step(dt: number): ConveyorVisualSyncState | null;
   getPhase(): RacePhase;
+  getClockState(): {
+    readonly phase: RacePhase;
+    readonly raceClockSec: number;
+    readonly phaseClockSec: number;
+  };
+  getEmergencyMarbleSnapshot(): EmergencyMarbleSnapshot;
   getSnapshot(): RaceTelemetrySnapshot;
   getMarbleTransforms(): readonly MarbleTransformSnapshot[];
+  consumeImpactEvents(): readonly MarbleImpactEvent[];
   getStartGateTransform(): ReturnType<StartGateController['getTransform']>;
   getConveyorSyncState(): ConveyorVisualSyncState;
   getResult(): RaceResultInput | null;
@@ -166,6 +182,7 @@ interface MarbleRuntime {
   gridSpawnPos: Vec3Tuple;
   prevPos: Vec3Tuple;
   lastPos: Vec3Tuple;
+  prevVel: Vec3Tuple;
   lap: number;
   nextCheckpointIndex: number;
   lapStartSec: number;
@@ -517,8 +534,31 @@ export function createRaceSimulationController(
   let leaderTimeBuckets: number[] = [];
   let displayOrder: CountryCode[] = [...participantCodes];
   const candidateHoldTime = new Map<string, number>();
+  const pendingImpacts: MarbleImpactEvent[] = [];
 
   const runtimes = new Map<CountryCode, MarbleRuntime>();
+
+  const recordImpactIfSignificant = (
+    rt: MarbleRuntime,
+    pos: Vec3Tuple,
+    vel: Vec3Tuple,
+    simTimeSec: number,
+  ): void => {
+    const dv = Math.hypot(
+      vel[0] - rt.prevVel[0],
+      vel[1] - rt.prevVel[1],
+      vel[2] - rt.prevVel[2],
+    );
+    rt.prevVel = vel;
+    if (dv >= 3.8 && pendingImpacts.length < 12 && !trackPhysics.isMarbleInConveyorZone(pos)) {
+      pendingImpacts.push({
+        code: rt.code,
+        position: pos,
+        impulse: Number(dv.toFixed(2)),
+        simTimeSec,
+      });
+    }
+  };
 
   const clearMarbleBodies = (): void => {
     for (const rt of runtimes.values()) {
@@ -558,6 +598,7 @@ export function createRaceSimulationController(
         gridSpawnPos: pos,
         prevPos: pos,
         lastPos: pos,
+        prevVel: [0, 0, 0],
         lap: 0,
         nextCheckpointIndex: 0,
         lapStartSec: 0,
@@ -586,6 +627,7 @@ export function createRaceSimulationController(
     displayOrder = [...orderedCodes];
     candidateHoldTime.clear();
     leaderTimeBuckets = [];
+    pendingImpacts.length = 0;
   };
 
   const getActiveMarbleBodies = (): RAPIER_NS.RigidBody[] => {
@@ -827,6 +869,7 @@ export function createRaceSimulationController(
     emergencyRespawnCount = 0;
     emergencySpawnCooldownSec = 0;
     candidateHoldTime.clear();
+    pendingImpacts.length = 0;
     despawnEmergencyMarble();
     weatherController.reset();
     trackPhysics.setConveyorStopped(false);
@@ -843,6 +886,7 @@ export function createRaceSimulationController(
       rt.status = 'racing';
       rt.prevPos = pos;
       rt.lastPos = pos;
+      rt.prevVel = [0, 0, 0];
       rt.lap = 0;
       rt.nextCheckpointIndex = 0;
       rt.lapStartSec = 0;
@@ -1072,9 +1116,12 @@ export function createRaceSimulationController(
 
       updateMarbleProgression(rt, pos, phaseClockSec, dt, true);
 
+      const v = rt.body.linvel();
+      const velTuple: Vec3Tuple = [v.x, v.y, v.z];
+      recordImpactIfSignificant(rt, pos, velTuple, phaseClockSec);
+
       // Mark qualifying stuck DNF so qualifying never stalls indefinitely
       if (phaseClockSec >= 4.0 && !trackPhysics.isMarbleInConveyorZone(pos)) {
-        const v = rt.body.linvel();
         const speed = Math.hypot(v.x, v.y, v.z);
         if (speed < stuckSpeedThreshold) {
           rt.stuckTimerSec += dt;
@@ -1187,6 +1234,8 @@ export function createRaceSimulationController(
       // 2. Stuck marble detection (never trigger inside conveyor zone: funnel, belt, or exit ramp)
       const inConveyorZone = trackPhysics.isMarbleInConveyorZone(pos);
       const v = rt.body.linvel();
+      const velTuple: Vec3Tuple = [v.x, v.y, v.z];
+      recordImpactIfSignificant(rt, pos, velTuple, raceClockSec);
       const speed = Math.hypot(v.x, v.y, v.z);
 
       if (inConveyorZone) {
@@ -1454,6 +1503,35 @@ export function createRaceSimulationController(
       return phase;
     },
 
+    getClockState() {
+      return {
+        phase,
+        raceClockSec,
+        phaseClockSec,
+      };
+    },
+
+    getEmergencyMarbleSnapshot() {
+      if (!emergencyBody) {
+        return {
+          active: false,
+          targetCode: null,
+          position: null,
+          quaternion: null,
+          respawnCount: emergencyRespawnCount,
+        };
+      }
+      const p = emergencyBody.translation();
+      const r = emergencyBody.rotation();
+      return {
+        active: true,
+        targetCode: emergencyTargetCode,
+        position: [p.x, p.y, p.z],
+        quaternion: [r.x, r.y, r.z, r.w],
+        respawnCount: emergencyRespawnCount,
+      };
+    },
+
     getSnapshot() {
       const leaderCode = displayOrder[0];
       const leaderRt = leaderCode ? runtimes.get(leaderCode) : undefined;
@@ -1483,24 +1561,7 @@ export function createRaceSimulationController(
         })
         .filter((entry): entry is MarbleLeaderboardEntry => entry !== null);
 
-      let emergencySnapshot: EmergencyMarbleSnapshot = {
-        active: false,
-        targetCode: null,
-        position: null,
-        quaternion: null,
-        respawnCount: emergencyRespawnCount,
-      };
-      if (emergencyBody) {
-        const p = emergencyBody.translation();
-        const r = emergencyBody.rotation();
-        emergencySnapshot = {
-          active: true,
-          targetCode: emergencyTargetCode,
-          position: [p.x, p.y, p.z],
-          quaternion: [r.x, r.y, r.z, r.w],
-          respawnCount: emergencyRespawnCount,
-        };
-      }
+      const emergencySnapshot = this.getEmergencyMarbleSnapshot();
 
       const activeStuckCodes = Array.from(runtimes.values())
         .filter((r) => r.status === 'racing' && r.isStuck)
@@ -1536,15 +1597,27 @@ export function createRaceSimulationController(
         if (!rt.body) continue;
         const p = rt.body.translation();
         const r = rt.body.rotation();
+        const v = rt.body.linvel();
         list.push({
           code: rt.code,
           position: [p.x, p.y, p.z],
           quaternion: [r.x, r.y, r.z, r.w],
+          velocity: [v.x, v.y, v.z],
+          sampleT: rt.lastSampleT,
           status: rt.status,
           isStuck: rt.isStuck,
         });
       }
       return list;
+    },
+
+    consumeImpactEvents() {
+      if (pendingImpacts.length === 0) {
+        return [];
+      }
+      const copy = [...pendingImpacts];
+      pendingImpacts.length = 0;
+      return copy;
     },
 
     getStartGateTransform() {

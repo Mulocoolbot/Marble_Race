@@ -1,0 +1,901 @@
+import * as THREE from 'three';
+import type { CountryCode } from '../types/tournament';
+import type { MarbleTransformSnapshot, RaceTelemetrySnapshot } from './raceController';
+import {
+  createReplayBuffer,
+  DEFAULT_REPLAY_BUFFER_CAPACITY,
+  type ReplayBuffer,
+  type ReplayFrame,
+} from './replayBuffer';
+import { samplePointAtT } from './trackSpline';
+import type {
+  CameraMountRole,
+  SampledTrackData,
+  SlopeZoneType,
+  TrackBlueprint,
+  TrackCameraMount,
+  Vec3Tuple,
+} from './trackTypes';
+
+export type CameraPovMode =
+  | 'spectator'
+  | 'drone'
+  | 'trackside'
+  | 'follow_leader'
+  | 'incident_replay'
+  | 'racer_3rd_person';
+
+export type PipCorner = 'bottom-right' | 'bottom-left';
+
+export type ActiveIncidentKind =
+  | 'yellow_flag'
+  | 'emergency_marble'
+  | 'dnf_oob'
+  | 'dnf_stuck'
+  | 'red_flag'
+  | 'collision';
+
+export interface ActiveIncidentInfo {
+  readonly kind: ActiveIncidentKind;
+  readonly primaryCode: CountryCode | null;
+  readonly secondaryCodes: readonly CountryCode[];
+  readonly position: Vec3Tuple;
+  readonly lap: number;
+  readonly startedAtSec: number;
+}
+
+export interface CameraFocusContext {
+  readonly activePov: CameraPovMode;
+  readonly isReplayActive: boolean;
+  readonly replayProgress: number;
+  readonly pipVisible: boolean;
+  readonly pipCorner: PipCorner;
+  readonly focusedRacerCode: CountryCode | null;
+  readonly visibleRacerCodes: readonly CountryCode[];
+  readonly closestVisibleBattle: {
+    readonly aheadCode: CountryCode;
+    readonly behindCode: CountryCode;
+    readonly gapSec: number;
+  } | null;
+  readonly activeSector: {
+    readonly checkpointIndex: number;
+    readonly slopeZone: SlopeZoneType;
+    readonly inConveyorZone: boolean;
+    readonly mountRole: CameraMountRole | null;
+  };
+  readonly activeIncident: ActiveIncidentInfo | null;
+}
+
+export interface PipRectNormalized {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+  readonly visible: boolean;
+}
+
+export interface CameraManagerOptions {
+  readonly blueprint: TrackBlueprint;
+  readonly sampled: SampledTrackData;
+  readonly width: number;
+  readonly height: number;
+  readonly replayCapacity?: number;
+  readonly autoReplayOnIncident?: boolean;
+}
+
+export interface CameraManagerUpdateInput {
+  readonly dt: number;
+  readonly wallNowMs: number;
+  readonly snapshot: RaceTelemetrySnapshot;
+  readonly transforms: readonly MarbleTransformSnapshot[];
+}
+
+export interface CameraManager {
+  readonly mainCamera: THREE.PerspectiveCamera;
+  readonly pipCamera: THREE.PerspectiveCamera;
+  setMode(mode: CameraPovMode): void;
+  getMode(): CameraPovMode;
+  selectRacer(code: CountryCode): void;
+  getSelectedRacer(): CountryCode | null;
+  setAutoReplayEnabled(enabled: boolean): void;
+  setPipVisible(visible: boolean): void;
+  togglePip(): boolean;
+  setPipCorner(corner: PipCorner): void;
+  triggerManualReplay(): boolean;
+  dismissReplay(): void;
+  recordFrame(frame: ReplayFrame): void;
+  notifyIncident(incident: ActiveIncidentInfo): void;
+  resize(width: number, height: number): void;
+  update(input: CameraManagerUpdateInput): CameraFocusContext;
+  render(
+    renderer: THREE.WebGLRenderer,
+    scene: THREE.Scene,
+    applyReplayFrame: (frame: ReplayFrame) => void,
+    restoreLiveFrame: () => void,
+  ): void;
+  getFocusContext(): CameraFocusContext;
+  getPipRectNormalized(): PipRectNormalized;
+  getPipPixelRect(): { readonly x: number; readonly y: number; readonly w: number; readonly h: number; readonly visible: boolean };
+  clearReplayBuffer(): void;
+}
+
+interface GrandstandBay {
+  readonly id: string;
+  readonly position: THREE.Vector3;
+}
+
+interface SectorMount {
+  readonly id: string;
+  readonly role: CameraMountRole;
+  readonly position: THREE.Vector3;
+  readonly lookAt: THREE.Vector3;
+  readonly fov: number;
+  readonly triggerT?: readonly [number, number];
+}
+
+const REPLAY_PLAYBACK_SPEED = 0.6;
+const AUTO_REPLAY_COOLDOWN_SEC = 12.0;
+const TRACKSIDE_MIN_DWELL_SEC = 2.2;
+const SPECTATOR_MIN_DWELL_SEC = 4.0;
+const FRUSTUM_CHECK_INTERVAL_MS = 200;
+
+function dampAlpha(lambda: number, dt: number): number {
+  return 1 - Math.exp(-lambda * Math.max(0.001, dt));
+}
+
+function clamp(val: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, val));
+}
+
+function setCameraFovIfChanged(cam: THREE.PerspectiveCamera, targetFov: number): void {
+  if (Math.abs(cam.fov - targetFov) > 1e-4) {
+    cam.fov = targetFov;
+    cam.updateProjectionMatrix();
+  }
+}
+
+function buildGrandstandBays(sampled: SampledTrackData): readonly GrandstandBay[] {
+  const { bounds } = sampled;
+  const centerX = (bounds.min[0] + bounds.max[0]) * 0.5;
+  const centerZ = (bounds.min[2] + bounds.max[2]) * 0.5;
+  const spanX = Math.max(40, bounds.max[0] - bounds.min[0]);
+  const spanZ = Math.max(40, bounds.max[2] - bounds.min[2]);
+  const margin = 22;
+  const halfX = spanX * 0.5 + margin;
+  const halfZ = spanZ * 0.5 + margin;
+  const floorY = bounds.min[1] - 6;
+  const standHeight = Math.max(16, (bounds.max[1] - floorY) * 0.78);
+  const eyeY = Math.max(bounds.max[1] + 5.5, floorY + standHeight * 0.68);
+
+  return [
+    { id: 'north_stand', position: new THREE.Vector3(centerX, eyeY, centerZ + halfZ + 1.5) },
+    { id: 'south_stand', position: new THREE.Vector3(centerX, eyeY, centerZ - halfZ - 1.5) },
+    { id: 'east_stand', position: new THREE.Vector3(centerX + halfX + 1.5, eyeY, centerZ) },
+    { id: 'west_stand', position: new THREE.Vector3(centerX - halfX - 1.5, eyeY, centerZ) },
+  ];
+}
+
+function buildTracksideMounts(
+  blueprint: TrackBlueprint,
+  sampled: SampledTrackData,
+): readonly SectorMount[] {
+  const mounts: SectorMount[] = blueprint.cameras.map((cam: TrackCameraMount) => ({
+    id: cam.id,
+    role: cam.role,
+    position: new THREE.Vector3(cam.position[0], cam.position[1], cam.position[2]),
+    lookAt: new THREE.Vector3(cam.lookAt[0], cam.lookAt[1], cam.lookAt[2]),
+    fov: cam.fov,
+    triggerT: cam.triggerT,
+  }));
+
+  // Ensure every hairpin, s_chicane, or split_path has at least one nearby trackside mount
+  const zonesToCover: readonly SlopeZoneType[] = ['hairpin', 's_chicane', 'split_path'];
+  for (const zone of zonesToCover) {
+    const matching = sampled.samples.filter((s) => s.slopeZone === zone);
+    if (matching.length === 0) continue;
+    const mid = matching[Math.floor(matching.length * 0.5)]!;
+    const alreadyCovered = mounts.some(
+      (m) => m.triggerT && mid.t >= m.triggerT[0] && mid.t <= m.triggerT[1],
+    );
+    if (alreadyCovered) continue;
+
+    const sideOffset = zone === 'hairpin' ? 8.5 : 7.5;
+    mounts.push({
+      id: `${blueprint.id}-auto-${zone}`,
+      role: 'apex_trackside',
+      position: new THREE.Vector3(
+        mid.position[0] + mid.right[0] * sideOffset,
+        mid.position[1] + 4.8,
+        mid.position[2] + mid.right[2] * sideOffset,
+      ),
+      lookAt: new THREE.Vector3(mid.position[0], mid.position[1], mid.position[2]),
+      fov: 48,
+      triggerT: [Math.max(0.05, mid.t - 0.1), Math.min(0.95, mid.t + 0.1)],
+    });
+  }
+
+  return mounts;
+}
+
+export function createCameraManager(options: CameraManagerOptions): CameraManager {
+  const { blueprint, sampled } = options;
+  let viewWidth = Math.max(320, options.width);
+  let viewHeight = Math.max(240, options.height);
+
+  const mainCamera = new THREE.PerspectiveCamera(52, viewWidth / viewHeight, 0.2, 560);
+  const pipCamera = new THREE.PerspectiveCamera(52, viewWidth / viewHeight, 0.2, 560);
+
+  const replayBuffer: ReplayBuffer = createReplayBuffer(
+    options.replayCapacity ?? DEFAULT_REPLAY_BUFFER_CAPACITY,
+  );
+  const grandstands = buildGrandstandBays(sampled);
+  const tracksideMounts = buildTracksideMounts(blueprint, sampled);
+
+  const trackCenter = new THREE.Vector3(
+    (sampled.bounds.min[0] + sampled.bounds.max[0]) * 0.5,
+    (sampled.bounds.min[1] + sampled.bounds.max[1]) * 0.5,
+    (sampled.bounds.min[2] + sampled.bounds.max[2]) * 0.5,
+  );
+
+  let mode: CameraPovMode = 'follow_leader';
+  let previousMode: CameraPovMode = 'follow_leader';
+  let selectedRacerCode: CountryCode | null = null;
+  let autoReplayEnabled = options.autoReplayOnIncident ?? true;
+  let pipVisible = true;
+  let pipCorner: PipCorner = 'bottom-right';
+
+  // Replay playback state
+  let replayActive = false;
+  let replayFrames: readonly ReplayFrame[] = [];
+  let replayCursorSec = 0;
+  let replayStartTimeSec = 0;
+  let replayEndTimeSec = 0;
+  let replayCooldownUntilSec = -999;
+  let activeIncident: ActiveIncidentInfo | null = null;
+  let latestIncident: ActiveIncidentInfo | null = null;
+  let sampledReplayFrame: ReplayFrame | null = null;
+
+  // Smoothing vectors
+  const smoothMainPos = new THREE.Vector3(0, sampled.bounds.max[1] + 8, -10);
+  const smoothMainLook = new THREE.Vector3(0, sampled.bounds.max[1] - 2, 10);
+  const smoothPipPos = new THREE.Vector3(0, sampled.bounds.max[1] + 8, -10);
+  const smoothPipLook = new THREE.Vector3(0, sampled.bounds.max[1] - 2, 10);
+  const smoothFollowDir = new THREE.Vector3(0, 0, 1);
+  const smoothPipDir = new THREE.Vector3(0, 0, 1);
+  const smoothThirdDir = new THREE.Vector3(0, 0, 1);
+  let droneAngleRad = 0.4;
+  let spectatorElapsedSec = 0;
+  let activeSpectatorIdx = 0;
+  let spectatorDwellSec = 0;
+  let activeMountId: string | null = null;
+  let mountDwellSec = 0;
+
+  // Frustum visibility (throttled to ~5Hz)
+  let lastFrustumCheckMs = -1000;
+  let visibleRacerCodes: readonly CountryCode[] = [];
+  const frustum = new THREE.Frustum();
+  const projScreenMatrix = new THREE.Matrix4();
+  const tmpVec = new THREE.Vector3();
+  const tmpVec2 = new THREE.Vector3();
+  const tmpDesiredPos = new THREE.Vector3();
+  const tmpDesiredLook = new THREE.Vector3();
+  const tmpPipDesiredPos = new THREE.Vector3();
+  const tmpPipDesiredLook = new THREE.Vector3();
+
+  let latestSnapshot: RaceTelemetrySnapshot | null = null;
+  let latestTransforms: readonly MarbleTransformSnapshot[] = [];
+
+  const getLeaderTransform = (
+    snapshot: RaceTelemetrySnapshot,
+    transforms: readonly MarbleTransformSnapshot[],
+  ): MarbleTransformSnapshot | undefined => {
+    for (const entry of snapshot.leaderboard) {
+      if (entry.status === 'dnf') continue;
+      const found = transforms.find((t) => t.code === entry.code);
+      if (found) return found;
+    }
+    return transforms[0];
+  };
+
+  const computeDesiredFollowPose = (
+    target: MarbleTransformSnapshot,
+    dirAccumulator: THREE.Vector3,
+    dt: number,
+    outPos: THREE.Vector3,
+    outLook: THREE.Vector3,
+  ): number => {
+    const sample = samplePointAtT(sampled, target.sampleT);
+    const speed = Math.hypot(target.velocity[0], target.velocity[1], target.velocity[2]);
+    const dir = tmpVec.set(sample.tangent[0], sample.tangent[1] * 0.35, sample.tangent[2]);
+    if (speed > 1.8) {
+      tmpVec2.set(target.velocity[0], target.velocity[1] * 0.25, target.velocity[2]).normalize();
+      dir.lerp(tmpVec2, 0.55);
+    }
+    if (dir.lengthSq() < 1e-5) {
+      dir.set(0, 0, 1);
+    } else {
+      dir.normalize();
+    }
+    dirAccumulator.lerp(dir, dampAlpha(4.5, dt)).normalize();
+
+    outPos.set(
+      target.position[0] - dirAccumulator.x * 5.8,
+      target.position[1] + 3.6 - dirAccumulator.y * 1.4,
+      target.position[2] - dirAccumulator.z * 5.8,
+    );
+    outLook.set(
+      target.position[0] + dirAccumulator.x * 2.2,
+      target.position[1] - 0.15,
+      target.position[2] + dirAccumulator.z * 2.2,
+    );
+    return 53;
+  };
+
+  const startReplaySession = (incident: ActiveIncidentInfo | null): boolean => {
+    const ordered = replayBuffer.getOrderedFrames();
+    if (ordered.length < 4) {
+      return false;
+    }
+    replayFrames = ordered;
+    replayStartTimeSec = ordered[0]!.simTimeSec;
+    replayEndTimeSec = ordered[ordered.length - 1]!.simTimeSec;
+    replayCursorSec = replayStartTimeSec;
+    activeIncident = incident ?? latestIncident;
+    if (mode !== 'incident_replay') {
+      previousMode = mode;
+    }
+    mode = 'incident_replay';
+    replayActive = true;
+    sampledReplayFrame = ordered[0]!;
+    return true;
+  };
+
+  const endReplaySession = (): void => {
+    if (!replayActive) return;
+    replayActive = false;
+    sampledReplayFrame = null;
+    replayFrames = [];
+    if (mode === 'incident_replay') {
+      mode = previousMode === 'incident_replay' ? 'follow_leader' : previousMode;
+    }
+  };
+
+  const chooseTracksideMount = (
+    snapshot: RaceTelemetrySnapshot,
+    leader: MarbleTransformSnapshot | undefined,
+    dt: number,
+  ): SectorMount | null => {
+    if (tracksideMounts.length === 0) return null;
+    mountDwellSec += dt;
+
+    let desired: SectorMount | undefined;
+    if (snapshot.phase === 'GRID_READY' || (snapshot.phaseClockSec < 2.4 && snapshot.leaderCompletedLaps === 0)) {
+      desired = tracksideMounts.find((m) => m.role === 'start_grid');
+    } else if (leader) {
+      if (leader.sampleT > 0.94 && snapshot.phase === 'RACING_10_LAPS') {
+        desired = tracksideMounts.find((m) => m.role === 'conveyor_cam');
+      } else if (
+        snapshot.leaderCompletedLaps >= snapshot.totalLaps - 1 &&
+        leader.sampleT > 0.01 &&
+        leader.sampleT < 0.12
+      ) {
+        desired = tracksideMounts.find((m) => m.role === 'finish_line_cam');
+      }
+
+      if (!desired) {
+        const triggerCandidates = tracksideMounts.filter(
+          (m) => m.triggerT && leader.sampleT >= m.triggerT[0] && leader.sampleT <= m.triggerT[1],
+        );
+        if (triggerCandidates.length > 0) {
+          desired = triggerCandidates[0];
+        }
+      }
+    }
+
+    if (!desired) {
+      // Nearest mount to leader position
+      const refPos = leader?.position ?? sampled.startFinishGate.position;
+      let bestDistSq = Number.POSITIVE_INFINITY;
+      for (const m of tracksideMounts) {
+        const dSq =
+          (m.position.x - refPos[0]) ** 2 +
+          (m.position.y - refPos[1]) ** 2 +
+          (m.position.z - refPos[2]) ** 2;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          desired = m;
+        }
+      }
+    }
+
+    const current = tracksideMounts.find((m) => m.id === activeMountId) ?? null;
+    if (!current || (desired && desired.id !== current.id && mountDwellSec >= TRACKSIDE_MIN_DWELL_SEC)) {
+      activeMountId = desired?.id ?? tracksideMounts[0]!.id;
+      mountDwellSec = 0;
+      return desired ?? tracksideMounts[0]!;
+    }
+    return current;
+  };
+
+  const updateVisibleMarbles = (
+    wallNowMs: number,
+    transforms: readonly MarbleTransformSnapshot[],
+  ): void => {
+    if (wallNowMs - lastFrustumCheckMs < FRUSTUM_CHECK_INTERVAL_MS) {
+      return;
+    }
+    lastFrustumCheckMs = wallNowMs;
+    mainCamera.updateMatrixWorld();
+    projScreenMatrix.multiplyMatrices(mainCamera.projectionMatrix, mainCamera.matrixWorldInverse);
+    frustum.setFromProjectionMatrix(projScreenMatrix);
+
+    const visibleWithScore: Array<{ code: CountryCode; score: number }> = [];
+    for (const tr of transforms) {
+      tmpVec.set(tr.position[0], tr.position[1], tr.position[2]);
+      if (!frustum.containsPoint(tmpVec)) continue;
+      const dist = tmpVec.distanceTo(mainCamera.position);
+      if (dist > 135) continue;
+      tmpVec.project(mainCamera);
+      const centerDist = Math.hypot(tmpVec.x, tmpVec.y);
+      visibleWithScore.push({ code: tr.code, score: centerDist + dist * 0.005 });
+    }
+    visibleWithScore.sort((a, b) => a.score - b.score);
+    visibleRacerCodes = visibleWithScore.map((item) => item.code);
+  };
+
+  const computeClosestVisibleBattle = (
+    snapshot: RaceTelemetrySnapshot,
+  ): CameraFocusContext['closestVisibleBattle'] => {
+    if (visibleRacerCodes.length < 2) return null;
+    const visSet = new Set(visibleRacerCodes);
+    const activeEntries = snapshot.leaderboard.filter(
+      (e) => e.status === 'racing' && visSet.has(e.code),
+    );
+    if (activeEntries.length < 2) return null;
+
+    let bestPair: CameraFocusContext['closestVisibleBattle'] = null;
+    for (let i = 0; i < activeEntries.length - 1; i += 1) {
+      const ahead = activeEntries[i]!;
+      const behind = activeEntries[i + 1]!;
+      if (ahead.lapsDown !== behind.lapsDown) continue;
+      const gapA = ahead.gapToLeaderSec ?? 0;
+      const gapB = behind.gapToLeaderSec ?? 0;
+      const delta = Math.max(0, Number((gapB - gapA).toFixed(2)));
+      if (!bestPair || delta < bestPair.gapSec) {
+        bestPair = { aheadCode: ahead.code, behindCode: behind.code, gapSec: delta };
+      }
+    }
+    return bestPair;
+  };
+
+  const computePipPixelRect = (): { x: number; y: number; w: number; h: number } => {
+    const margin = 12;
+    const maxW = Math.max(1, viewWidth - margin * 2);
+    const maxH = Math.max(1, Math.round(viewHeight * 0.34));
+    let pipW = Math.round(clamp(viewWidth * 0.28, 156, Math.min(320, maxW)));
+    let pipH = Math.max(1, Math.round(pipW * (9 / 16)));
+    if (pipH > maxH) {
+      pipH = maxH;
+      pipW = Math.max(1, Math.min(maxW, Math.round(pipH * (16 / 9))));
+    }
+    const x = pipCorner === 'bottom-right' ? Math.max(margin, viewWidth - pipW - margin) : margin;
+    // WebGL viewport/scissor y = 0 is at the bottom edge of the canvas
+    const y = margin;
+    return { x, y, w: pipW, h: pipH };
+  };
+
+  const getPipRectNormalized = (): PipRectNormalized => {
+    if (!replayActive || !pipVisible) {
+      return { left: 0, top: 0, width: 0, height: 0, visible: false };
+    }
+    const { x, y, w, h } = computePipPixelRect();
+    // Convert WebGL bottom-up y to CSS top-down top fraction
+    const cssTopPx = viewHeight - y - h;
+    return {
+      left: x / viewWidth,
+      top: cssTopPx / viewHeight,
+      width: w / viewWidth,
+      height: h / viewHeight,
+      visible: true,
+    };
+  };
+
+  const buildFocusContext = (): CameraFocusContext => {
+    const snapshot = latestSnapshot;
+    const leader = snapshot ? getLeaderTransform(snapshot, latestTransforms) : undefined;
+    const sampleT = leader?.sampleT ?? sampled.startFinishGate.t;
+    const sample = samplePointAtT(sampled, sampleT);
+    const activeMount = tracksideMounts.find((m) => m.id === activeMountId) ?? null;
+
+    let focusedCode: CountryCode | null = leader?.code ?? null;
+    if (mode === 'racer_3rd_person' && selectedRacerCode) {
+      focusedCode = selectedRacerCode;
+    } else if (replayActive && activeIncident?.primaryCode) {
+      focusedCode = activeIncident.primaryCode;
+    }
+
+    const totalReplaySpan = Math.max(0.001, replayEndTimeSec - replayStartTimeSec);
+    const replayProgress = replayActive
+      ? clamp((replayCursorSec - replayStartTimeSec) / totalReplaySpan, 0, 1)
+      : 0;
+
+    return {
+      activePov: mode,
+      isReplayActive: replayActive,
+      replayProgress,
+      pipVisible: replayActive && pipVisible,
+      pipCorner,
+      focusedRacerCode: focusedCode,
+      visibleRacerCodes,
+      closestVisibleBattle: snapshot ? computeClosestVisibleBattle(snapshot) : null,
+      activeSector: {
+        checkpointIndex: snapshot?.leaderboard[0]?.checkpointIndex ?? 0,
+        slopeZone: sample.slopeZone,
+        inConveyorZone: sampleT > 0.94,
+        mountRole: mode === 'trackside' ? (activeMount?.role ?? null) : null,
+      },
+      activeIncident: replayActive ? activeIncident : latestIncident,
+    };
+  };
+
+  return {
+    mainCamera,
+    pipCamera,
+
+    setMode(nextMode) {
+      if (nextMode === 'incident_replay') {
+        if (!replayActive) {
+          const started = startReplaySession(latestIncident);
+          if (!started) {
+            mode = 'incident_replay';
+          }
+        }
+        return;
+      }
+      if (replayActive) {
+        replayActive = false;
+        sampledReplayFrame = null;
+      }
+      previousMode = nextMode;
+      mode = nextMode;
+    },
+
+    getMode() {
+      return mode;
+    },
+
+    selectRacer(code) {
+      selectedRacerCode = code;
+      if (replayActive) {
+        replayActive = false;
+        sampledReplayFrame = null;
+      }
+      previousMode = 'racer_3rd_person';
+      mode = 'racer_3rd_person';
+    },
+
+    getSelectedRacer() {
+      return selectedRacerCode;
+    },
+
+    setAutoReplayEnabled(enabled) {
+      autoReplayEnabled = enabled;
+    },
+
+    setPipVisible(visible) {
+      pipVisible = visible;
+    },
+
+    togglePip() {
+      pipVisible = !pipVisible;
+      return pipVisible;
+    },
+
+    setPipCorner(corner) {
+      pipCorner = corner;
+    },
+
+    triggerManualReplay() {
+      return startReplaySession(latestIncident);
+    },
+
+    dismissReplay() {
+      endReplaySession();
+    },
+
+    recordFrame(frame) {
+      replayBuffer.push(frame);
+    },
+
+    notifyIncident(incident) {
+      latestIncident = incident;
+      const nowSec = latestSnapshot?.raceClockSec ?? incident.startedAtSec;
+      const isUrgent =
+        incident.kind === 'yellow_flag' ||
+        incident.kind === 'emergency_marble' ||
+        incident.kind === 'dnf_oob' ||
+        incident.kind === 'dnf_stuck' ||
+        incident.kind === 'red_flag';
+
+      if (
+        autoReplayEnabled &&
+        !replayActive &&
+        isUrgent &&
+        nowSec >= replayCooldownUntilSec &&
+        replayBuffer.getDurationSec() >= 1.2
+      ) {
+        const started = startReplaySession(incident);
+        if (started) {
+          replayCooldownUntilSec = nowSec + AUTO_REPLAY_COOLDOWN_SEC;
+        }
+      }
+    },
+
+    resize(width, height) {
+      viewWidth = Math.max(320, width);
+      viewHeight = Math.max(240, height);
+      mainCamera.aspect = viewWidth / viewHeight;
+      mainCamera.updateProjectionMatrix();
+      const pipRect = computePipPixelRect();
+      pipCamera.aspect = pipRect.w / pipRect.h;
+      pipCamera.updateProjectionMatrix();
+    },
+
+    update(input) {
+      const { dt, wallNowMs, snapshot, transforms } = input;
+      latestSnapshot = snapshot;
+      latestTransforms = transforms;
+
+      const leader = getLeaderTransform(snapshot, transforms);
+      const leaderPos = leader?.position ?? sampled.startFinishGate.position;
+
+      if (replayActive && replayFrames.length > 0) {
+        replayCursorSec += dt * REPLAY_PLAYBACK_SPEED;
+        if (replayCursorSec >= replayEndTimeSec) {
+          endReplaySession();
+        } else {
+          sampledReplayFrame = replayBuffer.sampleAtTime(replayCursorSec);
+        }
+      }
+
+      if (replayActive && sampledReplayFrame) {
+        const incidentCode = activeIncident?.primaryCode;
+        const replayPose = incidentCode ? sampledReplayFrame.marbles[incidentCode] : undefined;
+        const focusPos =
+          replayPose && replayPose.visible
+            ? replayPose.position
+            : (activeIncident?.position ?? leaderPos);
+
+        const angle = 0.65 + (replayCursorSec - replayStartTimeSec) * 0.35;
+        tmpDesiredPos.set(
+          focusPos[0] + Math.cos(angle) * 4.4,
+          focusPos[1] + 2.6,
+          focusPos[2] + Math.sin(angle) * 4.4,
+        );
+        tmpDesiredLook.set(focusPos[0], focusPos[1], focusPos[2]);
+        smoothMainPos.lerp(tmpDesiredPos, dampAlpha(7.5, dt));
+        smoothMainLook.lerp(tmpDesiredLook, dampAlpha(10.0, dt));
+        setCameraFovIfChanged(mainCamera, 44);
+        mainCamera.position.copy(smoothMainPos);
+        mainCamera.lookAt(smoothMainLook);
+
+        // PiP always tracks live race leader
+        if (leader) {
+          const pipFov = computeDesiredFollowPose(
+            leader,
+            smoothPipDir,
+            dt,
+            tmpPipDesiredPos,
+            tmpPipDesiredLook,
+          );
+          smoothPipPos.lerp(tmpPipDesiredPos, dampAlpha(6.5, dt));
+          smoothPipLook.lerp(tmpPipDesiredLook, dampAlpha(9.0, dt));
+          setCameraFovIfChanged(pipCamera, pipFov);
+          pipCamera.position.copy(smoothPipPos);
+          pipCamera.lookAt(smoothPipLook);
+        }
+      } else if (mode === 'spectator') {
+        spectatorElapsedSec += dt;
+        spectatorDwellSec += dt;
+        if (spectatorDwellSec >= SPECTATOR_MIN_DWELL_SEC) {
+          let bestIdx = activeSpectatorIdx;
+          let bestDist = Number.POSITIVE_INFINITY;
+          grandstands.forEach((bay, idx) => {
+            const d = Math.hypot(
+              bay.position.x - leaderPos[0],
+              bay.position.z - leaderPos[2],
+            );
+            if (d < bestDist) {
+              bestDist = d;
+              bestIdx = idx;
+            }
+          });
+          if (bestIdx !== activeSpectatorIdx) {
+            activeSpectatorIdx = bestIdx;
+            spectatorDwellSec = 0;
+          }
+        }
+
+        const bay = grandstands[activeSpectatorIdx] ?? grandstands[0]!;
+        const swayX = Math.sin(spectatorElapsedSec * 1.1) * 0.04;
+        const swayY = Math.cos(spectatorElapsedSec * 0.85) * 0.03;
+        tmpDesiredPos.set(
+          bay.position.x + swayX,
+          bay.position.y + swayY,
+          bay.position.z,
+        );
+        tmpDesiredLook.set(leaderPos[0], leaderPos[1], leaderPos[2]);
+        smoothMainPos.lerp(tmpDesiredPos, dampAlpha(4.0, dt));
+        smoothMainLook.lerp(tmpDesiredLook, dampAlpha(5.5, dt));
+        setCameraFovIfChanged(mainCamera, 40);
+        mainCamera.position.copy(smoothMainPos);
+        mainCamera.lookAt(smoothMainLook);
+      } else if (mode === 'drone') {
+        const p1Gap = snapshot.leaderboard[1]?.gapToLeaderSec ?? 99;
+        const isTightDuel = p1Gap > 0 && p1Gap < 0.25;
+        const isFinalLap = snapshot.leaderCompletedLaps >= snapshot.totalLaps - 1;
+        const orbitRadius = isTightDuel || isFinalLap ? 13.5 : 21.0;
+        const orbitHeight = isTightDuel ? 9.5 : 15.0 + Math.sin(droneAngleRad * 1.2) * 3.0;
+        droneAngleRad += dt * (isTightDuel ? 0.38 : 0.24);
+
+        const anchorX = leaderPos[0] * 0.72 + trackCenter.x * 0.28;
+        const anchorY = leaderPos[1];
+        const anchorZ = leaderPos[2] * 0.72 + trackCenter.z * 0.28;
+
+        tmpDesiredPos.set(
+          anchorX + Math.cos(droneAngleRad) * orbitRadius,
+          anchorY + orbitHeight,
+          anchorZ + Math.sin(droneAngleRad) * orbitRadius,
+        );
+        tmpDesiredLook.set(leaderPos[0], leaderPos[1] - 0.5, leaderPos[2]);
+        smoothMainPos.lerp(tmpDesiredPos, dampAlpha(3.4, dt));
+        smoothMainLook.lerp(tmpDesiredLook, dampAlpha(5.2, dt));
+        setCameraFovIfChanged(mainCamera, 54);
+        mainCamera.position.copy(smoothMainPos);
+        mainCamera.lookAt(smoothMainLook);
+      } else if (mode === 'trackside') {
+        const mount = chooseTracksideMount(snapshot, leader, dt);
+        if (mount) {
+          smoothMainPos.copy(mount.position);
+          tmpDesiredLook.set(
+            leaderPos[0] * 0.7 + mount.lookAt.x * 0.3,
+            leaderPos[1] * 0.7 + mount.lookAt.y * 0.3,
+            leaderPos[2] * 0.7 + mount.lookAt.z * 0.3,
+          );
+          smoothMainLook.lerp(tmpDesiredLook, dampAlpha(6.5, dt));
+          setCameraFovIfChanged(mainCamera, mount.fov);
+          mainCamera.position.copy(smoothMainPos);
+          mainCamera.lookAt(smoothMainLook);
+        }
+      } else if (mode === 'racer_3rd_person') {
+        const chosenCode = selectedRacerCode ?? leader?.code ?? null;
+        const target =
+          (chosenCode ? transforms.find((t) => t.code === chosenCode) : undefined) ?? leader;
+        if (target) {
+          const sample = samplePointAtT(sampled, target.sampleT);
+          const speed = Math.hypot(target.velocity[0], target.velocity[1], target.velocity[2]);
+          const dir = tmpVec.set(sample.tangent[0], sample.tangent[1] * 0.3, sample.tangent[2]);
+          if (speed > 1.5) {
+            tmpVec2.set(target.velocity[0], target.velocity[1] * 0.2, target.velocity[2]).normalize();
+            dir.lerp(tmpVec2, 0.52);
+          }
+          if (dir.lengthSq() < 1e-5) dir.set(0, 0, 1);
+          else dir.normalize();
+
+          smoothThirdDir.lerp(dir, dampAlpha(5.0, dt)).normalize();
+          tmpDesiredPos.set(
+            target.position[0] - smoothThirdDir.x * 2.65,
+            target.position[1] + 1.38 - smoothThirdDir.y * 0.7,
+            target.position[2] - smoothThirdDir.z * 2.65,
+          );
+          tmpDesiredLook.set(
+            target.position[0] + smoothThirdDir.x * 4.4,
+            target.position[1] + 0.05,
+            target.position[2] + smoothThirdDir.z * 4.4,
+          );
+          smoothMainPos.lerp(tmpDesiredPos, dampAlpha(9.5, dt));
+          smoothMainLook.lerp(tmpDesiredLook, dampAlpha(11.0, dt));
+          const dynamicFov = clamp(56 + (speed / 18) * 12, 56, 68);
+          setCameraFovIfChanged(
+            mainCamera,
+            mainCamera.fov + (dynamicFov - mainCamera.fov) * dampAlpha(5.0, dt),
+          );
+          mainCamera.position.copy(smoothMainPos);
+          mainCamera.lookAt(smoothMainLook);
+        }
+      } else {
+        // follow_leader (and idle incident_replay fallback when no buffer yet)
+        if (leader) {
+          const fov = computeDesiredFollowPose(
+            leader,
+            smoothFollowDir,
+            dt,
+            tmpDesiredPos,
+            tmpDesiredLook,
+          );
+          smoothMainPos.lerp(tmpDesiredPos, dampAlpha(6.8, dt));
+          smoothMainLook.lerp(tmpDesiredLook, dampAlpha(9.2, dt));
+          setCameraFovIfChanged(mainCamera, fov);
+          mainCamera.position.copy(smoothMainPos);
+          mainCamera.lookAt(smoothMainLook);
+        }
+      }
+
+      updateVisibleMarbles(wallNowMs, transforms);
+      return buildFocusContext();
+    },
+
+    render(renderer, scene, applyReplayFrame, restoreLiveFrame) {
+      if (replayActive && sampledReplayFrame) {
+        const prevAutoClear = renderer.autoClear;
+        renderer.autoClear = false;
+        let appliedReplay = false;
+        let restoredLive = false;
+
+        try {
+          // Pass 1: Main Incident Replay Viewport
+          applyReplayFrame(sampledReplayFrame);
+          appliedReplay = true;
+          renderer.setScissorTest(false);
+          renderer.setViewport(0, 0, viewWidth, viewHeight);
+          renderer.clear(true, true, true);
+          renderer.render(scene, mainCamera);
+
+          // Always restore live scene transforms immediately after replay pass
+          restoreLiveFrame();
+          restoredLive = true;
+
+          // Pass 2: Live Race PiP Viewport in corner
+          if (pipVisible) {
+            const rect = computePipPixelRect();
+            const pipAspect = rect.w / rect.h;
+            if (Math.abs(pipCamera.aspect - pipAspect) > 1e-4) {
+              pipCamera.aspect = pipAspect;
+              pipCamera.updateProjectionMatrix();
+            }
+
+            renderer.setScissorTest(true);
+            renderer.setViewport(rect.x, rect.y, rect.w, rect.h);
+            renderer.setScissor(rect.x, rect.y, rect.w, rect.h);
+            renderer.clear(true, true, true);
+            renderer.render(scene, pipCamera);
+          }
+        } finally {
+          if (appliedReplay && !restoredLive) {
+            restoreLiveFrame();
+          }
+          renderer.setScissorTest(false);
+          renderer.setScissor(0, 0, viewWidth, viewHeight);
+          renderer.setViewport(0, 0, viewWidth, viewHeight);
+          renderer.autoClear = prevAutoClear;
+        }
+        return;
+      }
+
+      renderer.setScissorTest(false);
+      renderer.setScissor(0, 0, viewWidth, viewHeight);
+      renderer.setViewport(0, 0, viewWidth, viewHeight);
+      renderer.render(scene, mainCamera);
+    },
+
+    getFocusContext: buildFocusContext,
+    getPipRectNormalized,
+    getPipPixelRect() {
+      const rect = computePipPixelRect();
+      return {
+        ...rect,
+        visible: replayActive && pipVisible,
+      };
+    },
+
+    clearReplayBuffer() {
+      replayBuffer.clear();
+      endReplaySession();
+      replayFrames = [];
+      visibleRacerCodes = [];
+      replayCooldownUntilSec = -999;
+      latestIncident = null;
+      activeIncident = null;
+    },
+  };
+}

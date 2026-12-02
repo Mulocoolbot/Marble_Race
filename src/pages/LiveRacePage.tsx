@@ -1,56 +1,41 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowLeft,
-  Camera,
   CloudLightning,
   CloudRain,
-  FastForward,
   Flag,
-  Pause,
-  Play,
   SkipForward,
   Sun,
   Wind,
 } from 'lucide-react';
-import { LiveTimingTower } from '../components/LiveTimingTower';
+import {
+  cancelGlobalSpeechSynthesis,
+  type RacerSeasonStats,
+} from '../audio/commentatorEngine';
+import type { AudioChannelVolumes } from '../audio/raceAudioEngine';
+import { BroadcastHud } from '../components/race/BroadcastHud';
 import { simulateMockRace } from '../engine/mockRaceSimulator';
 import type { RaceExecutionRequest } from '../engine/raceAdapter';
+import type { CameraPovMode } from '../racing3d/cameraManager';
 import {
   createLiveRaceEngine,
-  type LiveCameraMode,
+  type LiveHudSnapshot,
   type LiveRaceEngine,
 } from '../racing3d/liveRaceEngine';
-import type { RacePhase, RaceTelemetrySnapshot } from '../racing3d/raceController';
 import { getTrackForRace } from '../racing3d/tracks';
 import { normalizeLiveWeather, type LiveWeatherType } from '../racing3d/weatherSystem';
 import type { SaveSlotId } from '../types/saveSlot';
 import { SLOT_ID_TO_NUMBER } from '../types/saveSlot';
-import type { RaceResultInput } from '../types/tournament';
+import type { CountryCode, RaceResultInput, SeasonStandings, StandingRow } from '../types/tournament';
 
 export interface LiveRacePageProps {
   readonly slotId: SaveSlotId;
   readonly request: RaceExecutionRequest;
+  readonly seasonStandings?: SeasonStandings;
   readonly isSaving: boolean;
   readonly onSubmitResult: (result: RaceResultInput) => void;
   readonly onCancel: () => void;
 }
-
-const PHASE_LABELS: Readonly<Record<RacePhase, string>> = {
-  IDLE: 'Initializing Grid',
-  QUALIFYING_SPRINT: 'Qualifying Sprint (1 Lap)',
-  GRID_READY: 'Starting Grid Countdown',
-  RACING_10_LAPS: 'Main Race (10 Laps)',
-  FINISHED: 'Chequered Flag — Saving',
-  RED_FLAGGED: 'Red Flagged — Saving',
-};
-
-const CAMERA_OPTIONS: ReadonlyArray<{ readonly id: LiveCameraMode; readonly label: string }> = [
-  { id: 'leader_chase', label: 'Leader Chase' },
-  { id: 'tv_overview', label: 'TV Overview' },
-  { id: 'conveyor', label: 'Conveyor' },
-  { id: 'incident', label: 'Incident Cam' },
-];
 
 function WeatherIcon({ weather }: { readonly weather: LiveWeatherType }) {
   if (weather === 'rain') return <CloudRain className="h-3.5 w-3.5" aria-hidden="true" />;
@@ -59,9 +44,48 @@ function WeatherIcon({ weather }: { readonly weather: LiveWeatherType }) {
   return <Sun className="h-3.5 w-3.5" aria-hidden="true" />;
 }
 
+function buildSeasonStatsMap(
+  standings: SeasonStandings | undefined,
+  stage: RaceExecutionRequest['race']['stage'],
+  groupId: string,
+): Readonly<Record<CountryCode, RacerSeasonStats>> {
+  if (!standings) return {};
+  const map: Record<CountryCode, RacerSeasonStats> = {};
+
+  const ingestRows = (rows: readonly StandingRow[]) => {
+    for (const r of rows) {
+      map[r.countryCode] = {
+        rank: r.rank,
+        points: r.points,
+        wins: r.wins,
+        podiums: r.podiums,
+        fastestLaps: r.fastestLaps,
+        racesCompleted: r.racesCompleted,
+      };
+    }
+  };
+
+  if (stage === 'group_stage') {
+    const group = standings.groupStage.find((g) => g.groupId === groupId);
+    if (group) ingestRows(group.rows);
+    else standings.groupStage.forEach((g) => ingestRows(g.rows));
+  } else if (stage === 'regional_finals') {
+    const group = standings.regionalFinals.find((g) => g.groupId === groupId);
+    if (group) ingestRows(group.rows);
+    else standings.regionalFinals.forEach((g) => ingestRows(g.rows));
+  } else if (stage === 'playoff' && standings.playoff) {
+    ingestRows(standings.playoff.rows);
+  } else if (stage === 'world_championship' && standings.worldChampionship) {
+    ingestRows(standings.worldChampionship.rows);
+  }
+
+  return map;
+}
+
 export default function LiveRacePage({
   slotId,
   request,
+  seasonStandings,
   isSaving,
   onSubmitResult,
   onCancel,
@@ -76,13 +100,20 @@ export default function LiveRacePage({
     () => normalizeLiveWeather(request.weather ?? request.race.weather),
     [request.race.weather, request.weather],
   );
+  const seasonStatsByCode = useMemo(
+    () => buildSeasonStatsMap(seasonStandings, request.race.stage, request.race.groupId),
+    [request.race.groupId, request.race.stage, seasonStandings],
+  );
 
   const [paused, setPaused] = useState(false);
   const [speedMultiplier, setSpeedMultiplier] = useState<1 | 2>(1);
-  const [cameraMode, setCameraMode] = useState<LiveCameraMode>('leader_chase');
   const [engineStatus, setEngineStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [engineError, setEngineError] = useState<string | null>(null);
-  const [snapshot, setSnapshot] = useState<RaceTelemetrySnapshot | null>(null);
+  const [hud, setHud] = useState<LiveHudSnapshot | null>(null);
+
+  const ensureAudioUnlocked = useCallback(() => {
+    engineRef.current?.unlockAudio();
+  }, []);
 
   useEffect(() => {
     const container = viewportRef.current;
@@ -102,10 +133,12 @@ export default function LiveRacePage({
       weather: liveWeather,
       scenario: request.scenario ?? 'normal',
       seed: request.seed,
+      racerRoster: request.racerRoster,
+      seasonStatsByCode,
       signal: abortController.signal,
-      onTelemetry: (next) => {
+      onHudUpdate: (nextHud) => {
         if (!abortController.signal.aborted) {
-          setSnapshot(next);
+          setHud(nextHud);
         }
       },
       onRaceComplete: (result) => {
@@ -146,38 +179,114 @@ export default function LiveRacePage({
       }
     };
     window.addEventListener('resize', handleResize);
+    window.addEventListener('pagehide', cancelGlobalSpeechSynthesis);
+    window.addEventListener('beforeunload', cancelGlobalSpeechSynthesis);
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver === 'function') {
+      resizeObserver = new ResizeObserver(handleResize);
+      resizeObserver.observe(container);
+    }
 
     return () => {
       abortController.abort();
       window.removeEventListener('resize', handleResize);
+      window.removeEventListener('pagehide', cancelGlobalSpeechSynthesis);
+      window.removeEventListener('beforeunload', cancelGlobalSpeechSynthesis);
+      resizeObserver?.disconnect();
       if (submitTimerRef.current !== null) {
         window.clearTimeout(submitTimerRef.current);
         submitTimerRef.current = null;
       }
       engineRef.current?.dispose();
       engineRef.current = null;
+      cancelGlobalSpeechSynthesis();
     };
-  }, [liveWeather, onSubmitResult, request, track]);
+  }, [liveWeather, onSubmitResult, request, seasonStatsByCode, track]);
 
-  const handleTogglePause = () => {
-    const next = !paused;
-    setPaused(next);
-    engineRef.current?.setPaused(next);
-  };
+  const handleTogglePause = useCallback(() => {
+    ensureAudioUnlocked();
+    setPaused((prev) => {
+      const next = !prev;
+      engineRef.current?.setPaused(next);
+      return next;
+    });
+  }, [ensureAudioUnlocked]);
 
-  const handleSpeedChange = (mult: 1 | 2) => {
-    setSpeedMultiplier(mult);
-    engineRef.current?.setSpeedMultiplier(mult);
-  };
+  const handleSpeedChange = useCallback(
+    (mult: 1 | 2) => {
+      ensureAudioUnlocked();
+      setSpeedMultiplier(mult);
+      engineRef.current?.setSpeedMultiplier(mult);
+    },
+    [ensureAudioUnlocked],
+  );
 
-  const handleCameraChange = (mode: LiveCameraMode) => {
-    setCameraMode(mode);
-    engineRef.current?.setCameraMode(mode);
-  };
+  const handleSelectPov = useCallback(
+    (mode: CameraPovMode) => {
+      ensureAudioUnlocked();
+      engineRef.current?.setCameraMode(mode);
+    },
+    [ensureAudioUnlocked],
+  );
 
-  const handleSkipToResult = () => {
+  const handleSelectRacer = useCallback(
+    (code: CountryCode) => {
+      ensureAudioUnlocked();
+      engineRef.current?.selectRacer(code);
+    },
+    [ensureAudioUnlocked],
+  );
+
+  const handleTogglePip = useCallback(() => {
+    ensureAudioUnlocked();
+    engineRef.current?.togglePip();
+  }, [ensureAudioUnlocked]);
+
+  const handleDismissReplay = useCallback(() => {
+    ensureAudioUnlocked();
+    engineRef.current?.dismissReplay();
+  }, [ensureAudioUnlocked]);
+
+  const handleToggleMute = useCallback(() => {
+    ensureAudioUnlocked();
+    const currentlyMuted = hud?.audio.muted ?? false;
+    engineRef.current?.setMuted(!currentlyMuted);
+  }, [ensureAudioUnlocked, hud?.audio.muted]);
+
+  const handleChangeVolumes = useCallback(
+    (partial: Partial<AudioChannelVolumes>) => {
+      ensureAudioUnlocked();
+      engineRef.current?.setAudioVolumes(partial);
+    },
+    [ensureAudioUnlocked],
+  );
+
+  const handleResetVolumes = useCallback(() => {
+    ensureAudioUnlocked();
+    engineRef.current?.resetAudioVolumes();
+  }, [ensureAudioUnlocked]);
+
+  const handleToggleTts = useCallback(() => {
+    ensureAudioUnlocked();
+    const enabled = hud?.commentary.ttsEnabled ?? true;
+    engineRef.current?.setTtsEnabled(!enabled);
+  }, [ensureAudioUnlocked, hud?.commentary.ttsEnabled]);
+
+  const handleSkipCountdown = useCallback(() => {
+    ensureAudioUnlocked();
+    engineRef.current?.skipCountdown();
+  }, [ensureAudioUnlocked]);
+
+  const handleExitArena = useCallback(() => {
+    cancelGlobalSpeechSynthesis();
+    onCancel();
+  }, [onCancel]);
+
+  const handleSkipToResult = useCallback(() => {
     if (submittedRef.current || isSaving) return;
     submittedRef.current = true;
+    cancelGlobalSpeechSynthesis();
     const simulated = simulateMockRace(
       request.race.participantCodes,
       request.totalLaps ?? 10,
@@ -188,6 +297,7 @@ export default function LiveRacePage({
         weather: liveWeather,
       },
     );
+    const snapshot = hud?.telemetry;
     const preservedGrid =
       snapshot &&
       snapshot.phase !== 'IDLE' &&
@@ -197,8 +307,9 @@ export default function LiveRacePage({
         : simulated.qualifyingGrid;
 
     onSubmitResult({ ...simulated, qualifyingGrid: preservedGrid });
-  };
+  }, [hud?.telemetry, isSaving, liveWeather, onSubmitResult, request, track.id]);
 
+  const snapshot = hud?.telemetry ?? null;
   const flagBadgeClass =
     snapshot?.flagStatus === 'RED'
       ? 'bg-red-600 text-white'
@@ -209,7 +320,12 @@ export default function LiveRacePage({
           : 'bg-emerald-600 text-white';
 
   return (
-    <section aria-label="Live 3D Race Arena" className="space-y-4">
+    <section
+      aria-label="Live 3D Race Arena"
+      onPointerDown={ensureAudioUnlocked}
+      onKeyDown={ensureAudioUnlocked}
+      className="space-y-4"
+    >
       <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -252,7 +368,7 @@ export default function LiveRacePage({
           </button>
           <button
             type="button"
-            onClick={onCancel}
+            onClick={handleExitArena}
             disabled={isSaving}
             className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-zinc-200/80 bg-white px-4 text-sm font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
           >
@@ -262,142 +378,27 @@ export default function LiveRacePage({
         </div>
       </header>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="space-y-3 lg:col-span-8">
-          <div className="relative h-[420px] w-full overflow-hidden rounded-2xl border border-zinc-200/80 bg-zinc-950 sm:h-[520px]">
-            <div ref={viewportRef} className="h-full w-full" />
-
-            {engineStatus === 'loading' && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center bg-zinc-950/85 text-zinc-200">
-                <div className="h-6 w-48 animate-pulse rounded-lg bg-zinc-800" />
-                <p className="mt-3 text-xs text-zinc-400">Loading 3D physics &amp; stadium...</p>
-              </div>
-            )}
-
-            {engineStatus === 'error' && (
-              <div
-                role="alert"
-                className="absolute inset-0 flex flex-col items-center justify-center bg-zinc-950/90 p-6 text-center text-white"
-              >
-                <AlertTriangle className="h-8 w-8 text-amber-400" aria-hidden="true" />
-                <p className="mt-2 text-sm font-semibold">3D Renderer Unavailable</p>
-                <p className="mt-1 max-w-md text-xs text-zinc-400">
-                  {engineError ?? 'WebGL context failed to initialize.'}
-                </p>
-                <button
-                  type="button"
-                  onClick={handleSkipToResult}
-                  className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-red-600 px-4 text-sm font-semibold text-white hover:bg-red-700"
-                >
-                  <SkipForward className="h-4 w-4" aria-hidden="true" />
-                  <span>Resolve with Quick Sim</span>
-                </button>
-              </div>
-            )}
-
-            {snapshot && (
-              <div className="pointer-events-none absolute left-3 top-3 flex flex-wrap items-center gap-2">
-                <span className="rounded-xl bg-zinc-950/80 px-3 py-1.5 text-xs font-semibold text-white">
-                  {PHASE_LABELS[snapshot.phase]}
-                </span>
-                {snapshot.phase === 'RACING_10_LAPS' && (
-                  <span className="tabular-nums rounded-xl bg-zinc-950/80 px-3 py-1.5 text-xs font-bold text-white">
-                    Lap {Math.min(snapshot.totalLaps, snapshot.leaderCompletedLaps + 1)} /{' '}
-                    {snapshot.totalLaps}
-                  </span>
-                )}
-                {snapshot.phase === 'GRID_READY' && (
-                  <span className="tabular-nums rounded-xl bg-red-600 px-3 py-1.5 text-xs font-bold text-white">
-                    Lights Out in {snapshot.countdownSec.toFixed(1)}s
-                  </span>
-                )}
-                {snapshot.emergencyMarble.active && (
-                  <span className="rounded-xl bg-amber-400 px-3 py-1.5 text-xs font-bold text-zinc-950">
-                    Emergency Marble Active ({snapshot.emergencyMarble.targetCode ?? 'Sector'})
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-200/80 bg-white p-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleTogglePause}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-zinc-200/80 bg-[#FAFAFA] px-4 text-sm font-semibold text-zinc-800 hover:bg-zinc-100"
-              >
-                {paused ? (
-                  <>
-                    <Play className="h-4 w-4" aria-hidden="true" />
-                    <span>Resume</span>
-                  </>
-                ) : (
-                  <>
-                    <Pause className="h-4 w-4" aria-hidden="true" />
-                    <span>Pause</span>
-                  </>
-                )}
-              </button>
-
-              {([1, 2] as const).map((mult) => (
-                <button
-                  key={mult}
-                  type="button"
-                  onClick={() => handleSpeedChange(mult)}
-                  aria-pressed={speedMultiplier === mult}
-                  className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-4 text-sm font-semibold transition-all duration-150 ${
-                    speedMultiplier === mult
-                      ? 'border-red-600 bg-red-600 text-white'
-                      : 'border-zinc-200/80 bg-[#FAFAFA] text-zinc-800 hover:bg-zinc-100'
-                  }`}
-                >
-                  <FastForward className="h-4 w-4" aria-hidden="true" />
-                  <span className="tabular-nums">{mult}x</span>
-                </button>
-              ))}
-
-              {snapshot?.phase === 'GRID_READY' && (
-                <button
-                  type="button"
-                  onClick={() => engineRef.current?.skipCountdown()}
-                  className="inline-flex min-h-[44px] items-center rounded-xl border border-zinc-200/80 bg-[#FAFAFA] px-3 text-xs font-semibold text-zinc-800 hover:bg-zinc-100"
-                >
-                  Start Now
-                </button>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Camera className="mr-1 h-4 w-4 text-zinc-500" aria-hidden="true" />
-              {CAMERA_OPTIONS.map((cam) => (
-                <button
-                  key={cam.id}
-                  type="button"
-                  onClick={() => handleCameraChange(cam.id)}
-                  aria-pressed={cameraMode === cam.id}
-                  className={`inline-flex min-h-[44px] items-center rounded-xl border px-3 text-xs font-semibold ${
-                    cameraMode === cam.id
-                      ? 'border-zinc-900 bg-zinc-900 text-white'
-                      : 'border-zinc-200/80 bg-[#FAFAFA] text-zinc-700 hover:bg-zinc-100'
-                  }`}
-                >
-                  {cam.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        <div className="lg:col-span-4">
-          <LiveTimingTower
-            entries={snapshot?.leaderboard ?? []}
-            fastestLapCode={snapshot?.fastestLapCode ?? null}
-            fastestLapMs={snapshot?.fastestLapMs ?? null}
-            racerRoster={request.racerRoster}
-          />
-        </div>
-      </div>
+      <BroadcastHud
+        viewportRef={viewportRef}
+        engineStatus={engineStatus}
+        engineError={engineError}
+        hud={hud}
+        paused={paused}
+        speedMultiplier={speedMultiplier}
+        racerRoster={request.racerRoster}
+        onTogglePause={handleTogglePause}
+        onSpeedChange={handleSpeedChange}
+        onSkipCountdown={handleSkipCountdown}
+        onSelectPov={handleSelectPov}
+        onSelectRacer={handleSelectRacer}
+        onTogglePip={handleTogglePip}
+        onDismissReplay={handleDismissReplay}
+        onToggleMute={handleToggleMute}
+        onChangeVolumes={handleChangeVolumes}
+        onResetVolumes={handleResetVolumes}
+        onToggleTts={handleToggleTts}
+        onSkipToResult={handleSkipToResult}
+      />
     </section>
   );
 }
