@@ -1,8 +1,9 @@
 import { memo, useState } from 'react';
-import { AlertCircle, CheckCircle2, Flag, Play, RefreshCw } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Flag, Play, RefreshCw, Video } from 'lucide-react';
 import { COUNTRY_BY_CODE } from '../data/countries';
 import { REGION_BY_ID } from '../data/regions';
 import { getPointTableForGrid, type RaceScenario } from '../engine';
+import type { LiveWeatherType } from '../racing3d/weatherSystem';
 import type {
   LastRaceSummary,
   PendingUnsavedRace,
@@ -21,6 +22,10 @@ export interface NextRacePanelProps {
   readonly lastRaceSummary: LastRaceSummary | null;
   readonly pendingUnsavedRace: PendingUnsavedRace | null;
   readonly onSimulateRace: (scenario: RaceScenario) => Promise<void>;
+  readonly onLaunchLiveRace?: (options?: {
+    readonly weather?: LiveWeatherType;
+    readonly scenario?: RaceScenario;
+  }) => Promise<void>;
   readonly onRetrySave: () => Promise<void>;
   readonly onDiscardPendingRace: () => void;
 }
@@ -32,6 +37,13 @@ const SCENARIO_OPTIONS: readonly { readonly value: RaceScenario; readonly label:
   { value: 'red_flag_under_3', label: 'Red Flag <3 Laps (0 Pts)' },
   { value: 'red_flag_under_half', label: 'Red Flag <50% (0.5x Pts)' },
   { value: 'red_flag_over_half', label: 'Red Flag >=50% (1x Pts)' },
+];
+
+const WEATHER_OPTIONS: readonly { readonly value: LiveWeatherType; readonly label: string }[] = [
+  { value: 'clear', label: 'Clear' },
+  { value: 'rain', label: 'Rain' },
+  { value: 'windy', label: 'Windy' },
+  { value: 'storm', label: 'Storm' },
 ];
 
 const POINT_SCALE_LABELS: Readonly<Record<PointScale, string>> = {
@@ -74,10 +86,12 @@ export const NextRacePanel = memo(function NextRacePanel({
   lastRaceSummary,
   pendingUnsavedRace,
   onSimulateRace,
+  onLaunchLiveRace,
   onRetrySave,
   onDiscardPendingRace,
 }: NextRacePanelProps) {
   const [scenario, setScenario] = useState<RaceScenario>('normal');
+  const [weather, setWeather] = useState<LiveWeatherType>('clear');
   const busy = isRunning || saveSyncStatus === 'saving';
   const simulationBlocked = busy || pendingUnsavedRace !== null;
   const formattedFastestLap = formatLapTimeMs(lastRaceSummary?.race.result?.fastestLapMs);
@@ -183,7 +197,7 @@ export const NextRacePanel = memo(function NextRacePanel({
             )}
 
             <div className="mt-6 flex flex-wrap items-end gap-3 border-t border-zinc-200/80 pt-4">
-              <div className="min-w-[210px] flex-1">
+              <div className="min-w-[180px] flex-1">
                 <label
                   htmlFor="race-scenario-select"
                   className="block text-xs font-semibold text-zinc-700"
@@ -205,11 +219,51 @@ export const NextRacePanel = memo(function NextRacePanel({
                 </select>
               </div>
 
+              {onLaunchLiveRace && (
+                <div className="min-w-[120px]">
+                  <label
+                    htmlFor="race-weather-select"
+                    className="block text-xs font-semibold text-zinc-700"
+                  >
+                    Weather
+                  </label>
+                  <select
+                    id="race-weather-select"
+                    value={weather}
+                    disabled={simulationBlocked}
+                    onChange={(event) => setWeather(event.target.value as LiveWeatherType)}
+                    className="mt-1.5 min-h-[44px] w-full rounded-xl border border-zinc-200/80 bg-[#FAFAFA] px-3 text-sm text-zinc-900 disabled:opacity-50 focus-visible:border-red-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600/20"
+                  >
+                    {WEATHER_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {onLaunchLiveRace && (
+                <button
+                  type="button"
+                  disabled={simulationBlocked}
+                  onClick={() => void onLaunchLiveRace({ weather, scenario })}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-red-600 px-5 text-sm font-semibold text-white transition-all duration-150 ease-out hover:bg-red-700 active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+                >
+                  <Video className="h-4 w-4" aria-hidden="true" />
+                  <span>Launch Live 3D Race</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 disabled={simulationBlocked}
                 onClick={() => void onSimulateRace(scenario)}
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-red-600 px-5 text-sm font-semibold text-white transition-all duration-150 ease-out hover:bg-red-700 active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+                className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-5 text-sm font-semibold transition-all duration-150 ease-out active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 ${
+                  onLaunchLiveRace
+                    ? 'border border-zinc-200/80 bg-[#FAFAFA] text-zinc-900 hover:bg-zinc-100'
+                    : 'bg-red-600 text-white hover:bg-red-700'
+                }`}
               >
                 <Play className="h-4 w-4" aria-hidden="true" />
                 <span>

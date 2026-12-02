@@ -1,0 +1,536 @@
+// @vitest-environment node
+import RAPIER from '@dimforge/rapier3d-compat';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { COUNTRIES } from '../../data/countries';
+import { createSeededRng, generateRegionalGroupDraw } from '../../engine/draw';
+import { calculateRacePoints } from '../../engine/scoring';
+import { createInitialSeason, recordRaceResult } from '../../engine/seasonManager';
+import { createGameStore } from '../../store/useGameStore';
+import { createEmptySaveSlots, SLOT_ID_TO_NUMBER, type SaveSlotId, type SaveSlotMetadata } from '../../types/saveSlot';
+import type { SeasonState } from '../../types/tournament';
+import { createRaceSimulationController, type RaceSimulationController } from '../raceController';
+import { buildTrackPhysics, createMarbleRigidBody, createPhysicsWorld } from '../trackBuilder';
+import { sampleTrackBlueprint } from '../trackSpline';
+import { getTrackForRound } from '../tracks';
+import { PHYSICS_DT, type Vec3Tuple } from '../trackTypes';
+import { createWeatherPhysicsController } from '../weatherSystem';
+
+function stepSeconds(ctrl: RaceSimulationController, seconds: number): void {
+  const steps = Math.round(seconds / PHYSICS_DT);
+  for (let i = 0; i < steps; i += 1) {
+    ctrl.step(PHYSICS_DT);
+  }
+}
+
+/**
+ * Advances a specific marble cleanly through one full lap by guiding it through
+ * each checkpoint gate and across Start/Finish on the physics world.
+ */
+function driveMarbleThroughOneLap(
+  ctrl: RaceSimulationController,
+  code: string,
+  speedMs = 14,
+): void {
+  const { sampled } = ctrl;
+  const gates = [...sampled.checkpoints, sampled.startFinishGate];
+  for (const gate of gates) {
+    const beforePos: Vec3Tuple = [
+      gate.position[0] - gate.tangent[0] * 0.4,
+      gate.position[1] - gate.tangent[1] * 0.4 + 0.25,
+      gate.position[2] - gate.tangent[2] * 0.4,
+    ];
+    ctrl.forcePositionForTest?.(code, beforePos, [
+      gate.tangent[0] * speedMs,
+      gate.tangent[1] * speedMs,
+      gate.tangent[2] * speedMs,
+    ]);
+    for (let s = 0; s < 6; s += 1) {
+      ctrl.step(PHYSICS_DT);
+    }
+  }
+}
+
+describe('Sprint 7 — Weather System, Qualifying, Yellow Flag, Emergency Marble & Red Flag', () => {
+  beforeAll(async () => {
+    await RAPIER.init();
+  });
+
+  it('applies weather physics: rain friction drop, windy cross-impulses only off conveyor, and storm escalation', () => {
+    const track = getTrackForRound(1);
+    const sampled = sampleTrackBlueprint(track);
+    const world = createPhysicsWorld(RAPIER);
+
+    try {
+      const physics = buildTrackPhysics(RAPIER, world, track, sampled);
+      const openPos = sampled.samples[15]!.position;
+      const openMarble = createMarbleRigidBody(RAPIER, world, [
+        openPos[0],
+        openPos[1] + 0.3,
+        openPos[2],
+      ]);
+      const convPos = track.conveyor.entryPoint;
+      const convMarble = createMarbleRigidBody(RAPIER, world, [
+        convPos[0],
+        convPos[1] + 0.4,
+        convPos[2],
+      ]);
+
+      const rainCtrl = createWeatherPhysicsController('rain');
+      const rainState = rainCtrl.applyStep(
+        PHYSICS_DT,
+        1.0,
+        [openMarble, convMarble],
+        physics,
+        sampled,
+      );
+      expect(rainState.trackFriction).toBeCloseTo(0.012, 3);
+      expect(rainState.shouldTriggerRedFlag).toBe(false);
+
+      const windyCtrl = createWeatherPhysicsController('windy', { seed: 'wind-check' });
+      const openVelBefore = openMarble.linvel();
+      const convVelBefore = convMarble.linvel();
+      const windState = windyCtrl.applyStep(0.5, 2.0, [openMarble, convMarble], physics, sampled);
+      const openVelAfter = openMarble.linvel();
+      const convVelAfter = convMarble.linvel();
+
+      expect(Math.hypot(windState.windAccelX, windState.windAccelZ)).toBeGreaterThan(0);
+      expect(
+        Math.hypot(openVelAfter.x - openVelBefore.x, openVelAfter.z - openVelBefore.z),
+      ).toBeGreaterThan(0.01);
+      // Marble inside covered conveyor must NOT receive lateral crosswind impulse
+      expect(convVelAfter.x).toBeCloseTo(convVelBefore.x, 6);
+      expect(convVelAfter.z).toBeCloseTo(convVelBefore.z, 6);
+
+      const stormCtrl = createWeatherPhysicsController('storm', {
+        seed: 'storm-check',
+        stormRampDurationSec: 4,
+        stormRedFlagThreshold: 0.85,
+        stormRedFlagDurationSec: 1.5,
+      });
+      let triggered = false;
+      for (let t = 0; t < 12; t += 0.25) {
+        const s = stormCtrl.applyStep(0.25, t, [openMarble], physics, sampled);
+        if (s.shouldTriggerRedFlag) {
+          triggered = true;
+          break;
+        }
+      }
+      expect(triggered).toBe(true);
+    } finally {
+      world.free();
+    }
+  });
+
+  it('runs Phase A Qualifying Sprint (1 lap) -> sets Pole Position #1 & places qualifying DNF at back of grid', () => {
+    const track = getTrackForRound(1);
+    const ctrl = createRaceSimulationController(RAPIER, {
+      blueprint: track,
+      participantCodes: ['IDN', 'JPN', 'AUS', 'BRA'],
+      totalLaps: 10,
+      gridCountdownSec: 1.0,
+      qualifyingTimeoutSec: 30.0,
+      seed: 'qual-test',
+    });
+
+    try {
+      expect(ctrl.getPhase()).toBe('IDLE');
+      ctrl.startQualifying();
+      expect(ctrl.getPhase()).toBe('QUALIFYING_SPRINT');
+
+      // Step briefly to open start gate
+      stepSeconds(ctrl, 0.5);
+
+      // Force BRA OOB during qualifying -> must be placed at the back of the grid
+      const oobPos: Vec3Tuple = [0, ctrl.sampled.bounds.min[1] - 20, 0];
+      ctrl.forcePositionForTest?.('BRA', oobPos);
+      ctrl.step(PHYSICS_DT);
+
+      // Cross Start/Finish initially for IDN, JPN, AUS
+      const sf = ctrl.sampled.startFinishGate;
+      for (const code of ['IDN', 'JPN', 'AUS']) {
+        ctrl.forcePositionForTest?.(
+          code,
+          [
+            sf.position[0] - sf.tangent[0] * 0.35,
+            sf.position[1] + 0.25,
+            sf.position[2] - sf.tangent[2] * 0.35,
+          ],
+          [sf.tangent[0] * 14, sf.tangent[1] * 14, sf.tangent[2] * 14],
+        );
+      }
+      stepSeconds(ctrl, 0.15);
+
+      // JPN finishes qualifying 1 lap first -> Pole Position #1
+      driveMarbleThroughOneLap(ctrl, 'JPN', 16);
+      driveMarbleThroughOneLap(ctrl, 'IDN', 15);
+      driveMarbleThroughOneLap(ctrl, 'AUS', 14);
+
+      expect(ctrl.getPhase()).toBe('GRID_READY');
+      const gridSnap = ctrl.getSnapshot();
+      expect(gridSnap.qualifyingGrid).toEqual(['JPN', 'IDN', 'AUS', 'BRA']);
+      expect(gridSnap.startGateOpen).toBe(false);
+
+      // Countdown transitions to Phase B Main Race
+      stepSeconds(ctrl, 1.1);
+      expect(ctrl.getPhase()).toBe('RACING_10_LAPS');
+      expect(ctrl.getSnapshot().startGateOpen).toBe(true);
+    } finally {
+      ctrl.dispose();
+    }
+  });
+
+  it('tracks real-time laps, fastestLapMs, gap, and triggers immediate OUT_OF_BOUNDS DNF', () => {
+    const track = getTrackForRound(1);
+    const ctrl = createRaceSimulationController(RAPIER, {
+      blueprint: track,
+      participantCodes: ['IDN', 'JPN', 'AUS', 'BRA'],
+      initialQualifyingGrid: ['IDN', 'JPN', 'AUS', 'BRA'],
+      gridCountdownSec: 0.2,
+      totalLaps: 10,
+      seed: 'oob-test',
+    });
+
+    try {
+      ctrl.startQualifying();
+      stepSeconds(ctrl, 0.25);
+      expect(ctrl.getPhase()).toBe('RACING_10_LAPS');
+
+      // Kick off lap 1 for IDN and JPN
+      const sf = ctrl.sampled.startFinishGate;
+      for (const code of ['IDN', 'JPN', 'AUS']) {
+        ctrl.forcePositionForTest?.(
+          code,
+          [
+            sf.position[0] - sf.tangent[0] * 0.3,
+            sf.position[1] + 0.25,
+            sf.position[2] - sf.tangent[2] * 0.3,
+          ],
+          [sf.tangent[0] * 15, sf.tangent[1] * 15, sf.tangent[2] * 15],
+        );
+      }
+      stepSeconds(ctrl, 0.15);
+
+      // Drop BRA below track floor -> immediate OOB DNF
+      ctrl.forcePositionForTest?.('BRA', [0, ctrl.sampled.bounds.min[1] - 18, 0]);
+      ctrl.step(PHYSICS_DT);
+
+      // Complete 1 full lap for IDN
+      driveMarbleThroughOneLap(ctrl, 'IDN', 16);
+
+      const snap = ctrl.getSnapshot();
+      const braEntry = snap.leaderboard.find((e) => e.code === 'BRA');
+      expect(braEntry?.status).toBe('dnf');
+      expect(braEntry?.dnfReason).toBe('out_of_bounds');
+      expect(ctrl.getMarbleBody('BRA')).toBeNull();
+
+      expect(snap.fastestLapCode).toBe('IDN');
+      expect(snap.fastestLapMs).toBeGreaterThan(0);
+      expect(snap.leaderboard[0]?.code).toBe('IDN');
+      expect(snap.leaderboard[0]?.gapToLeaderSec).toBe(0);
+    } finally {
+      ctrl.dispose();
+    }
+  });
+
+  it('activates Yellow Flag + 1 pure-physics Emergency Marble, keeps conveyor ON, respawns OOB Emergency Marble, and despawns on >1 lap DNF', () => {
+    const track = getTrackForRound(1);
+    const ctrl = createRaceSimulationController(RAPIER, {
+      blueprint: track,
+      participantCodes: ['IDN', 'JPN', 'AUS', 'BRA'],
+      initialQualifyingGrid: ['IDN', 'JPN', 'AUS', 'BRA'],
+      gridCountdownSec: 0.1,
+      totalLaps: 10,
+      stuckSpeedThreshold: 0.4,
+      stuckConfirmSec: 1.5,
+      massCrashDnfThreshold: 3,
+      seed: 'yellow-dnf-test',
+    });
+
+    try {
+      ctrl.startQualifying();
+      stepSeconds(ctrl, 0.15);
+      expect(ctrl.getPhase()).toBe('RACING_10_LAPS');
+
+      // Let marbles roll naturally from the staggered grid across SF for 2.2s
+      stepSeconds(ctrl, 2.2);
+
+      // Hold BRA stalled on a flat spot outside the conveyor belt (offset along track normal)
+      const sp22 = ctrl.sampled.samples[22]!;
+      const stallPos: Vec3Tuple = [
+        sp22.position[0] + sp22.up[0] * (0.22 + 0.002),
+        sp22.position[1] + sp22.up[1] * (0.22 + 0.002),
+        sp22.position[2] + sp22.up[2] * (0.22 + 0.002),
+      ];
+      for (let i = 0; i < 110; i += 1) {
+        ctrl.forcePositionForTest?.('BRA', stallPos, [0, 0, 0]);
+        ctrl.step(PHYSICS_DT);
+      }
+
+      const yellowSnap = ctrl.getSnapshot();
+      expect(yellowSnap.flagStatus).toBe('YELLOW');
+      expect(yellowSnap.activeStuckCodes).toContain('BRA');
+      expect(ctrl.isConveyorStopped()).toBe(false);
+      expect(yellowSnap.conveyorStopped).toBe(false);
+
+      const emBody = ctrl.getEmergencyMarbleBody();
+      expect(emBody).not.toBeNull();
+      expect(emBody!.isCcdEnabled()).toBe(true);
+      expect(emBody!.isDynamic()).toBe(true);
+
+      // If Emergency Marble falls OOB while mission active, it respawns upstream
+      emBody!.setTranslation({ x: 0, y: ctrl.sampled.bounds.min[1] - 20, z: 0 }, true);
+      for (let i = 0; i < 85; i += 1) {
+        ctrl.forcePositionForTest?.('BRA', stallPos, [0, 0, 0]);
+        ctrl.step(PHYSICS_DT);
+      }
+      const respawnSnap = ctrl.getSnapshot();
+      expect(respawnSnap.emergencyMarble.active).toBe(true);
+      expect(respawnSnap.emergencyMarble.respawnCount).toBeGreaterThanOrEqual(1);
+
+      // Keep BRA stalled while IDN completes > 1 full lap ahead -> DNF stuck_timeout + Emergency Marble despawn
+      driveMarbleThroughOneLap(ctrl, 'IDN', 18);
+      for (let i = 0; i < 20; i += 1) {
+        ctrl.forcePositionForTest?.('BRA', stallPos, [0, 0, 0]);
+        ctrl.step(PHYSICS_DT);
+      }
+      driveMarbleThroughOneLap(ctrl, 'IDN', 18);
+      ctrl.step(PHYSICS_DT);
+
+      const postDnfSnap = ctrl.getSnapshot();
+      const braEntry = postDnfSnap.leaderboard.find((e) => e.code === 'BRA');
+      expect(braEntry?.status).toBe('dnf');
+      expect(braEntry?.dnfReason).toBe('stuck_timeout');
+      expect(ctrl.getMarbleBody('BRA')).toBeNull();
+      expect(ctrl.getEmergencyMarbleBody()).toBeNull();
+      expect(postDnfSnap.emergencyMarble.active).toBe(false);
+      expect(postDnfSnap.flagStatus).toBe('GREEN');
+    } finally {
+      ctrl.dispose();
+    }
+  });
+
+  it('despawns Emergency Marble and clears Yellow Flag when a stuck marble resumes moving', () => {
+    const track = getTrackForRound(1);
+    const ctrl = createRaceSimulationController(RAPIER, {
+      blueprint: track,
+      participantCodes: ['IDN', 'JPN', 'AUS', 'BRA'],
+      initialQualifyingGrid: ['IDN', 'JPN', 'AUS', 'BRA'],
+      gridCountdownSec: 0.1,
+      totalLaps: 10,
+      stuckSpeedThreshold: 0.4,
+      stuckConfirmSec: 1.5,
+      massCrashDnfThreshold: 3,
+      seed: 'yellow-rescue-test',
+    });
+
+    try {
+      ctrl.startQualifying();
+      stepSeconds(ctrl, 0.15);
+      stepSeconds(ctrl, 2.2);
+
+      const sp22 = ctrl.sampled.samples[22]!;
+      const stallPos: Vec3Tuple = [
+        sp22.position[0] + sp22.up[0] * (0.22 + 0.002),
+        sp22.position[1] + sp22.up[1] * (0.22 + 0.002),
+        sp22.position[2] + sp22.up[2] * (0.22 + 0.002),
+      ];
+      for (let i = 0; i < 110; i += 1) {
+        ctrl.forcePositionForTest?.('AUS', stallPos, [0, 0, 0]);
+        ctrl.step(PHYSICS_DT);
+      }
+      expect(ctrl.getSnapshot().flagStatus).toBe('YELLOW');
+      expect(ctrl.getEmergencyMarbleBody()).not.toBeNull();
+
+      // Release AUS down the slope -> recovers speed/progress -> Emergency Marble despawns & GREEN returns
+      stepSeconds(ctrl, 1.8);
+      const rescuedSnap = ctrl.getSnapshot();
+      expect(rescuedSnap.activeStuckCodes).not.toContain('AUS');
+      expect(ctrl.getEmergencyMarbleBody()).toBeNull();
+      expect(rescuedSnap.flagStatus).toBe('GREEN');
+    } finally {
+      ctrl.dispose();
+    }
+  });
+
+  it('triggers Red Flag on extreme storm (<3 laps -> 0 pts) & mass DNF crash (3-4 laps -> 0.5x pts), stops conveyor, and integrates with calculateRacePoints & recordRaceResult', () => {
+    const draw = generateRegionalGroupDraw(
+      COUNTRIES,
+      createSeededRng('sprint7-season'),
+      { seed: 'sprint7-season' },
+    );
+    const season = createInitialSeason(draw, { seasonId: 's7-test' });
+    const firstRace = season.races[0]!;
+    const track = getTrackForRound(firstRace.globalRound);
+
+    // 1. Storm Red Flag < 3 laps -> zero points & stopped conveyor
+    const stormCtrl = createRaceSimulationController(RAPIER, {
+      blueprint: track,
+      participantCodes: firstRace.participantCodes,
+      gridSize: firstRace.gridSize,
+      initialQualifyingGrid: firstRace.participantCodes,
+      gridCountdownSec: 0.1,
+      totalLaps: 10,
+      weather: 'storm',
+      weatherOptions: {
+        stormRampDurationSec: 2.0,
+        stormRedFlagThreshold: 0.8,
+        stormRedFlagDurationSec: 1.0,
+      },
+      seed: 'storm-rf',
+    });
+
+    try {
+      stormCtrl.startQualifying();
+      stepSeconds(stormCtrl, 0.15);
+      stepSeconds(stormCtrl, 4.0);
+
+      expect(stormCtrl.getPhase()).toBe('RED_FLAGGED');
+      expect(stormCtrl.isConveyorStopped()).toBe(true);
+      const result = stormCtrl.getResult();
+      expect(result).not.toBeNull();
+      expect(result!.redFlagged).toBe(true);
+      expect(result!.redFlagReason).toBe('extreme_weather');
+      expect(result!.lapsCompleted).toBeLessThan(3);
+
+      const pts = calculateRacePoints(firstRace.gridSize, result!);
+      expect(pts.pointScale).toBe('zero');
+      for (const p of Object.values(pts.pointsAwarded)) {
+        expect(p).toBe(0);
+      }
+    } finally {
+      stormCtrl.dispose();
+    }
+
+    // 2. Mass crash Red Flag at 3 laps -> half points (0.5x) & SeasonManager persistence
+    const crashCtrl = createRaceSimulationController(RAPIER, {
+      blueprint: track,
+      participantCodes: firstRace.participantCodes,
+      gridSize: firstRace.gridSize,
+      initialQualifyingGrid: firstRace.participantCodes,
+      gridCountdownSec: 0.1,
+      totalLaps: 10,
+      weather: 'clear',
+      massCrashDnfThreshold: 4,
+      seed: 'crash-rf',
+    });
+
+    try {
+      crashCtrl.startQualifying();
+      stepSeconds(crashCtrl, 0.15);
+
+      const sf = crashCtrl.sampled.startFinishGate;
+      const leaderCode = firstRace.participantCodes[0]!;
+      crashCtrl.forcePositionForTest?.(
+        leaderCode,
+        [
+          sf.position[0] - sf.tangent[0] * 0.3,
+          sf.position[1] + 0.25,
+          sf.position[2] - sf.tangent[2] * 0.3,
+        ],
+        [sf.tangent[0] * 16, sf.tangent[1] * 16, sf.tangent[2] * 16],
+      );
+      stepSeconds(crashCtrl, 0.12);
+
+      // Leader completes 3 full laps
+      driveMarbleThroughOneLap(crashCtrl, leaderCode, 18);
+      driveMarbleThroughOneLap(crashCtrl, leaderCode, 18);
+      driveMarbleThroughOneLap(crashCtrl, leaderCode, 18);
+
+      // Mass crash: 4 marbles go OOB
+      for (let i = 1; i <= 4; i += 1) {
+        const code = firstRace.participantCodes[i]!;
+        crashCtrl.forcePositionForTest?.(code, [0, crashCtrl.sampled.bounds.min[1] - 25, 0]);
+      }
+      crashCtrl.step(PHYSICS_DT);
+
+      expect(crashCtrl.getPhase()).toBe('RED_FLAGGED');
+      expect(crashCtrl.isConveyorStopped()).toBe(true);
+      const crashResult = crashCtrl.getResult()!;
+      expect(crashResult.redFlagged).toBe(true);
+      expect(crashResult.redFlagReason).toBe('mass_crash');
+      expect(crashResult.lapsCompleted).toBe(3);
+
+      const crashPoints = calculateRacePoints(firstRace.gridSize, crashResult);
+      expect(crashPoints.pointScale).toBe('half');
+      expect(crashPoints.pointsAwarded[crashResult.finishOrder[0]!]).toBe(12.5);
+
+      const nextSeason = recordRaceResult(season, firstRace.id, crashResult);
+      expect(nextSeason.completedRacesCount).toBe(1);
+      expect(nextSeason.races[0]!.pointScale).toBe('half');
+    } finally {
+      crashCtrl.dispose();
+    }
+  });
+
+  it('persists Live 3D race results immediately to Firestore via raceAdapter & seasonSlice', async () => {
+    const persisted = new Map<SaveSlotId, { metadata: SaveSlotMetadata; seasonState: SeasonState }>();
+    const saveSlot = vi.fn(
+      async (_uid: string, slotId: SaveSlotId, seasonState: SeasonState, seasonName?: string) => {
+        const metadata: SaveSlotMetadata = {
+          slotId,
+          slotNumber: SLOT_ID_TO_NUMBER[slotId],
+          seasonName: seasonName ?? 'Sprint 7 Live',
+          seasonId: seasonState.seasonId,
+          currentStage: seasonState.currentStage,
+          completedRaces: seasonState.completedRacesCount,
+          totalRaces: seasonState.totalPlannedRaces,
+          champion: seasonState.champion,
+          schemaVersion: 1,
+          updatedAt: '2026-12-02T23:40:00.000Z',
+        };
+        persisted.set(slotId, { metadata, seasonState });
+        return metadata;
+      },
+    );
+
+    const store = createGameStore({
+      isFirebaseConfigured: true,
+      firebaseConfigError: null,
+      missingEnvKeys: [],
+      subscribeAuthState: (cb) => {
+        cb({ uid: 'u-live', displayName: 'Tester', email: 't@example.com', photoURL: null });
+        return () => undefined;
+      },
+      listUserSlots: async () => createEmptySaveSlots(),
+      loadSlot: async (_uid, slotId) => persisted.get(slotId)!,
+      saveSlot,
+      deleteSlot: async () => undefined,
+    });
+
+    const unsub = store.getState().initAuth();
+    try {
+      await store.getState().refreshSlots();
+      await store.getState().startNewChampionship('slot_1', 'Live 3D Cup');
+      expect(saveSlot).toHaveBeenCalledTimes(1);
+
+      const race = store.getState().activeSeason!.races[0]!;
+      const launchPromise = store.getState().launchLiveRace({ weather: 'rain' });
+
+      expect(store.getState().currentView).toBe('live_race');
+      expect(store.getState().activeLiveRaceRequest?.race.id).toBe(race.id);
+      expect(store.getState().activeLiveRaceRequest?.weather).toBe('rain');
+
+      store.getState().submitLiveRaceResult({
+        finishOrder: [...race.participantCodes],
+        dnfCodes: [],
+        fastestLapCode: race.participantCodes[0]!,
+        fastestLapMs: 16_250,
+        lapsCompleted: 10,
+        totalLaps: 10,
+        redFlagged: false,
+        trackId: getTrackForRound(race.globalRound).id,
+        weather: 'rain',
+        qualifyingGrid: [...race.participantCodes],
+      });
+
+      await launchPromise;
+
+      expect(saveSlot).toHaveBeenCalledTimes(2);
+      expect(store.getState().activeSeason?.completedRacesCount).toBe(1);
+      expect(store.getState().currentView).toBe('championship_hub');
+      expect(store.getState().saveSyncStatus).toBe('saved');
+    } finally {
+      unsub();
+    }
+  });
+});

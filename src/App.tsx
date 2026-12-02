@@ -20,6 +20,7 @@ import {
 import type { RegionId } from './types/tournament';
 
 const TrackPreviewModal = lazy(() => import('./components/TrackPreviewModal'));
+const LiveRacePage = lazy(() => import('./pages/LiveRacePage'));
 
 const ALLOWED_QUERY_REGEX = /^[a-zA-Z0-9\s.'-]*$/;
 
@@ -176,12 +177,34 @@ export function App() {
               pendingUnsavedRace={season.pendingUnsavedRace}
               notice={ui.notice}
               onSimulateNextRace={season.simulateNextRace}
+              onLaunchLiveRace={season.launchLiveRace}
               onSaveProgress={season.saveActiveSeason}
               onRetryPendingRaceSave={season.retryPendingRaceSave}
               onDiscardPendingRaceSave={season.discardPendingRaceSave}
               onBackToSlots={handleBackToSlots}
               onClearNotice={ui.clearNotice}
             />
+          )}
+
+        {ui.currentView === 'live_race' &&
+          season.activeLiveRaceRequest &&
+          season.activeSeason &&
+          season.activeSlotId && (
+            <Suspense
+              fallback={
+                <div className="rounded-2xl border border-zinc-200/80 bg-white p-8 text-center text-sm text-zinc-600">
+                  Loading 3D Live Race Arena...
+                </div>
+              }
+            >
+              <LiveRacePage
+                slotId={season.activeSlotId}
+                request={season.activeLiveRaceRequest}
+                isSaving={season.saveSyncStatus === 'saving'}
+                onSubmitResult={season.submitLiveRaceResult}
+                onCancel={season.cancelLiveRace}
+              />
+            </Suspense>
           )}
 
         {ui.currentView === 'countries' && (
@@ -246,7 +269,7 @@ export function App() {
 
       <footer className="border-t border-zinc-200/80 bg-white py-5">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 text-xs text-zinc-500 sm:px-6 lg:px-8">
-          <span>Marble Race Championship — Sprint 6</span>
+          <span>Marble Race Championship — Sprint 7</span>
           <span className="tabular-nums">
             {COUNTRIES.length} Countries • {REGIONS.length} Qualification Regions
           </span>

@@ -28,6 +28,10 @@ export function createUiSlice(): GameSliceCreator<UiSlice> {
         set({ currentView: 'slots', notice: null });
         return;
       }
+      if (view === 'live_race' && (!get().activeSeason || !get().activeLiveRaceRequest)) {
+        set({ currentView: get().activeSeason ? 'championship_hub' : 'slots', notice: null });
+        return;
+      }
       set({ currentView: view, notice: null });
     },
 

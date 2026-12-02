@@ -29,11 +29,24 @@ export function createPhysicsWorld(RAPIER: RapierModule): RAPIER_NS.World {
   return world;
 }
 
+export interface MarbleBodyOptions {
+  readonly radius?: number;
+  readonly mass?: number;
+  readonly friction?: number;
+  readonly restitution?: number;
+}
+
 export function createMarbleRigidBody(
   RAPIER: RapierModule,
   world: RAPIER_NS.World,
   position: Vec3Tuple,
+  options: MarbleBodyOptions = {},
 ): RAPIER_NS.RigidBody {
+  const radius = options.radius ?? MARBLE_RADIUS;
+  const mass = options.mass ?? 1.0;
+  const friction = options.friction ?? 0.06;
+  const restitution = options.restitution ?? 0.18;
+
   const body = world.createRigidBody(
     RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(position[0], position[1], position[2])
@@ -42,10 +55,10 @@ export function createMarbleRigidBody(
       .setCcdEnabled(true),
   );
   world.createCollider(
-    RAPIER.ColliderDesc.ball(MARBLE_RADIUS)
-      .setMass(1.0)
-      .setFriction(0.06)
-      .setRestitution(0.18),
+    RAPIER.ColliderDesc.ball(radius)
+      .setMass(mass)
+      .setFriction(friction)
+      .setRestitution(restitution),
     body,
   );
   return body;
@@ -60,8 +73,84 @@ export interface BuiltTrackVisuals {
 export interface BuiltTrackPhysics {
   readonly conveyor: ConveyorPhysicsController;
   step(dt: number, marbleBodies: readonly RAPIER_NS.RigidBody[]): ConveyorVisualSyncState;
+  setConveyorStopped(stopped: boolean): void;
+  isConveyorStopped(): boolean;
+  resetConveyor(): void;
+  setRoadbedFriction(friction: number): void;
   isOutOfBounds(pos: Vec3Tuple): boolean;
   isMarbleOnConveyor(pos: Vec3Tuple): boolean;
+  isMarbleInConveyorZone(pos: Vec3Tuple): boolean;
+}
+
+export interface StartGateController {
+  setOpen(open: boolean): void;
+  resetClosed(): void;
+  isOpen(): boolean;
+  getTransform(): {
+    readonly position: Vec3Tuple;
+    readonly quaternion: readonly [number, number, number, number];
+    readonly width: number;
+  };
+}
+
+export function createStartGateBarrier(
+  RAPIER: RapierModule,
+  world: RAPIER_NS.World,
+  sampled: SampledTrackData,
+): StartGateController {
+  const gateT = Math.max(0.004, sampled.startFinishGate.t - 0.0045);
+  const sample = samplePointAtT(sampled, gateT);
+  const lateral = new THREE.Vector3(...sample.right);
+  const up = new THREE.Vector3(...sample.up);
+  const forward = new THREE.Vector3(...sample.tangent);
+  const quat = makeBasisQuaternion(lateral, up, forward);
+
+  const closedPos = new THREE.Vector3(...sample.position).addScaledVector(up, 0.34);
+  const openPos = closedPos.clone().addScaledVector(up, 2.2);
+
+  const body = world.createRigidBody(
+    RAPIER.RigidBodyDesc.kinematicPositionBased()
+      .setTranslation(closedPos.x, closedPos.y, closedPos.z)
+      .setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w }),
+  );
+  const collider = world.createCollider(
+    RAPIER.ColliderDesc.cuboid(sample.width * 0.52, 0.38, 0.09)
+      .setFriction(0.05)
+      .setRestitution(0.05)
+      .setEnabled(true),
+    body,
+  );
+
+  let open = false;
+
+  return {
+    setOpen(nextOpen) {
+      if (open === nextOpen) {
+        return;
+      }
+      open = nextOpen;
+      collider.setEnabled(!open);
+      const target = open ? openPos : closedPos;
+      body.setNextKinematicTranslation({ x: target.x, y: target.y, z: target.z });
+    },
+    resetClosed() {
+      open = false;
+      collider.setEnabled(true);
+      body.setTranslation({ x: closedPos.x, y: closedPos.y, z: closedPos.z }, true);
+      body.setNextKinematicTranslation({ x: closedPos.x, y: closedPos.y, z: closedPos.z });
+    },
+    isOpen() {
+      return open;
+    },
+    getTransform() {
+      const p = open ? openPos : closedPos;
+      return {
+        position: [p.x, p.y, p.z],
+        quaternion: [quat.x, quat.y, quat.z, quat.w],
+        width: sample.width,
+      };
+    },
+  };
 }
 
 function makeBasisMatrix(
@@ -806,7 +895,7 @@ export function buildTrackVisuals(
   group.add(cleatInstanced);
 
   const syncVisuals = (state: ConveyorVisualSyncState, dt: number): void => {
-    if (beltTex) {
+    if (beltTex && !state.stopped) {
       beltTex.offset.y = (beltTex.offset.y - state.beltSpeed * dt * 0.16) % 1;
     }
 
@@ -861,10 +950,10 @@ export function buildTrackPhysics(
   // 1. Roadbed trimesh collider (continuous smooth surface without internal seams)
   const { vertices, indices } = buildTrackSurfaceVerticesAndIndices(sampled.samples, 0.08);
   const trackBody = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
-  const trackCollider = RAPIER.ColliderDesc.trimesh(vertices, indices)
+  const trackColliderDesc = RAPIER.ColliderDesc.trimesh(vertices, indices)
     .setFriction(0.03)
     .setRestitution(0.12);
-  world.createCollider(trackCollider, trackBody);
+  const trackCollider = world.createCollider(trackColliderDesc, trackBody);
 
   // 2. Guardrail solid cuboid segments (left & right)
   const railThickness = 0.28;
@@ -1001,11 +1090,26 @@ export function buildTrackPhysics(
     step(dt, marbleBodies) {
       return conveyor.step(dt, marbleBodies);
     },
+    setConveyorStopped(stopped) {
+      conveyor.setStopped(stopped);
+    },
+    isConveyorStopped() {
+      return conveyor.isStopped();
+    },
+    resetConveyor() {
+      conveyor.reset();
+    },
+    setRoadbedFriction(friction) {
+      trackCollider.setFriction(friction);
+    },
     isOutOfBounds(pos) {
       return pos[1] < oobFloorY;
     },
     isMarbleOnConveyor(pos) {
       return conveyor.isMarbleOnConveyor(pos);
+    },
+    isMarbleInConveyorZone(pos) {
+      return conveyor.isMarbleInConveyorZone(pos);
     },
   };
 }

@@ -164,3 +164,19 @@ export function createMarbleMesh(
     },
   };
 }
+
+/**
+ * Creates a high-visibility yellow/black hazard Emergency Marble mesh.
+ */
+export function createEmergencyMarbleMesh(radius = MARBLE_RADIUS * 1.12): BuiltMarbleMesh {
+  const built = createMarbleMesh(
+    {
+      code: 'EMR',
+      flagColors: ['#FACC15', '#18181B', '#F59E0B'],
+      marblePattern: 'tri',
+    },
+    radius,
+  );
+  built.mesh.name = 'marble-emergency';
+  return built;
+}

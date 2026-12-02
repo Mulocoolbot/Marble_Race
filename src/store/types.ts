@@ -1,5 +1,10 @@
 import type { StateCreator } from 'zustand';
-import type { RaceEngineAdapter, RaceScenario } from '../engine/raceAdapter';
+import type {
+  Live3DRaceBridge,
+  RaceEngineAdapter,
+  RaceExecutionRequest,
+  RaceScenario,
+} from '../engine/raceAdapter';
 import type { AuthUser } from '../services/authService';
 import type { LoadedSaveSlot } from '../services/saveSlotService';
 import {
@@ -14,11 +19,12 @@ import type {
   GroupDrawResult,
   RaceRecord,
   RaceResultInput,
+  RaceWeather,
   SeasonState,
   StageId,
 } from '../types/tournament';
 
-export type GameView = 'home' | 'slots' | 'group_draw' | 'championship_hub' | 'countries';
+export type GameView = 'home' | 'slots' | 'group_draw' | 'championship_hub' | 'live_race' | 'countries';
 export type SlotBusyAction = 'create' | 'load' | 'save' | 'delete' | null;
 export type SaveSyncStatus = 'idle' | 'saving' | 'saved' | 'unsaved' | 'error';
 
@@ -91,6 +97,7 @@ export interface SeasonSlice {
   readonly pendingDraw: PendingDrawSession | null;
   readonly pendingUnsavedRace: PendingUnsavedRace | null;
   readonly runningRaceId: string | null;
+  readonly activeLiveRaceRequest: RaceExecutionRequest | null;
   readonly saveSyncStatus: SaveSyncStatus;
   readonly saveSyncError: string | null;
   readonly lastRaceSummary: LastRaceSummary | null;
@@ -103,6 +110,9 @@ export interface SeasonSlice {
   retryPendingRaceSave(): Promise<void>;
   discardPendingRaceSave(): void;
   simulateNextRace(scenario?: RaceScenario): Promise<void>;
+  launchLiveRace(options?: { readonly weather?: RaceWeather; readonly scenario?: RaceScenario }): Promise<void>;
+  submitLiveRaceResult(result: RaceResultInput): void;
+  cancelLiveRace(): void;
   saveActiveSeason(): Promise<void>;
 }
 
@@ -125,6 +135,7 @@ export interface GameStoreDeps {
   ) => Promise<SaveSlotMetadata>;
   readonly deleteSlot?: (uid: string, slotId: SaveSlotId) => Promise<void>;
   readonly raceAdapter?: RaceEngineAdapter;
+  readonly live3DBridge?: Live3DRaceBridge;
 }
 
 export interface ResolvedGameStoreDeps {
@@ -144,17 +155,24 @@ export interface ResolvedGameStoreDeps {
   ) => Promise<SaveSlotMetadata>;
   readonly removeSlot: (uid: string, slotId: SaveSlotId) => Promise<void>;
   readonly raceAdapter: RaceEngineAdapter;
+  readonly live3DBridge?: Live3DRaceBridge;
 }
 
 export interface StoreRuntimeContext {
   activeUnsubscribe: (() => void) | null;
   slotsRequestCounter: number;
+  live3DBridge: Live3DRaceBridge | null;
 }
 
 export type GameSliceCreator<T> = StateCreator<GameStoreState, [], [], T>;
 
 export function isProtectedView(view: GameView): boolean {
-  return view === 'slots' || view === 'group_draw' || view === 'championship_hub';
+  return (
+    view === 'slots' ||
+    view === 'group_draw' ||
+    view === 'championship_hub' ||
+    view === 'live_race'
+  );
 }
 
 export function resolveSeasonName(slotId: SaveSlotId, seasonName?: string): string {
@@ -206,6 +224,7 @@ export function createResetSessionFields() {
     pendingDraw: null,
     pendingUnsavedRace: null,
     runningRaceId: null,
+    activeLiveRaceRequest: null,
     saveSyncStatus: 'idle' as const,
     saveSyncError: null,
     lastRaceSummary: null,

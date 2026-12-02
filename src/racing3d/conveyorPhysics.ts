@@ -19,6 +19,7 @@ export interface SweeperTransform {
 export interface ConveyorVisualSyncState {
   readonly phase: number;
   readonly beltSpeed: number;
+  readonly stopped: boolean;
   readonly cleatTransforms: readonly CleatTransform[];
   readonly sweeperTransforms: readonly SweeperTransform[];
 }
@@ -36,7 +37,11 @@ export interface ConveyorGeometrySummary {
 export interface ConveyorPhysicsController {
   readonly summary: ConveyorGeometrySummary;
   step(dt: number, marbleBodies: readonly RAPIER_NS.RigidBody[]): ConveyorVisualSyncState;
+  setStopped(stopped: boolean): void;
+  isStopped(): boolean;
+  reset(): void;
   isMarbleOnConveyor(pos: Vec3Tuple): boolean;
+  isMarbleInConveyorZone(pos: Vec3Tuple): boolean;
   getSyncState(): ConveyorVisualSyncState;
 }
 
@@ -314,9 +319,11 @@ export function createConveyorAndObstacleController(
   }
 
   let phase = 0;
+  let stopped = false;
   let lastSyncState: ConveyorVisualSyncState = {
     phase: 0,
     beltSpeed: blueprint.conveyor.beltSpeed,
+    stopped: false,
     cleatTransforms: cleats.map((_, idx) => {
       const pose = computeCleatPose(idx / cleatCount);
       return {
@@ -356,10 +363,79 @@ export function createConveyorAndObstacleController(
     );
   };
 
+  const isMarbleInConveyorZone = (pos: Vec3Tuple): boolean => {
+    // 1. Main inclined conveyor bed
+    tempRel.set(pos[0] - entry.x, pos[1] - entry.y, pos[2] - entry.z);
+    const sAlong = tempRel.dot(beltDir);
+    const latBelt = Math.abs(tempRel.dot(beltLateral));
+    const normBelt = tempRel.dot(beltNormal);
+    if (
+      sAlong >= -1.2 &&
+      sAlong <= beltLength + 0.8 &&
+      latBelt <= beltWidth * 0.65 &&
+      normBelt >= -0.35 &&
+      normBelt <= blueprint.conveyor.sideWallHeight + 0.7
+    ) {
+      return true;
+    }
+
+    // 2. Entry funnel (track end -> conveyor mouth)
+    tempRel.set(pos[0] - funnelStart.x, pos[1] - funnelStart.y, pos[2] - funnelStart.z);
+    const sFunnel = tempRel.dot(funnelDir);
+    const latFunnel = Math.abs(tempRel.dot(beltLateral));
+    if (
+      sFunnel >= -0.6 &&
+      sFunnel <= funnelLen + 0.6 &&
+      latFunnel <= funnelWidth * 0.65 &&
+      Math.abs(pos[1] - entry.y) < 2.2
+    ) {
+      return true;
+    }
+
+    // 3. Exit drop ramp (conveyor crest -> track start)
+    tempRel.set(pos[0] - exit.x, pos[1] - exit.y, pos[2] - exit.z);
+    const sExit = tempRel.dot(exitRampDir);
+    const latExit = Math.abs(tempRel.dot(beltLateral));
+    return (
+      sExit >= -0.6 &&
+      sExit <= exitRampLen + 0.6 &&
+      latExit <= exitRampWidth * 0.68 &&
+      Math.abs(pos[1] - exit.y) < 2.6
+    );
+  };
+
   const step = (
     dt: number,
     marbleBodies: readonly RAPIER_NS.RigidBody[],
   ): ConveyorVisualSyncState => {
+    if (stopped) {
+      const cleatTransforms: CleatTransform[] = [];
+      for (let i = 0; i < cleats.length; i += 1) {
+        const pose = computeCleatPose(phase + i / cleatCount);
+        const { body, collider } = cleats[i]!;
+        collider.setEnabled(pose.active);
+        body.setNextKinematicTranslation({ x: pose.pos.x, y: pose.pos.y, z: pose.pos.z });
+        body.setNextKinematicRotation({
+          x: pose.quat.x,
+          y: pose.quat.y,
+          z: pose.quat.z,
+          w: pose.quat.w,
+        });
+        cleatTransforms.push({
+          position: [pose.pos.x, pose.pos.y, pose.pos.z],
+          quaternion: [pose.quat.x, pose.quat.y, pose.quat.z, pose.quat.w],
+        });
+      }
+      lastSyncState = {
+        phase,
+        beltSpeed: 0,
+        stopped: true,
+        cleatTransforms,
+        sweeperTransforms: lastSyncState.sweeperTransforms,
+      };
+      return lastSyncState;
+    }
+
     phase = (phase + (blueprint.conveyor.beltSpeed * dt) / loopDistance) % 1;
 
     const cleatTransforms: CleatTransform[] = [];
@@ -500,6 +576,7 @@ export function createConveyorAndObstacleController(
     lastSyncState = {
       phase,
       beltSpeed: blueprint.conveyor.beltSpeed,
+      stopped: false,
       cleatTransforms,
       sweeperTransforms,
     };
@@ -509,7 +586,83 @@ export function createConveyorAndObstacleController(
   return {
     summary,
     step,
+    setStopped(nextStopped) {
+      stopped = nextStopped;
+      if (stopped) {
+        lastSyncState = {
+          ...lastSyncState,
+          beltSpeed: 0,
+          stopped: true,
+        };
+      } else {
+        lastSyncState = {
+          ...lastSyncState,
+          beltSpeed: blueprint.conveyor.beltSpeed,
+          stopped: false,
+        };
+      }
+    },
+    isStopped() {
+      return stopped;
+    },
+    reset() {
+      phase = 0;
+      stopped = false;
+      const cleatTransforms: CleatTransform[] = [];
+      for (let i = 0; i < cleats.length; i += 1) {
+        const pose = computeCleatPose(i / cleatCount);
+        const { body, collider } = cleats[i]!;
+        collider.setEnabled(pose.active);
+        body.setTranslation({ x: pose.pos.x, y: pose.pos.y, z: pose.pos.z }, true);
+        body.setRotation({
+          x: pose.quat.x,
+          y: pose.quat.y,
+          z: pose.quat.z,
+          w: pose.quat.w,
+        }, true);
+        body.setNextKinematicTranslation({ x: pose.pos.x, y: pose.pos.y, z: pose.pos.z });
+        body.setNextKinematicRotation({
+          x: pose.quat.x,
+          y: pose.quat.y,
+          z: pose.quat.z,
+          w: pose.quat.w,
+        });
+        cleatTransforms.push({
+          position: [pose.pos.x, pose.pos.y, pose.pos.z],
+          quaternion: [pose.quat.x, pose.quat.y, pose.quat.z, pose.quat.w],
+        });
+      }
+      const sweeperTransforms: SweeperTransform[] = [];
+      for (const sw of sweepers) {
+        sw.angle = 0;
+        sw.body.setRotation({
+          x: sw.baseQuat.x,
+          y: sw.baseQuat.y,
+          z: sw.baseQuat.z,
+          w: sw.baseQuat.w,
+        }, true);
+        sw.body.setNextKinematicRotation({
+          x: sw.baseQuat.x,
+          y: sw.baseQuat.y,
+          z: sw.baseQuat.z,
+          w: sw.baseQuat.w,
+        });
+        sweeperTransforms.push({
+          id: sw.id,
+          position: [sw.origin.x, sw.origin.y, sw.origin.z],
+          quaternion: [sw.baseQuat.x, sw.baseQuat.y, sw.baseQuat.z, sw.baseQuat.w],
+        });
+      }
+      lastSyncState = {
+        phase: 0,
+        beltSpeed: blueprint.conveyor.beltSpeed,
+        stopped: false,
+        cleatTransforms,
+        sweeperTransforms,
+      };
+    },
     isMarbleOnConveyor,
+    isMarbleInConveyorZone,
     getSyncState() {
       return lastSyncState;
     },

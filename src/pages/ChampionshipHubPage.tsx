@@ -23,6 +23,7 @@ import {
   type RaceScenario,
   type RegionalFastestLapCandidate,
 } from '../engine';
+import type { LiveWeatherType } from '../racing3d/weatherSystem';
 import type { AuthUser } from '../services/authService';
 import type {
   GameNotice,
@@ -51,6 +52,10 @@ export interface ChampionshipHubPageProps {
   readonly pendingUnsavedRace: PendingUnsavedRace | null;
   readonly notice: GameNotice | null;
   readonly onSimulateNextRace: (scenario: RaceScenario) => Promise<void>;
+  readonly onLaunchLiveRace?: (options?: {
+    readonly weather?: LiveWeatherType;
+    readonly scenario?: RaceScenario;
+  }) => Promise<void>;
   readonly onSaveProgress: () => Promise<void>;
   readonly onRetryPendingRaceSave: () => Promise<void>;
   readonly onDiscardPendingRaceSave: () => void;
@@ -145,6 +150,7 @@ export function ChampionshipHubPage({
   pendingUnsavedRace,
   notice,
   onSimulateNextRace,
+  onLaunchLiveRace,
   onSaveProgress,
   onRetryPendingRaceSave,
   onDiscardPendingRaceSave,
@@ -341,6 +347,7 @@ export function ChampionshipHubPage({
           lastRaceSummary={lastRaceSummary}
           pendingUnsavedRace={pendingUnsavedRace}
           onSimulateRace={onSimulateNextRace}
+          onLaunchLiveRace={onLaunchLiveRace}
           onRetrySave={pendingUnsavedRace ? onRetryPendingRaceSave : onSaveProgress}
           onDiscardPendingRace={onDiscardPendingRaceSave}
         />

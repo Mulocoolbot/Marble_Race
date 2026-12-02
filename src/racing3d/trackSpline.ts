@@ -341,11 +341,25 @@ export interface LapProgressTracker {
   reset(): void;
 }
 
-function signedGateDistance(pos: Vec3Tuple, gate: CheckpointGateSpec): {
-  signedForward: number;
-  lateral: number;
-  vertical: number;
-} {
+export interface GateDistance {
+  readonly signedForward: number;
+  readonly lateral: number;
+  readonly vertical: number;
+}
+
+export interface GateCrossingResult {
+  readonly crossed: boolean;
+  readonly fraction: number;
+}
+
+export interface TrackProjection {
+  readonly arcLength: number;
+  readonly sampleIndex: number;
+  readonly lateralOffset: number;
+  readonly t: number;
+}
+
+export function signedGateDistance(pos: Vec3Tuple, gate: CheckpointGateSpec): GateDistance {
   const dx = pos[0] - gate.position[0];
   const dy = pos[1] - gate.position[1];
   const dz = pos[2] - gate.position[2];
@@ -357,25 +371,132 @@ function signedGateDistance(pos: Vec3Tuple, gate: CheckpointGateSpec): {
   return { signedForward, lateral, vertical };
 }
 
+export function didCrossGateForwardWithFraction(
+  prevPos: Vec3Tuple,
+  currPos: Vec3Tuple,
+  gate: CheckpointGateSpec,
+): GateCrossingResult {
+  const prev = signedGateDistance(prevPos, gate);
+  const curr = signedGateDistance(currPos, gate);
+  if (prev.signedForward >= 0 || curr.signedForward < 0) {
+    return { crossed: false, fraction: 0 };
+  }
+  const denom = curr.signedForward - prev.signedForward;
+  if (Math.abs(denom) > 5.0 || denom <= 1e-6) {
+    return { crossed: false, fraction: 0 };
+  }
+  const insideGate =
+    Math.abs(curr.lateral) <= gate.width * 0.75 &&
+    curr.vertical >= -0.6 &&
+    curr.vertical <= gate.height + 1.4;
+  if (!insideGate) {
+    return { crossed: false, fraction: 0 };
+  }
+  const fraction = Math.max(0, Math.min(1, -prev.signedForward / denom));
+  return { crossed: true, fraction };
+}
+
 function didCrossGateForward(
   prevPos: Vec3Tuple,
   currPos: Vec3Tuple,
   gate: CheckpointGateSpec,
 ): boolean {
-  const prev = signedGateDistance(prevPos, gate);
-  const curr = signedGateDistance(currPos, gate);
-  if (prev.signedForward >= 0 || curr.signedForward < 0) {
-    return false;
+  return didCrossGateForwardWithFraction(prevPos, currPos, gate).crossed;
+}
+
+/**
+ * Projects a 3D marble position onto a contiguous sample window [startIdx..endIdx]
+ * along the track spline, returning clamped arcLength and lateral offset.
+ */
+export function projectPointToTrackWindow(
+  sampled: SampledTrackData,
+  pos: Vec3Tuple,
+  startIdx: number,
+  endIdx: number,
+): TrackProjection {
+  const samples = sampled.samples;
+  const maxIdx = samples.length - 1;
+  const lo = Math.max(0, Math.min(maxIdx, startIdx));
+  const hi = Math.max(lo, Math.min(maxIdx, endIdx));
+
+  let bestIdx = lo;
+  let bestDistSq = Number.POSITIVE_INFINITY;
+  for (let i = lo; i <= hi; i += 1) {
+    const s = samples[i]!;
+    const dx = pos[0] - s.position[0];
+    const dy = pos[1] - s.position[1];
+    const dz = pos[2] - s.position[2];
+    const distSq = dx * dx + dy * dy + dz * dz;
+    if (distSq < bestDistSq) {
+      bestDistSq = distSq;
+      bestIdx = i;
+    }
   }
-  const span = Math.abs(curr.signedForward - prev.signedForward);
-  if (span > 5.0) {
-    return false;
+
+  const base = samples[bestIdx]!;
+  const relX = pos[0] - base.position[0];
+  const relY = pos[1] - base.position[1];
+  const relZ = pos[2] - base.position[2];
+  const along = relX * base.tangent[0] + relY * base.tangent[1] + relZ * base.tangent[2];
+  const lateralOffset = relX * base.right[0] + relY * base.right[1] + relZ * base.right[2];
+
+  const minArc = samples[lo]!.arcLength;
+  const maxArc = samples[hi]!.arcLength;
+  const arcLength = Math.max(minArc, Math.min(maxArc, base.arcLength + along));
+  const t = sampled.totalLength > 0 ? Math.max(0, Math.min(1, arcLength / sampled.totalLength)) : base.t;
+
+  return {
+    arcLength,
+    sampleIndex: bestIdx,
+    lateralOffset,
+    t,
+  };
+}
+
+/**
+ * Generates up to 22 staggered 5-column starting grid positions behind startFinishGate
+ * within t in [0.004, startFinishT - 0.006] so all marbles fit cleanly behind the start gate.
+ */
+export function buildStaggeredGridSpawnPoints(
+  sampled: SampledTrackData,
+  count: number,
+): Vec3Tuple[] {
+  const clampedCount = Math.max(1, Math.min(22, count));
+  const sfT = sampled.startFinishGate.t;
+  const frontT = Math.max(0.012, sfT - 0.0085);
+  const backT = 0.004;
+  const cols = 5;
+  const rowCount = Math.ceil(clampedCount / cols);
+  const availableT = Math.max(0.006, frontT - backT);
+  const minArcStep = 0.56;
+  const minTStep = sampled.totalLength > 0 ? minArcStep / sampled.totalLength : 0.004;
+  const rowStepT =
+    rowCount > 1
+      ? Math.min(Math.max(minTStep, availableT / (rowCount - 1 + 0.35)), availableT / Math.max(1, rowCount - 1))
+      : 0;
+  const colStaggerT = rowStepT * 0.16;
+
+  const lateralSlots = [-0.36, -0.18, 0, 0.18, 0.36] as const;
+  const dropHeight = MARBLE_RADIUS + 0.06;
+  const points: Vec3Tuple[] = [];
+
+  for (let idx = 0; idx < clampedCount; idx += 1) {
+    const row = Math.floor(idx / cols);
+    const col = idx % cols;
+    const tSlot = Math.max(
+      backT,
+      Math.min(frontT, frontT - row * rowStepT - col * colStaggerT),
+    );
+    const sp = samplePointAtT(sampled, tSlot);
+    const latOffset = (lateralSlots[col] ?? 0) * sp.width * 0.72;
+    points.push([
+      sp.position[0] + sp.right[0] * latOffset + sp.up[0] * dropHeight,
+      sp.position[1] + sp.right[1] * latOffset + sp.up[1] * dropHeight,
+      sp.position[2] + sp.right[2] * latOffset + sp.up[2] * dropHeight,
+    ]);
   }
-  return (
-    Math.abs(curr.lateral) <= gate.width * 0.75 &&
-    curr.vertical >= -0.6 &&
-    curr.vertical <= gate.height + 1.4
-  );
+
+  return points;
 }
 
 /**

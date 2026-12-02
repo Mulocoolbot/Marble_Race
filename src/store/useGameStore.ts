@@ -55,13 +55,14 @@ export function createGameStore(deps: GameStoreDeps = {}) {
   const runtime: StoreRuntimeContext = {
     activeUnsubscribe: null,
     slotsRequestCounter: 0,
+    live3DBridge: deps.live3DBridge ?? null,
   };
 
   return create<GameStoreState>()((set, get, api) => ({
     ...createAuthSlice(resolved, runtime)(set, get, api),
     ...createUiSlice()(set, get, api),
     ...createSlotSlice(resolved, runtime)(set, get, api),
-    ...createSeasonSlice(resolved)(set, get, api),
+    ...createSeasonSlice(resolved, runtime)(set, get, api),
   }));
 }
 
@@ -125,6 +126,7 @@ export function useSeasonSlice(): SeasonSlice {
       pendingDraw: state.pendingDraw,
       pendingUnsavedRace: state.pendingUnsavedRace,
       runningRaceId: state.runningRaceId,
+      activeLiveRaceRequest: state.activeLiveRaceRequest,
       saveSyncStatus: state.saveSyncStatus,
       saveSyncError: state.saveSyncError,
       lastRaceSummary: state.lastRaceSummary,
@@ -137,6 +139,9 @@ export function useSeasonSlice(): SeasonSlice {
       retryPendingRaceSave: state.retryPendingRaceSave,
       discardPendingRaceSave: state.discardPendingRaceSave,
       simulateNextRace: state.simulateNextRace,
+      launchLiveRace: state.launchLiveRace,
+      submitLiveRaceResult: state.submitLiveRaceResult,
+      cancelLiveRace: state.cancelLiveRace,
       saveActiveSeason: state.saveActiveSeason,
     })),
   );

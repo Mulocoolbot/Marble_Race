@@ -1,5 +1,6 @@
 import { COUNTRIES } from '../../data/countries';
 import { generateRegionalGroupDraw } from '../../engine/draw';
+import { createLive3DRaceAdapter } from '../../engine/raceAdapter';
 import { createInitialSeason, recordRaceResult } from '../../engine/seasonManager';
 import { mapFirestoreErrorMessage } from '../../services/saveSlotService';
 import { RaceResultInputSchema } from '../../types/schemas';
@@ -11,9 +12,22 @@ import {
   type GameSliceCreator,
   type ResolvedGameStoreDeps,
   type SeasonSlice,
+  type StoreRuntimeContext,
 } from '../types';
 
-export function createSeasonSlice(deps: ResolvedGameStoreDeps): GameSliceCreator<SeasonSlice> {
+const LIVE_RACE_CANCELLED_MSG = 'Live 3D race cancelled by user.';
+
+export function createSeasonSlice(
+  deps: ResolvedGameStoreDeps,
+  runtime: StoreRuntimeContext,
+): GameSliceCreator<SeasonSlice> {
+  const ensureLive3DBridge = () => {
+    if (!runtime.live3DBridge) {
+      runtime.live3DBridge = createLive3DRaceAdapter();
+    }
+    return runtime.live3DBridge;
+  };
+
   return (set, get) => ({
     activeSlotId: null,
     activeSeasonName: null,
@@ -21,6 +35,7 @@ export function createSeasonSlice(deps: ResolvedGameStoreDeps): GameSliceCreator
     pendingDraw: null,
     pendingUnsavedRace: null,
     runningRaceId: null,
+    activeLiveRaceRequest: null,
     saveSyncStatus: 'idle',
     saveSyncError: null,
     lastRaceSummary: null,
@@ -409,6 +424,115 @@ export function createSeasonSlice(deps: ResolvedGameStoreDeps): GameSliceCreator
             },
           });
         }
+      }
+    },
+
+    async launchLiveRace(options = {}) {
+      const {
+        user,
+        activeSlotId,
+        activeSeason,
+        pendingUnsavedRace,
+        runningRaceId,
+        busySlotId,
+        slotsLoading,
+      } = get();
+      if (runningRaceId !== null || busySlotId !== null || slotsLoading) {
+        return;
+      }
+      if (!user || !activeSlotId || !activeSeason) {
+        set({
+          notice: { kind: 'error', message: 'No active season available to race.' },
+        });
+        return;
+      }
+      if (pendingUnsavedRace !== null) {
+        set({
+          notice: {
+            kind: 'error',
+            message: `Save pending Round ${pendingUnsavedRace.globalRound}/70 via Retry Save first.`,
+          },
+        });
+        return;
+      }
+      if (activeSeason.status === 'completed' || activeSeason.currentStage === 'completed') {
+        return;
+      }
+
+      const nextRace = activeSeason.races.find(
+        (race) => race.stage === activeSeason.currentStage && race.status === 'scheduled',
+      );
+      if (!nextRace) {
+        return;
+      }
+
+      const request = {
+        seasonId: activeSeason.seasonId,
+        race: nextRace,
+        totalLaps: 10,
+        scenario: options.scenario ?? 'normal',
+        ...(nextRace.trackId ? { trackId: nextRace.trackId } : {}),
+        weather: options.weather ?? nextRace.weather ?? 'clear',
+        racerRoster: activeSeason.racerRoster,
+        seed: `${activeSeason.seasonId}:${nextRace.id}`,
+      };
+
+      const expectedUid = user.uid;
+      const targetSlotId = activeSlotId;
+      const bridge = ensureLive3DBridge();
+
+      set({
+        runningRaceId: nextRace.id,
+        activeLiveRaceRequest: request,
+        currentView: 'live_race',
+        notice: null,
+      });
+
+      try {
+        const rawResult = await bridge.adapter.runRace(request);
+        if (get().user?.uid !== expectedUid || get().activeSlotId !== targetSlotId) {
+          return;
+        }
+        const parsedResult = RaceResultInputSchema.parse(rawResult);
+        set({ runningRaceId: null, activeLiveRaceRequest: null });
+        await get().completeRaceResult(nextRace.id, parsedResult);
+        if (get().user?.uid === expectedUid && get().activeSlotId === targetSlotId) {
+          set({ currentView: 'championship_hub' });
+        }
+      } catch (error) {
+        if (get().user?.uid === expectedUid && get().activeSlotId === targetSlotId) {
+          const message = error instanceof Error ? error.message : 'Live 3D race failed.';
+          const wasUserCancel = message === LIVE_RACE_CANCELLED_MSG;
+          set({
+            runningRaceId: null,
+            activeLiveRaceRequest: null,
+            currentView: 'championship_hub',
+            notice: wasUserCancel
+              ? null
+              : {
+                  kind: 'error',
+                  message,
+                },
+          });
+        }
+      }
+    },
+
+    submitLiveRaceResult(result) {
+      const bridge = ensureLive3DBridge();
+      bridge.submitResult(result);
+    },
+
+    cancelLiveRace() {
+      const bridge = runtime.live3DBridge;
+      if (bridge && bridge.getPendingRequest()) {
+        bridge.cancel(LIVE_RACE_CANCELLED_MSG);
+      } else {
+        set({
+          runningRaceId: null,
+          activeLiveRaceRequest: null,
+          currentView: get().activeSeason ? 'championship_hub' : 'slots',
+        });
       }
     },
 
