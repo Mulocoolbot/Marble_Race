@@ -1,9 +1,25 @@
 import type { RefObject } from 'react';
-import { AlertTriangle, FastForward, Pause, Play, SkipForward, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  CloudLightning,
+  CloudRain,
+  FastForward,
+  Flag,
+  MapPin,
+  Pause,
+  Play,
+  SkipForward,
+  Sun,
+  Wind,
+  X,
+} from 'lucide-react';
 import type { AudioChannelVolumes } from '../../audio/raceAudioEngine';
+import { REGION_BY_ID } from '../../data/regions';
 import type { CameraPovMode } from '../../racing3d/cameraManager';
 import type { LiveHudSnapshot } from '../../racing3d/liveRaceEngine';
 import type { RacePhase } from '../../racing3d/raceController';
+import type { TrackBlueprint } from '../../racing3d/trackTypes';
+import type { LiveWeatherType } from '../../racing3d/weatherSystem';
 import type { CountryCode } from '../../types/tournament';
 import { LogoLoadingScreen } from '../brand/LogoLoadingScreen';
 import { LogoWipeTransition } from '../brand/LogoWipeTransition';
@@ -21,8 +37,11 @@ export interface BroadcastHudProps {
   readonly paused: boolean;
   readonly speedMultiplier: 1 | 2;
   readonly racerRoster?: Readonly<Record<CountryCode, string>>;
+  readonly track?: TrackBlueprint;
+  readonly weather?: LiveWeatherType;
   readonly onTogglePause: () => void;
   readonly onSpeedChange: (mult: 1 | 2) => void;
+  readonly onSkipTrackIntro?: () => void;
   readonly onSkipCountdown: () => void;
   readonly onSelectPov: (mode: CameraPovMode) => void;
   readonly onSelectRacer: (code: CountryCode) => void;
@@ -37,6 +56,7 @@ export interface BroadcastHudProps {
 
 const PHASE_LABELS: Readonly<Record<RacePhase, string>> = {
   IDLE: 'Initializing Grid',
+  TRACK_INTRO: 'Track Opening Flyover',
   QUALIFYING_SPRINT: 'Qualifying Sprint (1 Lap)',
   GRID_READY: 'Starting Grid Countdown',
   RACING_10_LAPS: 'Main Race',
@@ -46,12 +66,20 @@ const PHASE_LABELS: Readonly<Record<RacePhase, string>> = {
 
 const PHASE_WIPE_LABELS: Readonly<Record<RacePhase, string>> = {
   IDLE: 'GRID STANDBY',
+  TRACK_INTRO: 'CIRCUIT FLYOVER',
   QUALIFYING_SPRINT: 'QUALIFYING SPRINT',
   GRID_READY: 'STARTING GRID',
   RACING_10_LAPS: 'LIGHTS OUT — MAIN RACE',
   FINISHED: 'CHEQUERED FLAG',
   RED_FLAGGED: 'RED FLAG — SESSION STOPPED',
 };
+
+function IntroWeatherIcon({ weather }: { readonly weather: LiveWeatherType }) {
+  if (weather === 'rain') return <CloudRain className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />;
+  if (weather === 'windy') return <Wind className="h-3.5 w-3.5 text-teal-300" aria-hidden="true" />;
+  if (weather === 'storm') return <CloudLightning className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />;
+  return <Sun className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />;
+}
 
 export function BroadcastHud({
   viewportRef,
@@ -61,8 +89,11 @@ export function BroadcastHud({
   paused,
   speedMultiplier,
   racerRoster,
+  track,
+  weather = 'clear',
   onTogglePause,
   onSpeedChange,
+  onSkipTrackIntro,
   onSkipCountdown,
   onSelectPov,
   onSelectRacer,
@@ -161,6 +192,63 @@ export function BroadcastHud({
               </div>
 
               <BroadcastBannerOverlay banner={hud?.banner ?? null} />
+            </div>
+          )}
+
+          {snapshot?.phase === 'TRACK_INTRO' && track && (
+            <div
+              data-testid="track-intro-card"
+              className="pointer-events-none absolute inset-x-4 bottom-4 z-20 flex flex-wrap items-end justify-between gap-3 rounded-2xl border border-[#343D4E] bg-[#0A0C10]/90 p-4 shadow-[0_12px_32px_rgba(0,0,0,0.65)] backdrop-blur-sm"
+            >
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="mgp-skew-pill inline-flex bg-[#E10600] px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-[0.16em] text-white">
+                    <span>Circuit Flyover</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded-lg border border-[#2C3342] bg-[#11141B] px-2 py-0.5 text-[11px] font-semibold text-[#9BA5B7]">
+                    <MapPin className="h-3 w-3 text-[#E10600]" aria-hidden="true" />
+                    <span>
+                      {track.regionId
+                        ? REGION_BY_ID[track.regionId].displayName
+                        : track.stage === 'playoff'
+                          ? 'Play-off Circuit'
+                          : 'World Championship'}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded-lg border border-[#2C3342] bg-[#11141B] px-2 py-0.5 text-[11px] font-semibold capitalize text-[#F4F6FA]">
+                    <IntroWeatherIcon weather={weather} />
+                    <span>{weather}</span>
+                  </span>
+                  <span className="tabular-nums inline-flex items-center gap-1 rounded-lg border border-[#2C3342] bg-[#11141B] px-2 py-0.5 text-[11px] font-bold text-[#F4F6FA]">
+                    <Flag className="h-3 w-3 text-[#E10600]" aria-hidden="true" />
+                    <span>{snapshot.totalLaps} Laps</span>
+                  </span>
+                </div>
+
+                <h3 className="text-lg font-extrabold italic tracking-tight text-[#F4F6FA] sm:text-xl">
+                  {track.name}
+                </h3>
+                <p className="text-xs text-[#9BA5B7]">
+                  {track.hostLocation} • 1-Lap Qualifying + {snapshot.totalLaps}-Lap Main Race •
+                  Conveyor Lift Active
+                </p>
+              </div>
+
+              <div className="pointer-events-auto flex items-center gap-3">
+                <span className="tabular-nums text-xs font-bold text-[#9BA5B7]">
+                  Qualifying in {Math.max(0, snapshot.countdownSec).toFixed(1)}s
+                </span>
+                {onSkipTrackIntro && (
+                  <button
+                    type="button"
+                    onClick={onSkipTrackIntro}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#E10600]/70 bg-[#E10600]/20 px-3 text-xs font-bold text-[#F4F6FA] transition-all duration-150 hover:bg-[#E10600] hover:text-white active:scale-[0.98]"
+                  >
+                    <span>Skip Flyover</span>
+                    <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
             </div>
           )}
 

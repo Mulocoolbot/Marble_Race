@@ -12,6 +12,7 @@ import {
   cancelGlobalSpeechSynthesis,
   type RacerSeasonStats,
 } from '../audio/commentatorEngine';
+import { getAnthemEngine } from '../audio/anthemEngine';
 import type { AudioChannelVolumes } from '../audio/raceAudioEngine';
 import { BroadcastHud } from '../components/race/BroadcastHud';
 import { simulateMockRace } from '../engine/mockRaceSimulator';
@@ -112,6 +113,10 @@ export default function LiveRacePage({
   const [hud, setHud] = useState<LiveHudSnapshot | null>(null);
 
   const ensureAudioUnlocked = useCallback(() => {
+    const anthem = getAnthemEngine();
+    if (anthem.getState().playing) {
+      anthem.stop();
+    }
     engineRef.current?.unlockAudio();
   }, []);
 
@@ -119,6 +124,7 @@ export default function LiveRacePage({
     const container = viewportRef.current;
     if (!container) return undefined;
 
+    getAnthemEngine().stop();
     const abortController = new AbortController();
     submittedRef.current = false;
     setEngineStatus('loading');
@@ -178,9 +184,14 @@ export default function LiveRacePage({
         );
       }
     };
+    const handlePageHide = () => {
+      cancelGlobalSpeechSynthesis();
+      engineRef.current?.dispose();
+      engineRef.current = null;
+    };
     window.addEventListener('resize', handleResize);
-    window.addEventListener('pagehide', cancelGlobalSpeechSynthesis);
-    window.addEventListener('beforeunload', cancelGlobalSpeechSynthesis);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('beforeunload', handlePageHide);
 
     let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver === 'function') {
@@ -191,8 +202,8 @@ export default function LiveRacePage({
     return () => {
       abortController.abort();
       window.removeEventListener('resize', handleResize);
-      window.removeEventListener('pagehide', cancelGlobalSpeechSynthesis);
-      window.removeEventListener('beforeunload', cancelGlobalSpeechSynthesis);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('beforeunload', handlePageHide);
       resizeObserver?.disconnect();
       if (submitTimerRef.current !== null) {
         window.clearTimeout(submitTimerRef.current);
@@ -273,6 +284,11 @@ export default function LiveRacePage({
     engineRef.current?.setTtsEnabled(!enabled);
   }, [ensureAudioUnlocked, hud?.commentary.ttsEnabled]);
 
+  const handleSkipTrackIntro = useCallback(() => {
+    ensureAudioUnlocked();
+    engineRef.current?.skipTrackIntro();
+  }, [ensureAudioUnlocked]);
+
   const handleSkipCountdown = useCallback(() => {
     ensureAudioUnlocked();
     engineRef.current?.skipCountdown();
@@ -301,6 +317,7 @@ export default function LiveRacePage({
     const preservedGrid =
       snapshot &&
       snapshot.phase !== 'IDLE' &&
+      snapshot.phase !== 'TRACK_INTRO' &&
       snapshot.phase !== 'QUALIFYING_SPRINT' &&
       snapshot.qualifyingGrid.length === request.race.participantCodes.length
         ? snapshot.qualifyingGrid
@@ -394,8 +411,11 @@ export default function LiveRacePage({
         paused={paused}
         speedMultiplier={speedMultiplier}
         racerRoster={request.racerRoster}
+        track={track}
+        weather={liveWeather}
         onTogglePause={handleTogglePause}
         onSpeedChange={handleSpeedChange}
+        onSkipTrackIntro={handleSkipTrackIntro}
         onSkipCountdown={handleSkipCountdown}
         onSelectPov={handleSelectPov}
         onSelectRacer={handleSelectRacer}

@@ -51,6 +51,7 @@ import {
 
 export type RacePhase =
   | 'IDLE'
+  | 'TRACK_INTRO'
   | 'QUALIFYING_SPRINT'
   | 'GRID_READY'
   | 'RACING_10_LAPS'
@@ -150,6 +151,8 @@ export interface RaceSimulationController {
   readonly sampled: SampledTrackData;
   readonly loopLengthM: number;
   readonly weather: LiveWeatherType;
+  startTrackIntro(durationSec?: number): void;
+  skipTrackIntro(): void;
   startQualifying(): void;
   skipCountdown(): void;
   step(dt: number): ConveyorVisualSyncState | null;
@@ -511,6 +514,7 @@ export function createRaceSimulationController(
   let flagStatus: RaceFlagStatus = 'GREEN';
   let raceClockSec = 0;
   let phaseClockSec = 0;
+  let trackIntroDurationSec = 9.0;
   let countdownSec = gridCountdownSec;
   let qualifyingGrid: CountryCode[] = [...participantCodes];
   let redFlagReason: RedFlagReason | null = null;
@@ -1424,49 +1428,75 @@ export function createRaceSimulationController(
     return syncState;
   };
 
+  const startQualifyingImpl = (): void => {
+    const rng = createSeededRng(config.seed ?? `${blueprint.id}:qualifying`);
+    const initialOrder =
+      config.initialQualifyingGrid && config.initialQualifyingGrid.length === participantCodes.length
+        ? [...config.initialQualifyingGrid]
+        : fisherYatesShuffle(participantCodes, rng);
+
+    if (config.initialQualifyingGrid && config.initialQualifyingGrid.length === participantCodes.length) {
+      qualifyingGrid = [...config.initialQualifyingGrid];
+      phase = 'GRID_READY';
+      phaseClockSec = 0;
+      countdownSec = gridCountdownSec;
+      flagStatus = 'GREEN';
+      emergencyRespawnCount = 0;
+      emergencySpawnCooldownSec = 0;
+      trackPhysics.resetConveyor();
+      startGate.resetClosed();
+      spawnParticipantsOnGrid(qualifyingGrid, 'grid');
+      return;
+    }
+
+    phase = 'QUALIFYING_SPRINT';
+    phaseClockSec = 0;
+    raceClockSec = 0;
+    countdownSec = 0;
+    qualifyingGraceStartSec = null;
+    flagStatus = 'GREEN';
+    redFlagReason = null;
+    officialResult = null;
+    calculatedPoints = null;
+    emergencyRespawnCount = 0;
+    emergencySpawnCooldownSec = 0;
+    weatherController.reset();
+    trackPhysics.resetConveyor();
+    startGate.resetClosed();
+    spawnParticipantsOnGrid(initialOrder, 'qualifying');
+  };
+
   return {
     blueprint,
     sampled,
     loopLengthM: metrics.totalLoopLength,
     weather,
 
-    startQualifying() {
-      const rng = createSeededRng(config.seed ?? `${blueprint.id}:qualifying`);
-      const initialOrder =
-        config.initialQualifyingGrid && config.initialQualifyingGrid.length === participantCodes.length
-          ? [...config.initialQualifyingGrid]
-          : fisherYatesShuffle(participantCodes, rng);
-
-      if (config.initialQualifyingGrid && config.initialQualifyingGrid.length === participantCodes.length) {
-        qualifyingGrid = [...config.initialQualifyingGrid];
-        phase = 'GRID_READY';
-        phaseClockSec = 0;
-        countdownSec = gridCountdownSec;
-        flagStatus = 'GREEN';
-        emergencyRespawnCount = 0;
-        emergencySpawnCooldownSec = 0;
-        trackPhysics.resetConveyor();
-        startGate.resetClosed();
-        spawnParticipantsOnGrid(qualifyingGrid, 'grid');
-        return;
-      }
-
-      phase = 'QUALIFYING_SPRINT';
+    startTrackIntro(durationSec = 9.0) {
+      clearMarbleBodies();
+      despawnEmergencyMarble();
+      phase = 'TRACK_INTRO';
       phaseClockSec = 0;
       raceClockSec = 0;
-      countdownSec = 0;
-      qualifyingGraceStartSec = null;
+      trackIntroDurationSec = clamp(durationSec, 1.0, 20.0);
+      countdownSec = trackIntroDurationSec;
       flagStatus = 'GREEN';
       redFlagReason = null;
       officialResult = null;
       calculatedPoints = null;
-      emergencyRespawnCount = 0;
-      emergencySpawnCooldownSec = 0;
       weatherController.reset();
       trackPhysics.resetConveyor();
+      trackPhysics.setConveyorStopped(false);
       startGate.resetClosed();
-      spawnParticipantsOnGrid(initialOrder, 'qualifying');
     },
+
+    skipTrackIntro() {
+      if (phase === 'TRACK_INTRO') {
+        startQualifyingImpl();
+      }
+    },
+
+    startQualifying: startQualifyingImpl,
 
     skipCountdown() {
       if (phase === 'GRID_READY') {
@@ -1481,6 +1511,16 @@ export function createRaceSimulationController(
       }
       phaseClockSec += dt;
 
+      if (phase === 'TRACK_INTRO') {
+        countdownSec = Math.max(0, trackIntroDurationSec - phaseClockSec);
+        trackPhysics.setConveyorStopped(false);
+        const syncState = trackPhysics.step(dt, []);
+        world.step();
+        if (phaseClockSec >= trackIntroDurationSec) {
+          startQualifyingImpl();
+        }
+        return syncState;
+      }
       if (phase === 'QUALIFYING_SPRINT') {
         return stepQualifying(dt);
       }

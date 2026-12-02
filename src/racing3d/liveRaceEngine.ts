@@ -74,6 +74,8 @@ export interface LiveRaceEngineOptions {
   readonly weather?: RaceWeather;
   readonly scenario?: RaceScenario;
   readonly seed?: string;
+  readonly skipTrackIntro?: boolean;
+  readonly trackIntroDurationSec?: number;
   readonly racerRoster?: Readonly<Record<CountryCode, string>>;
   readonly seasonStatsByCode?: Readonly<Record<CountryCode, RacerSeasonStats>>;
   readonly signal?: AbortSignal;
@@ -97,6 +99,7 @@ export interface LiveRaceEngine {
   setAudioVolumes(volumes: Partial<AudioChannelVolumes>): void;
   resetAudioVolumes(): void;
   setTtsEnabled(enabled: boolean): void;
+  skipTrackIntro(): void;
   skipCountdown(): void;
   resize(width: number, height: number): void;
   getSnapshot(): RaceTelemetrySnapshot;
@@ -260,7 +263,11 @@ export async function createLiveRaceEngine(
     },
   });
 
-  controller.startQualifying();
+  if (options.skipTrackIntro) {
+    controller.startQualifying();
+  } else {
+    controller.startTrackIntro(options.trackIntroDurationSec ?? 9.0);
+  }
 
   let paused = false;
   let speedMultiplier: 1 | 2 = 1;
@@ -478,6 +485,12 @@ export async function createLiveRaceEngine(
   ): void => {
     if (activeBanner && nowMs >= activeBanner.expiresAtMs) {
       activeBanner = null;
+      hudDirty = true;
+    }
+
+    // Track Intro -> Qualifying Sprint cheer
+    if (prevPhase === 'TRACK_INTRO' && snapshot.phase === 'QUALIFYING_SPRINT') {
+      audioEngine.triggerCrowdReaction('cheer');
       hudDirty = true;
     }
 
@@ -848,6 +861,10 @@ export async function createLiveRaceEngine(
     },
     setTtsEnabled(enabled) {
       commentator.setTtsEnabled(enabled);
+      hudDirty = true;
+    },
+    skipTrackIntro() {
+      controller.skipTrackIntro();
       hudDirty = true;
     },
     skipCountdown() {

@@ -658,6 +658,64 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
         }
       }
 
+      if (snapshot.phase === 'TRACK_INTRO') {
+        const totalIntroSec = Math.max(1.0, snapshot.phaseClockSec + snapshot.countdownSec);
+        const progress = clamp(snapshot.phaseClockSec / totalIntroSec, 0, 1);
+
+        if (progress < 0.74) {
+          // Sweep along corners, steep drops, hairpins & chicanes
+          const splineProgress = progress / 0.74;
+          const camT = clamp(0.04 + splineProgress * 0.9, 0.02, 0.97);
+          const lookT = clamp(camT + 0.075, 0.05, 0.995);
+          const spCam = samplePointAtT(sampled, camT);
+          const spLook = samplePointAtT(sampled, lookT);
+          const sideSwing = Math.sin(splineProgress * Math.PI * 2.5) * 4.8;
+
+          tmpDesiredPos.set(
+            spCam.position[0] + spCam.right[0] * sideSwing - spCam.tangent[0] * 3.8,
+            spCam.position[1] + 5.6 + Math.cos(splineProgress * Math.PI * 2) * 1.4,
+            spCam.position[2] + spCam.right[2] * sideSwing - spCam.tangent[2] * 3.8,
+          );
+          tmpDesiredLook.set(spLook.position[0], spLook.position[1] + 0.25, spLook.position[2]);
+        } else {
+          // Showcase the active inclined conveyor belt climbing back to Start/Finish
+          const convProgress = clamp((progress - 0.74) / 0.26, 0, 1);
+          const entry = blueprint.conveyor.entryPoint;
+          const exit = blueprint.conveyor.exitPoint;
+          const beltX = entry[0] + (exit[0] - entry[0]) * convProgress;
+          const beltY = entry[1] + (exit[1] - entry[1]) * convProgress;
+          const beltZ = entry[2] + (exit[2] - entry[2]) * convProgress;
+
+          tmpVec.set(exit[0] - entry[0], 0, exit[2] - entry[2]);
+          if (tmpVec.lengthSq() < 1e-4) {
+            tmpVec.set(0, 0, 1);
+          } else {
+            tmpVec.normalize();
+          }
+          // Lateral vector perpendicular to conveyor travel
+          tmpVec2.set(-tmpVec.z, 0, tmpVec.x);
+
+          tmpDesiredPos.set(
+            beltX + tmpVec2.x * 7.5 - tmpVec.x * 4.2,
+            beltY + 5.4,
+            beltZ + tmpVec2.z * 7.5 - tmpVec.z * 4.2,
+          );
+          tmpDesiredLook.set(
+            beltX + tmpVec.x * 3.5,
+            beltY + 0.6,
+            beltZ + tmpVec.z * 3.5,
+          );
+        }
+
+        const flyAlpha = snapshot.phaseClockSec < 0.08 ? 1.0 : dampAlpha(4.8, dt);
+        smoothMainPos.lerp(tmpDesiredPos, flyAlpha);
+        smoothMainLook.lerp(tmpDesiredLook, dampAlpha(6.2, dt));
+        setCameraFovIfChanged(mainCamera, 50);
+        mainCamera.position.copy(smoothMainPos);
+        mainCamera.lookAt(smoothMainLook);
+        return buildFocusContext();
+      }
+
       if (replayActive && sampledReplayFrame) {
         const incidentCode = activeIncident?.primaryCode;
         const replayPose = incidentCode ? sampledReplayFrame.marbles[incidentCode] : undefined;

@@ -1,17 +1,29 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
+import { getAnthemEngine } from './audio/anthemEngine';
 import { AppHeader } from './components/AppHeader';
 import { AuthModal } from './components/AuthModal';
 import { LogoLoadingScreen } from './components/brand/LogoLoadingScreen';
 import { LogoWipeTransition } from './components/brand/LogoWipeTransition';
+import { ChampionshipOpeningModal } from './components/cinematic/ChampionshipOpeningModal';
 import { CountryVerifierPanel } from './components/CountryVerifierPanel';
+import { PostRaceResultFlow } from './components/race/PostRaceResultFlow';
+import { PreRoundStandingsView } from './components/race/PreRoundStandingsView';
+import {
+  captureRankMap,
+  findStandingForRace,
+  resolveStandingQuota,
+  type StandingQuotaConfig,
+} from './components/race/roundStandingsHelpers';
 import { RegionSummaryGrid } from './components/RegionSummaryGrid';
 import { COUNTRIES, getCountryCountsByRegion } from './data/countries';
 import { REGIONS } from './data/regions';
+import type { RaceScenario } from './engine';
 import { ChampionshipHubPage } from './pages/ChampionshipHubPage';
 import { GroupDrawPage } from './pages/GroupDrawPage';
 import { HomePage } from './pages/HomePage';
 import { SlotSelectPage } from './pages/SlotSelectPage';
+import type { LiveWeatherType } from './racing3d/weatherSystem';
 import type { GameView } from './store/types';
 import {
   useAuthSlice,
@@ -20,8 +32,8 @@ import {
   useSlotSlice,
   useUiSlice,
 } from './store/useGameStore';
-import { STAGE_LABELS } from './types/saveSlot';
-import type { RegionId } from './types/tournament';
+import { STAGE_LABELS, type SaveSlotId } from './types/saveSlot';
+import type { CountryCode, GroupStanding, RaceRecord, RegionId, StageId } from './types/tournament';
 
 const TrackPreviewModal = lazy(() => import('./components/TrackPreviewModal'));
 const LiveRacePage = lazy(() => import('./pages/LiveRacePage'));
@@ -37,11 +49,39 @@ const VIEW_TRANSITION_LABELS: Readonly<Record<GameView, string>> = {
   countries: '195-COUNTRY ROSTER',
 };
 
+type BroadcastRoundFlowState =
+  | { readonly kind: 'idle' }
+  | {
+      readonly kind: 'pre_round';
+      readonly race: RaceRecord;
+      readonly standing: GroupStanding;
+      readonly quota: StandingQuotaConfig;
+      readonly preRoundRanks: Readonly<Record<CountryCode, number>>;
+      readonly weather: LiveWeatherType;
+      readonly scenario: RaceScenario;
+    }
+  | {
+      readonly kind: 'post_race';
+      readonly race: RaceRecord;
+      readonly updatedStanding: GroupStanding;
+      readonly preRoundRanks: Readonly<Record<CountryCode, number>>;
+      readonly quota: StandingQuotaConfig;
+      readonly previousStage: StageId;
+      readonly nextStage: StageId;
+    };
+
 export function App() {
   const [selectedRegion, setSelectedRegion] = useState<'all' | RegionId>('all');
   const [query, setQuery] = useState('');
   const [isRevalidating, setIsRevalidating] = useState(false);
   const [trackSandboxOpen, setTrackSandboxOpen] = useState(false);
+  const [pendingOpening, setPendingOpening] = useState<{
+    readonly slotId: SaveSlotId;
+    readonly seasonName: string;
+  } | null>(null);
+  const [broadcastFlow, setBroadcastFlow] = useState<BroadcastRoundFlowState>({ kind: 'idle' });
+  const anthemEngine = useMemo(() => getAnthemEngine(), []);
+  const [anthemState, setAnthemState] = useState(() => anthemEngine.getState());
   const timerRef = useRef<number | null>(null);
 
   const auth = useAuthSlice();
@@ -60,6 +100,165 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const unsub = anthemEngine.subscribe(setAnthemState);
+    return () => {
+      unsub();
+    };
+  }, [anthemEngine]);
+
+  const isMenuView =
+    ui.currentView === 'home' ||
+    ui.currentView === 'slots' ||
+    ui.currentView === 'group_draw' ||
+    ui.currentView === 'championship_hub' ||
+    ui.currentView === 'countries';
+
+  const shouldPlayMenuAnthem =
+    isMenuView && !trackSandboxOpen && pendingOpening === null;
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+
+    const handleFirstGesture = () => {
+      if (useGameStore.getState().currentView === 'live_race') {
+        return;
+      }
+      anthemEngine.unlock();
+      if (shouldPlayMenuAnthem && !anthemEngine.getState().playing) {
+        anthemEngine.startMenuAnthem(0.9);
+      }
+    };
+
+    const handlePageHide = () => {
+      anthemEngine.stop();
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        anthemEngine.fadeOut(0.35);
+      } else if (
+        shouldPlayMenuAnthem &&
+        anthemEngine.getState().unlocked &&
+        useGameStore.getState().currentView !== 'live_race'
+      ) {
+        anthemEngine.fadeIn(0.6);
+      }
+    };
+
+    window.addEventListener('pointerdown', handleFirstGesture, { passive: true });
+    window.addEventListener('keydown', handleFirstGesture, { passive: true });
+    window.addEventListener('pagehide', handlePageHide);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('pointerdown', handleFirstGesture);
+      window.removeEventListener('keydown', handleFirstGesture);
+      window.removeEventListener('pagehide', handlePageHide);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [anthemEngine, shouldPlayMenuAnthem]);
+
+  useEffect(() => {
+    if (pendingOpening !== null) {
+      return;
+    }
+    if (ui.currentView === 'live_race' || trackSandboxOpen) {
+      anthemEngine.fadeOut(0.45);
+      return;
+    }
+    if (shouldPlayMenuAnthem && anthemState.unlocked) {
+      anthemEngine.fadeIn(0.9);
+    }
+  }, [
+    anthemEngine,
+    anthemState.unlocked,
+    pendingOpening,
+    shouldPlayMenuAnthem,
+    trackSandboxOpen,
+    ui.currentView,
+  ]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+
+    const handlePopState = () => {
+      if (pendingOpening !== null) {
+        anthemEngine.stopOpeningSequence();
+        setPendingOpening(null);
+        return;
+      }
+      const storeState = useGameStore.getState();
+      if (storeState.currentView === 'live_race') {
+        storeState.cancelLiveRace();
+        return;
+      }
+      if (broadcastFlow.kind !== 'idle') {
+        setBroadcastFlow({ kind: 'idle' });
+        return;
+      }
+      if (trackSandboxOpen) {
+        setTrackSandboxOpen(false);
+        return;
+      }
+      if (storeState.currentView === 'championship_hub') {
+        storeState.navigateTo('slots');
+      } else if (
+        storeState.currentView === 'group_draw' &&
+        storeState.pendingDraw
+      ) {
+        storeState.cancelPendingDraw();
+      } else if (
+        storeState.currentView === 'slots' ||
+        storeState.currentView === 'countries'
+      ) {
+        storeState.navigateTo('home');
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, [anthemEngine, broadcastFlow.kind, pendingOpening, trackSandboxOpen]);
+
+  const prevHistoryOverlayRef = useRef<string>('home');
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.history?.pushState) return;
+    const token =
+      pendingOpening !== null
+        ? 'opening'
+        : ui.currentView === 'live_race'
+          ? 'live_race'
+          : ui.currentView === 'championship_hub' && broadcastFlow.kind !== 'idle'
+            ? `broadcast:${broadcastFlow.kind}`
+            : trackSandboxOpen
+              ? 'sandbox'
+              : ui.currentView;
+    const prev = prevHistoryOverlayRef.current;
+    prevHistoryOverlayRef.current = token;
+    if (
+      token !== prev &&
+      (token === 'live_race' ||
+        token === 'opening' ||
+        token === 'sandbox' ||
+        token.startsWith('broadcast:'))
+    ) {
+      try {
+        window.history.pushState({ mgpView: token }, '');
+      } catch {
+        // Ignore restricted history API in sandboxed environments
+      }
+    }
+  }, [broadcastFlow.kind, pendingOpening, trackSandboxOpen, ui.currentView]);
+
+  if (
+    broadcastFlow.kind !== 'idle' &&
+    ui.currentView !== 'championship_hub' &&
+    ui.currentView !== 'live_race'
+  ) {
+    setBroadcastFlow({ kind: 'idle' });
+  }
+
+  useEffect(() => {
     if (typeof window !== 'undefined' && window.scrollY > 0) {
       try {
         window.scrollTo(0, 0);
@@ -67,7 +266,7 @@ export function App() {
         // Ignore unimplemented window.scrollTo in jsdom test environments.
       }
     }
-  }, [ui.currentView]);
+  }, [broadcastFlow.kind, ui.currentView]);
 
   const countsByRegion = useMemo(() => getCountryCountsByRegion(COUNTRIES), []);
 
@@ -128,15 +327,121 @@ export function App() {
     navigateTo('slots');
   }, [closeAuthModal, navigateTo]);
 
+  const handleToggleAnthemMute = useCallback(() => {
+    anthemEngine.toggleMute();
+  }, [anthemEngine]);
+
+  const handleChangeAnthemVolume = useCallback(
+    (vol: number) => {
+      anthemEngine.unlock();
+      anthemEngine.setVolume(vol);
+    },
+    [anthemEngine],
+  );
+
+  const handleStartNewChampionshipOpening = useCallback(
+    (slotId: SaveSlotId, seasonName: string) => {
+      anthemEngine.unlock();
+      setPendingOpening({ slotId, seasonName });
+    },
+    [anthemEngine],
+  );
+
+  const handleCompleteOpening = useCallback(() => {
+    if (!pendingOpening) return;
+    const { slotId, seasonName } = pendingOpening;
+    setPendingOpening(null);
+    season.beginNewChampionshipDraw(slotId, seasonName);
+  }, [pendingOpening, season]);
+
+  const handleBeginBroadcastRound = useCallback(
+    async (options?: { readonly weather?: LiveWeatherType; readonly scenario?: RaceScenario }) => {
+      const currentSeason = useGameStore.getState().activeSeason;
+      if (!currentSeason) return;
+
+      const nextRace = currentSeason.races.find(
+        (race) => race.stage === currentSeason.currentStage && race.status === 'scheduled',
+      );
+      if (!nextRace) return;
+
+      const standing = findStandingForRace(currentSeason, nextRace);
+      if (!standing) {
+        await season.launchLiveRace(options);
+        return;
+      }
+
+      const quota = resolveStandingQuota(currentSeason, nextRace);
+      const preRoundRanks = captureRankMap(standing);
+
+      setBroadcastFlow({
+        kind: 'pre_round',
+        race: nextRace,
+        standing,
+        quota,
+        preRoundRanks,
+        weather: options?.weather ?? 'clear',
+        scenario: options?.scenario ?? 'normal',
+      });
+    },
+    [season],
+  );
+
+  const handleProceedFromPreRound = useCallback(async () => {
+    if (broadcastFlow.kind !== 'pre_round') return;
+    const { race, quota, preRoundRanks, weather, scenario } = broadcastFlow;
+    const seasonBeforeRace = useGameStore.getState().activeSeason;
+    const standingBeforeRace = seasonBeforeRace
+      ? findStandingForRace(seasonBeforeRace, race)
+      : null;
+    const exactPreRoundRanks = standingBeforeRace
+      ? captureRankMap(standingBeforeRace)
+      : preRoundRanks;
+
+    anthemEngine.fadeOut(0.3);
+    setBroadcastFlow({ kind: 'idle' });
+    await season.launchLiveRace({ weather, scenario });
+
+    const latestState = useGameStore.getState();
+    const summary = latestState.lastRaceSummary;
+    const updatedSeason = latestState.activeSeason;
+    if (
+      summary &&
+      summary.race.id === race.id &&
+      updatedSeason &&
+      latestState.currentView === 'championship_hub'
+    ) {
+      const updatedStanding = findStandingForRace(updatedSeason, summary.race);
+      if (updatedStanding) {
+        setBroadcastFlow({
+          kind: 'post_race',
+          race: summary.race,
+          updatedStanding,
+          preRoundRanks: exactPreRoundRanks,
+          quota,
+          previousStage: summary.previousStage,
+          nextStage: summary.nextStage,
+        });
+      }
+    }
+  }, [anthemEngine, broadcastFlow, season]);
+
   const activeStage = season.activeSeason?.currentStage ?? null;
   const globalTransitionKey =
-    ui.currentView === 'championship_hub' && season.activeSeason && activeStage
-      ? `championship_hub:${season.activeSeason.seasonId}:${activeStage}`
-      : ui.currentView;
+    ui.currentView === 'championship_hub' && broadcastFlow.kind === 'pre_round'
+      ? `pre_round:${broadcastFlow.race.id}`
+      : ui.currentView === 'championship_hub' && broadcastFlow.kind === 'post_race'
+        ? `post_race:${broadcastFlow.race.id}`
+        : ui.currentView === 'championship_hub' && season.activeSeason && activeStage
+          ? `championship_hub:${season.activeSeason.seasonId}:${activeStage}`
+          : ui.currentView;
   const globalTransitionLabel =
-    ui.currentView === 'championship_hub' && activeStage
-      ? STAGE_LABELS[activeStage].toUpperCase()
-      : VIEW_TRANSITION_LABELS[ui.currentView];
+    ui.currentView === 'championship_hub' && broadcastFlow.kind === 'pre_round'
+      ? 'PRE-ROUND OVERALL STANDINGS'
+      : ui.currentView === 'championship_hub' && broadcastFlow.kind === 'post_race'
+        ? 'OFFICIAL RACE RESULT'
+        : ui.currentView === 'championship_hub' && activeStage
+          ? STAGE_LABELS[activeStage].toUpperCase()
+          : VIEW_TRANSITION_LABELS[ui.currentView];
 
   return (
     <div className="mgp-carbon-canvas flex min-h-screen flex-col bg-[#0A0C10] text-[#F4F6FA]">
@@ -150,6 +455,10 @@ export function App() {
         user={auth.user}
         authLoading={auth.authLoading}
         authBusy={auth.authBusy}
+        anthemMuted={anthemState.muted}
+        anthemVolume={anthemState.volume}
+        onToggleAnthemMute={handleToggleAnthemMute}
+        onChangeAnthemVolume={handleChangeAnthemVolume}
         onGoHome={handleGoHome}
         onOpenAuthModal={auth.openAuthModal}
         onSignOut={auth.signOutUser}
@@ -180,7 +489,7 @@ export function App() {
             notice={ui.notice}
             onBackHome={handleGoHome}
             onRefreshSlots={slot.refreshSlots}
-            onNewChampionship={season.beginNewChampionshipDraw}
+            onNewChampionship={handleStartNewChampionshipOpening}
             onLoadSlot={slot.loadExistingSlot}
             onDeleteSlot={slot.deleteUserSlot}
             onClearNotice={ui.clearNotice}
@@ -203,7 +512,30 @@ export function App() {
 
         {ui.currentView === 'championship_hub' &&
           season.activeSeason &&
-          season.activeSlotId && (
+          season.activeSlotId &&
+          (broadcastFlow.kind === 'pre_round' ? (
+            <PreRoundStandingsView
+              race={broadcastFlow.race}
+              standing={broadcastFlow.standing}
+              quota={broadcastFlow.quota}
+              weather={broadcastFlow.weather}
+              racerRoster={season.activeSeason.racerRoster}
+              onProceedToRace={() => void handleProceedFromPreRound()}
+              onBackToHub={() => setBroadcastFlow({ kind: 'idle' })}
+            />
+          ) : broadcastFlow.kind === 'post_race' ? (
+            <PostRaceResultFlow
+              key={broadcastFlow.race.id}
+              race={broadcastFlow.race}
+              updatedStanding={broadcastFlow.updatedStanding}
+              preRoundRanks={broadcastFlow.preRoundRanks}
+              quota={broadcastFlow.quota}
+              previousStage={broadcastFlow.previousStage}
+              nextStage={broadcastFlow.nextStage}
+              racerRoster={season.activeSeason.racerRoster}
+              onFinish={() => setBroadcastFlow({ kind: 'idle' })}
+            />
+          ) : (
             <ChampionshipHubPage
               user={auth.user}
               slotId={season.activeSlotId}
@@ -216,14 +548,14 @@ export function App() {
               pendingUnsavedRace={season.pendingUnsavedRace}
               notice={ui.notice}
               onSimulateNextRace={season.simulateNextRace}
-              onLaunchLiveRace={season.launchLiveRace}
+              onLaunchLiveRace={handleBeginBroadcastRound}
               onSaveProgress={season.saveActiveSeason}
               onRetryPendingRaceSave={season.retryPendingRaceSave}
               onDiscardPendingRaceSave={season.discardPendingRaceSave}
               onBackToSlots={handleBackToSlots}
               onClearNotice={ui.clearNotice}
             />
-          )}
+          ))}
 
         {ui.currentView === 'live_race' &&
           season.activeLiveRaceRequest &&
@@ -298,6 +630,13 @@ export function App() {
         onSignOut={auth.signOutUser}
         onProceedToSlots={handleProceedToSlots}
         onClearError={auth.clearAuthError}
+      />
+
+      <ChampionshipOpeningModal
+        isOpen={pendingOpening !== null}
+        seasonName={pendingOpening?.seasonName ?? ''}
+        anthemEngine={anthemEngine}
+        onComplete={handleCompleteOpening}
       />
 
       {trackSandboxOpen && (

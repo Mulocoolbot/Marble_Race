@@ -605,6 +605,17 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     ingestTelemetry(snapshot, focus) {
       if (disposed) return;
 
+      // Priority 2: Track Intro Welcome
+      if (prevPhase !== 'TRACK_INTRO' && snapshot.phase === 'TRACK_INTRO') {
+        enqueue({
+          text: `Welcome to ${options.trackName} in ${options.hostLocation}! We fly over the drops and active conveyor ahead of 1-lap qualifying.`,
+          priority: 2,
+          kind: 'camera_pov_flavor',
+          pov: focus.activePov,
+          dedupeKey: 'phase:track_intro',
+        });
+      }
+
       // Priority 1: Lights Out
       if (prevPhase === 'GRID_READY' && snapshot.phase === 'RACING_10_LAPS') {
         const pole = snapshot.qualifyingGrid[0];
