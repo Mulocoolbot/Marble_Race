@@ -312,12 +312,12 @@ export default function LiveRacePage({
   const snapshot = hud?.telemetry ?? null;
   const flagBadgeClass =
     snapshot?.flagStatus === 'RED'
-      ? 'bg-red-600 text-white'
+      ? 'bg-[#E10600] text-white'
       : snapshot?.flagStatus === 'YELLOW'
-        ? 'bg-amber-400 text-zinc-950'
+        ? 'bg-amber-400 text-[#0A0C10]'
         : snapshot?.flagStatus === 'CHEQUERED'
-          ? 'bg-zinc-900 text-white'
-          : 'bg-emerald-600 text-white';
+          ? 'bg-[#F4F6FA] text-[#0A0C10]'
+          : 'bg-emerald-500 text-[#0A0C10]';
 
   return (
     <section
@@ -326,33 +326,41 @@ export default function LiveRacePage({
       onKeyDown={ensureAudioUnlocked}
       className="space-y-4"
     >
-      <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
-        <div className="space-y-1">
+      <header className="relative flex flex-wrap items-center justify-between gap-3 overflow-hidden rounded-2xl border border-[#242A36] bg-[#11141B] p-4">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 left-0 w-1.5 bg-[#E10600]"
+        />
+        <div className="space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-lg bg-zinc-100 px-2.5 py-1 text-xs font-semibold text-zinc-800">
-              Round {request.race.globalRound}/70 • Slot {SLOT_ID_TO_NUMBER[slotId]}
+            <span className="mgp-skew-pill inline-flex bg-[#E10600] px-2.5 py-1 text-xs font-extrabold text-white">
+              <span className="tabular-nums">
+                Round {request.race.globalRound}/70 • Slot {SLOT_ID_TO_NUMBER[slotId]}
+              </span>
             </span>
-            <span className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold ${flagBadgeClass}`}>
+            <span className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-extrabold tracking-wider ${flagBadgeClass}`}>
               <Flag className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{snapshot?.flagStatus ?? 'GREEN'} FLAG</span>
             </span>
-            <span className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/80 bg-[#FAFAFA] px-2.5 py-1 text-xs font-semibold capitalize text-zinc-700">
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3342] bg-[#0D1016] px-2.5 py-1 text-xs font-semibold capitalize text-[#F4F6FA]">
               <WeatherIcon weather={liveWeather} />
               <span>{liveWeather}</span>
             </span>
             <span
-              className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${
+              className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${
                 snapshot?.conveyorStopped
-                  ? 'bg-red-50 text-red-700'
-                  : 'bg-emerald-50 text-emerald-700'
+                  ? 'border-[#E10600]/50 bg-[#E10600]/15 text-[#FF7B76]'
+                  : 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
               }`}
             >
               {snapshot?.conveyorStopped ? 'Conveyor Stopped' : 'Conveyor Active'}
             </span>
           </div>
-          <h2 className="text-lg font-bold tracking-tight text-zinc-900">
+          <h2 className="text-lg font-extrabold italic tracking-tight text-[#F4F6FA]">
             {track.name}{' '}
-            <span className="text-sm font-medium text-zinc-500">• {track.hostLocation}</span>
+            <span className="text-sm font-medium not-italic text-[#9BA5B7]">
+              • {track.hostLocation}
+            </span>
           </h2>
         </div>
 
@@ -361,16 +369,16 @@ export default function LiveRacePage({
             type="button"
             onClick={handleSkipToResult}
             disabled={isSaving}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-zinc-200/80 bg-[#FAFAFA] px-4 text-sm font-semibold text-zinc-800 transition-all duration-150 ease-out hover:bg-zinc-100 active:scale-[0.98] disabled:opacity-50"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:bg-[#1E2430] active:scale-[0.98] disabled:opacity-50"
           >
-            <SkipForward className="h-4 w-4" aria-hidden="true" />
+            <SkipForward className="h-4 w-4 text-[#E10600]" aria-hidden="true" />
             <span>Skip to Result (Quick Sim)</span>
           </button>
           <button
             type="button"
             onClick={handleExitArena}
             disabled={isSaving}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-zinc-200/80 bg-white px-4 text-sm font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#0D1016] px-4 text-sm font-semibold text-[#9BA5B7] hover:bg-[#171B24] hover:text-[#F4F6FA] disabled:opacity-50"
           >
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
             <span>Exit Arena</span>

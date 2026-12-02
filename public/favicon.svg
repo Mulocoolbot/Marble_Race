@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="mgp-fav-bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#171B24" />
+      <stop offset="100%" stop-color="#0A0C10" />
+    </linearGradient>
+    <linearGradient id="mgp-fav-silver" x1="16" y1="16" x2="48" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F4F6FA" />
+      <stop offset="55%" stop-color="#B8C2D4" />
+      <stop offset="100%" stop-color="#6E788B" />
+    </linearGradient>
+    <linearGradient id="mgp-fav-red" x1="8" y1="12" x2="56" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF2E26" />
+      <stop offset="100%" stop-color="#E10600" />
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#mgp-fav-bg)" stroke="#2C3342" stroke-width="2" />
+  <path d="M11 46L21 18H31L21 46H11Z" fill="url(#mgp-fav-red)" />
+  <path d="M25 46L35 18H41L31 46H25Z" fill="#F4F6FA" fill-opacity="0.92" />
+  <circle cx="42" cy="34" r="11" fill="url(#mgp-fav-silver)" stroke="#0A0C10" stroke-width="2" />
+  <path d="M33.5 39.5C37.5 32.5 44 28.5 51.5 28" stroke="#E10600" stroke-width="3" stroke-linecap="round" />
+  <circle cx="38.5" cy="29.5" r="2.5" fill="#FFFFFF" fill-opacity="0.85" />
+</svg>

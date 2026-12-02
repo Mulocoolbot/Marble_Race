@@ -19,6 +19,7 @@ import {
 import { STADIUM_THEMES } from '../racing3d/stadiumThemes';
 import { ALL_TRACKS } from '../racing3d/tracks';
 import type { ActiveStageId } from '../types/tournament';
+import { LogoLoadingScreen } from './brand/LogoLoadingScreen';
 
 export interface TrackPreviewModalProps {
   readonly isOpen: boolean;
@@ -214,20 +215,20 @@ export default function TrackPreviewModal({ isOpen, onClose }: TrackPreviewModal
       role="dialog"
       aria-modal="true"
       aria-label="3D Track & Conveyor Sandbox"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/70 p-3 sm:p-6"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A0C10]/85 p-3 backdrop-blur-sm sm:p-6"
     >
-      <div className="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-zinc-200/80 bg-white shadow-xl">
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200/80 px-5 py-3.5">
+      <div className="mgp-broadcast-bar flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-[#2C3342] bg-[#11141B] shadow-2xl">
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#242A36] bg-[#0D1016] px-5 py-3.5">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <span className="tabular-nums rounded-lg bg-red-50 px-2 py-0.5 text-xs font-bold text-red-700">
-                Round {activeTrack.globalRound}/70
+              <span className="mgp-skew-pill inline-flex bg-[#E10600] px-2.5 py-0.5 text-xs font-extrabold text-white">
+                <span className="tabular-nums">Round {activeTrack.globalRound}/70</span>
               </span>
-              <h2 className="text-base font-bold tracking-tight text-zinc-900 sm:text-lg">
+              <h2 className="text-base font-extrabold italic tracking-tight text-[#F4F6FA] sm:text-lg">
                 {activeTrack.name}
               </h2>
             </div>
-            <p className="text-xs text-zinc-600">
+            <p className="mt-0.5 text-xs text-[#9BA5B7]">
               {activeTrack.hostLocation} • {themeLabel} • Difficulty {activeTrack.difficulty}/5
             </p>
           </div>
@@ -236,15 +237,15 @@ export default function TrackPreviewModal({ isOpen, onClose }: TrackPreviewModal
             type="button"
             onClick={onClose}
             aria-label="Close 3D Track Sandbox"
-            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-zinc-200/80 bg-[#FAFAFA] text-zinc-700 transition-all duration-150 ease-out hover:bg-zinc-100 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-[#2C3342] bg-[#171B24] text-[#F4F6FA] transition-all duration-150 ease-out hover:bg-[#1E2430] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
           >
             <X className="h-5 w-5" aria-hidden="true" />
           </button>
         </header>
 
-        <div className="grid grid-cols-1 gap-3 border-b border-zinc-200/80 bg-[#FAFAFA] px-5 py-3 md:grid-cols-12">
+        <div className="grid grid-cols-1 gap-3 border-b border-[#242A36] bg-[#11141B] px-5 py-3 md:grid-cols-12">
           <div className="md:col-span-3">
-            <label htmlFor="sandbox-stage-filter" className="block text-[11px] font-semibold text-zinc-600">
+            <label htmlFor="sandbox-stage-filter" className="block text-[11px] font-bold uppercase tracking-wider text-[#9BA5B7]">
               Season Stage
             </label>
             <select
@@ -261,7 +262,7 @@ export default function TrackPreviewModal({ isOpen, onClose }: TrackPreviewModal
                   setSelectedTrackId(list[0].id);
                 }
               }}
-              className="mt-1 min-h-[44px] w-full rounded-xl border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+              className="mt-1 min-h-[44px] w-full rounded-xl border border-[#2C3342] bg-[#0D1016] px-3 text-xs font-medium text-[#F4F6FA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
             >
               {STAGE_FILTERS.map((sf) => (
                 <option key={sf.id} value={sf.id}>
@@ -272,7 +273,7 @@ export default function TrackPreviewModal({ isOpen, onClose }: TrackPreviewModal
           </div>
 
           <div className="md:col-span-5">
-            <label htmlFor="sandbox-track-select" className="block text-[11px] font-semibold text-zinc-600">
+            <label htmlFor="sandbox-track-select" className="block text-[11px] font-bold uppercase tracking-wider text-[#9BA5B7]">
               Circuit Blueprint
             </label>
             <div className="mt-1 flex items-center gap-1.5">
@@ -280,7 +281,7 @@ export default function TrackPreviewModal({ isOpen, onClose }: TrackPreviewModal
                 type="button"
                 onClick={() => handleStepTrack(-1)}
                 aria-label="Previous circuit"
-                className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 active:scale-[0.98]"
+                className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl border border-[#2C3342] bg-[#0D1016] text-[#F4F6FA] hover:bg-[#171B24] active:scale-[0.98]"
               >
                 <ChevronLeft className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -288,7 +289,7 @@ export default function TrackPreviewModal({ isOpen, onClose }: TrackPreviewModal
                 id="sandbox-track-select"
                 value={activeTrack.id}
                 onChange={(e) => setSelectedTrackId(e.target.value)}
-                className="min-h-[44px] w-full rounded-xl border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+                className="min-h-[44px] w-full rounded-xl border border-[#2C3342] bg-[#0D1016] px-3 text-xs font-medium text-[#F4F6FA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
               >
                 {filteredTracks.map((t) => (
                   <option key={t.id} value={t.id}>
@@ -300,7 +301,7 @@ export default function TrackPreviewModal({ isOpen, onClose }: TrackPreviewModal
                 type="button"
                 onClick={() => handleStepTrack(1)}
                 aria-label="Next circuit"
-                className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 active:scale-[0.98]"
+                className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl border border-[#2C3342] bg-[#0D1016] text-[#F4F6FA] hover:bg-[#171B24] active:scale-[0.98]"
               >
                 <ChevronRight className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -308,14 +309,14 @@ export default function TrackPreviewModal({ isOpen, onClose }: TrackPreviewModal
           </div>
 
           <div className="md:col-span-4">
-            <label htmlFor="sandbox-country-select" className="block text-[11px] font-semibold text-zinc-600">
+            <label htmlFor="sandbox-country-select" className="block text-[11px] font-bold uppercase tracking-wider text-[#9BA5B7]">
               Test Marble Livery
             </label>
             <select
               id="sandbox-country-select"
               value={activeCountry.code}
               onChange={(e) => setSelectedCountryCode(e.target.value)}
-              className="mt-1 min-h-[44px] w-full rounded-xl border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+              className="mt-1 min-h-[44px] w-full rounded-xl border border-[#2C3342] bg-[#0D1016] px-3 text-xs font-medium text-[#F4F6FA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
             >
               {COUNTRIES.map((c) => (
                 <option key={c.code} value={c.code}>
@@ -326,7 +327,7 @@ export default function TrackPreviewModal({ isOpen, onClose }: TrackPreviewModal
           </div>
         </div>
 
-        <div className="relative h-[420px] w-full bg-[#09090B] sm:h-[480px]">
+        <div className="relative h-[420px] w-full bg-[#0A0C10] sm:h-[480px]">
           <div
             ref={viewportRef}
             onPointerDown={(e) => {
@@ -354,16 +355,17 @@ export default function TrackPreviewModal({ isOpen, onClose }: TrackPreviewModal
           />
 
           {engineStatus === 'loading' && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#09090B]/90 text-zinc-200">
-              <div className="h-8 w-52 animate-pulse rounded-lg bg-zinc-800" />
-              <p className="text-xs text-zinc-400">Initializing Rapier3D physics & Three.js stadium...</p>
-            </div>
+            <LogoLoadingScreen
+              variant="overlay"
+              status="Initializing 3D Track Sandbox..."
+              detail="Loading Three.js stadium & Rapier3D WASM circuit physics"
+            />
           )}
 
           {engineStatus === 'error' && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#09090B] p-6 text-center">
-              <p className="text-sm font-semibold text-red-400">3D Renderer Unavailable</p>
-              <p className="max-w-md text-xs text-zinc-400">
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#0A0C10] p-6 text-center">
+              <p className="text-sm font-semibold text-[#FF7B76]">3D Renderer Unavailable</p>
+              <p className="max-w-md text-xs text-[#9BA5B7]">
                 {engineError ?? 'WebGL context could not be initialized in this environment.'}
               </p>
             </div>
@@ -371,21 +373,21 @@ export default function TrackPreviewModal({ isOpen, onClose }: TrackPreviewModal
 
           {telemetry && engineStatus === 'ready' && (
             <div className="pointer-events-none absolute top-3 left-3 flex flex-wrap gap-2">
-              <div className="rounded-xl border border-zinc-800 bg-zinc-950/85 px-3 py-1.5 text-xs text-zinc-100">
-                <span className="text-zinc-400">Lap </span>
+              <div className="rounded-xl border border-[#2C3342] bg-[#0A0C10]/90 px-3 py-1.5 text-xs text-[#F4F6FA]">
+                <span className="text-[#9BA5B7]">Lap </span>
                 <span className="tabular-nums font-bold">{telemetry.lap}</span>
-                <span className="mx-2 text-zinc-600">•</span>
-                <span className="text-zinc-400">Sector </span>
+                <span className="mx-2 text-[#343D4E]">•</span>
+                <span className="text-[#9BA5B7]">Sector </span>
                 <span className="tabular-nums font-bold">
                   {telemetry.checkpointIndex}/{telemetry.checkpointCount}
                 </span>
               </div>
-              <div className="rounded-xl border border-zinc-800 bg-zinc-950/85 px-3 py-1.5 text-xs text-zinc-100">
+              <div className="rounded-xl border border-[#2C3342] bg-[#0A0C10]/90 px-3 py-1.5 text-xs text-[#F4F6FA]">
                 <span className="tabular-nums font-bold">{telemetry.speedMs.toFixed(1)} m/s</span>
-                <span className="mx-2 text-zinc-600">•</span>
-                <span className="tabular-nums text-zinc-300">Y {telemetry.elevationM.toFixed(1)} m</span>
+                <span className="mx-2 text-[#343D4E]">•</span>
+                <span className="tabular-nums text-[#9BA5B7]">Y {telemetry.elevationM.toFixed(1)} m</span>
                 {telemetry.onConveyor && (
-                  <span className="ml-2 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                  <span className="ml-2 rounded bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold text-[#0A0C10]">
                     CONVEYOR LIFT
                   </span>
                 )}
@@ -394,12 +396,12 @@ export default function TrackPreviewModal({ isOpen, onClose }: TrackPreviewModal
           )}
         </div>
 
-        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-200/80 bg-white px-5 py-3">
+        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-[#242A36] bg-[#0D1016] px-5 py-3">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setPaused((p) => !p)}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-red-600 px-4 text-xs font-semibold text-white transition-all duration-150 ease-out hover:bg-red-700 active:scale-[0.98]"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-[#E10600] px-4 text-xs font-bold text-white transition-all duration-150 ease-out hover:bg-[#FF1E17] active:scale-[0.98]"
             >
               {paused ? <Play className="h-3.5 w-3.5" aria-hidden="true" /> : <Pause className="h-3.5 w-3.5" aria-hidden="true" />}
               <span>{paused ? 'Resume' : 'Pause'}</span>
@@ -408,24 +410,24 @@ export default function TrackPreviewModal({ isOpen, onClose }: TrackPreviewModal
             <button
               type="button"
               onClick={() => engineRef.current?.respawnMarble()}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-zinc-200 bg-[#FAFAFA] px-3.5 text-xs font-semibold text-zinc-800 hover:bg-zinc-100 active:scale-[0.98]"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#2C3342] bg-[#171B24] px-3.5 text-xs font-semibold text-[#F4F6FA] hover:bg-[#1E2430] active:scale-[0.98]"
             >
-              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <RotateCcw className="h-3.5 w-3.5 text-[#9BA5B7]" aria-hidden="true" />
               <span>Respawn</span>
             </button>
 
             <button
               type="button"
               onClick={() => setSpeedMultiplier((s) => (s === 1 ? 2 : 1))}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-zinc-200 bg-[#FAFAFA] px-3.5 text-xs font-semibold text-zinc-800 hover:bg-zinc-100 active:scale-[0.98]"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#2C3342] bg-[#171B24] px-3.5 text-xs font-semibold text-[#F4F6FA] hover:bg-[#1E2430] active:scale-[0.98]"
             >
-              <FastForward className="h-3.5 w-3.5 text-red-600" aria-hidden="true" />
+              <FastForward className="h-3.5 w-3.5 text-[#E10600]" aria-hidden="true" />
               <span className="tabular-nums">{speedMultiplier}x Speed</span>
             </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <Camera className="mr-1 h-4 w-4 text-zinc-400" aria-hidden="true" />
+            <Camera className="mr-1 h-4 w-4 text-[#9BA5B7]" aria-hidden="true" />
             {CAMERA_MODES.map((mode) => {
               const active = cameraMode === mode.id;
               return (
@@ -435,8 +437,8 @@ export default function TrackPreviewModal({ isOpen, onClose }: TrackPreviewModal
                   onClick={() => setCameraMode(mode.id)}
                   className={
                     active
-                      ? 'min-h-[44px] rounded-xl bg-zinc-900 px-3 text-xs font-semibold text-white'
-                      : 'min-h-[44px] rounded-xl border border-zinc-200 bg-white px-3 text-xs font-semibold text-zinc-700 hover:bg-zinc-100'
+                      ? 'min-h-[44px] rounded-xl bg-[#E10600] px-3 text-xs font-bold text-white'
+                      : 'min-h-[44px] rounded-xl border border-[#2C3342] bg-[#171B24] px-3 text-xs font-semibold text-[#F4F6FA] hover:bg-[#1E2430]'
                   }
                 >
                   {mode.label}

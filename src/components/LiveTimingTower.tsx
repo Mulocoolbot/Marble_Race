@@ -3,6 +3,7 @@ import { Zap } from 'lucide-react';
 import { COUNTRY_BY_CODE } from '../data/countries';
 import type { MarbleLeaderboardEntry } from '../racing3d/raceController';
 import type { CountryCode, FlagColors } from '../types/tournament';
+import { MarbleGpLogo } from './brand/MarbleGpLogo';
 import { MarbleSwatch } from './MarbleSwatch';
 
 export interface LiveTimingTowerProps {
@@ -30,6 +31,13 @@ function formatGap(entry: MarbleLeaderboardEntry, index: number): string {
   return '-';
 }
 
+function getPositionBadgeClass(position: number, isDnf: boolean): string {
+  if (isDnf) return 'bg-[#E10600]/20 text-[#FF7B76]';
+  if (position === 1) return 'bg-[#E10600] text-white';
+  if (position <= 3) return 'bg-[#F4F6FA] text-[#0A0C10]';
+  return 'bg-[#1A202B] text-[#F4F6FA]';
+}
+
 export const LiveTimingTower = memo(function LiveTimingTower({
   entries,
   fastestLapCode,
@@ -39,27 +47,30 @@ export const LiveTimingTower = memo(function LiveTimingTower({
   return (
     <aside
       aria-label="Live Timing Tower"
-      className="flex flex-col rounded-2xl border border-zinc-200/80 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
+      className="mgp-broadcast-bar flex flex-col overflow-hidden rounded-2xl border border-[#242A36] bg-[#0D1016]"
     >
-      <div className="flex items-center justify-between border-b border-zinc-200/80 px-4 py-3">
-        <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-700">
-          Live Timing Tower
-        </h3>
+      <div className="flex items-center justify-between border-b border-[#242A36] bg-[#11141B] px-4 py-3">
+        <div className="flex items-center gap-2">
+          <MarbleGpLogo variant="mark" size="sm" decorative />
+          <h3 className="text-xs font-extrabold uppercase tracking-[0.14em] text-[#F4F6FA]">
+            Live Timing Tower
+          </h3>
+        </div>
         {fastestLapCode && fastestLapMs ? (
-          <span className="inline-flex items-center gap-1 rounded-md bg-violet-50 px-2 py-0.5 text-[11px] font-semibold text-violet-800">
-            <Zap className="h-3 w-3" aria-hidden="true" />
+          <span className="inline-flex items-center gap-1 rounded-md border border-violet-500/40 bg-violet-950/70 px-2 py-0.5 text-[11px] font-bold text-violet-200">
+            <Zap className="h-3 w-3 text-violet-300" aria-hidden="true" />
             <span className="font-mono">{fastestLapCode}</span>
             <span className="tabular-nums">{(fastestLapMs / 1000).toFixed(3)}s</span>
           </span>
         ) : (
-          <span className="text-[11px] font-medium text-zinc-500">No full lap yet</span>
+          <span className="text-[11px] font-medium text-[#6E788B]">No full lap yet</span>
         )}
       </div>
 
       {entries.length === 0 ? (
-        <div className="p-4 text-xs text-zinc-500">Waiting for grid telemetry...</div>
+        <div className="p-4 text-xs text-[#9BA5B7]">Waiting for grid telemetry...</div>
       ) : (
-        <ul className="divide-y divide-zinc-100 overflow-y-auto px-2 py-1 lg:max-h-[540px]">
+        <ul className="divide-y divide-[#1A202B] overflow-y-auto px-2 py-1 lg:max-h-[540px]">
           {entries.map((entry, idx) => {
             const country = COUNTRY_BY_CODE[entry.code];
             const racerName = racerRoster?.[entry.code] ?? country?.name ?? entry.code;
@@ -70,12 +81,14 @@ export const LiveTimingTower = memo(function LiveTimingTower({
               <li
                 key={entry.code}
                 className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs ${
-                  isDnf ? 'opacity-60' : entry.isStuck ? 'bg-amber-50/70' : ''
+                  isDnf ? 'opacity-60' : entry.isStuck ? 'bg-amber-950/30' : ''
                 }`}
               >
                 <div className="flex min-w-0 items-center gap-2">
-                  <span className="tabular-nums w-5 text-right font-bold text-zinc-700">
-                    {isDnf ? '-' : entry.position}
+                  <span
+                    className={`mgp-skew-pill inline-flex h-5 w-7 shrink-0 items-center justify-center text-[10px] font-extrabold ${getPositionBadgeClass(entry.position, isDnf)}`}
+                  >
+                    <span className="tabular-nums">{isDnf ? '-' : entry.position}</span>
                   </span>
                   <MarbleSwatch
                     colors={country?.flagColors ?? FALLBACK_COLORS}
@@ -86,35 +99,35 @@ export const LiveTimingTower = memo(function LiveTimingTower({
                   />
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                      <span className="font-mono font-bold text-zinc-900">{entry.code}</span>
+                      <span className="font-mono font-bold text-[#F4F6FA]">{entry.code}</span>
                       {isFastest && (
-                        <span className="rounded bg-violet-100 px-1 py-0.5 text-[10px] font-bold text-violet-700">
+                        <span className="rounded bg-violet-600 px-1 py-0.5 text-[10px] font-bold text-white">
                           FL
                         </span>
                       )}
                       {entry.isStuck && (
-                        <span className="rounded bg-amber-100 px-1 py-0.5 text-[10px] font-bold text-amber-800">
+                        <span className="rounded bg-amber-400 px-1 py-0.5 text-[10px] font-bold text-[#0A0C10]">
                           STUCK
                         </span>
                       )}
                     </div>
-                    <p className="truncate text-[11px] text-zinc-500">{racerName}</p>
+                    <p className="truncate text-[11px] text-[#9BA5B7]">{racerName}</p>
                   </div>
                 </div>
 
                 <div className="shrink-0 text-right">
                   <p
-                    className={`tabular-nums font-mono text-[11px] font-semibold ${
+                    className={`tabular-nums font-mono text-[11px] font-bold ${
                       isDnf
-                        ? 'text-red-700'
+                        ? 'text-[#FF7B76]'
                         : idx === 0
-                          ? 'text-emerald-700'
-                          : 'text-zinc-800'
+                          ? 'text-emerald-400'
+                          : 'text-[#F4F6FA]'
                     }`}
                   >
                     {formatGap(entry, idx)}
                   </p>
-                  <p className="tabular-nums text-[10px] text-zinc-500">
+                  <p className="tabular-nums text-[10px] text-[#9BA5B7]">
                     Lap {entry.completedLaps}
                   </p>
                 </div>

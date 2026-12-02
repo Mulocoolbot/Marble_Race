@@ -68,26 +68,26 @@ function getZoneMeta(
   switch (zone) {
     case 'direct':
       return {
-        rowClass: 'bg-emerald-50/40',
-        badgeClass: 'bg-emerald-100 text-emerald-800',
+        rowClass: 'bg-emerald-950/25 border-l-2 border-l-emerald-500',
+        badgeClass: 'border border-emerald-500/35 bg-emerald-500/15 text-emerald-300',
         label: isWorldChampionship ? `Podium #${rank}` : 'Qualified',
       };
     case 'playoff':
       return {
-        rowClass: 'bg-amber-50/45',
-        badgeClass: 'bg-amber-100 text-amber-800',
+        rowClass: 'bg-amber-950/20 border-l-2 border-l-amber-400',
+        badgeClass: 'border border-amber-400/35 bg-amber-500/15 text-amber-300',
         label: 'Play-off',
       };
     case 'fastest_lap':
       return {
-        rowClass: 'bg-violet-50/50',
-        badgeClass: 'bg-violet-100 text-violet-800',
+        rowClass: 'bg-violet-950/30 border-l-2 border-l-violet-400',
+        badgeClass: 'border border-violet-400/40 bg-violet-500/20 text-violet-200',
         label: isOverflowBonus ? 'FL Bonus (Overflow)' : 'FL Bonus',
       };
     case 'eliminated':
       return {
-        rowClass: 'bg-white',
-        badgeClass: 'bg-zinc-100 text-zinc-600',
+        rowClass: 'bg-[#11141B]',
+        badgeClass: 'border border-[#2C3342] bg-[#171B24] text-[#9BA5B7]',
         label: isWorldChampionship ? 'Finished' : 'Eliminated',
       };
   }
@@ -109,29 +109,31 @@ export const StandingsTable = memo(function StandingsTable({
   return (
     <article
       aria-label={`${displayLabel} Standings`}
-      className="flex flex-col overflow-hidden rounded-2xl border border-zinc-200/80 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
+      className="flex flex-col overflow-hidden rounded-2xl border border-[#242A36] bg-[#11141B]"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200/80 px-5 py-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#242A36] bg-[#0D1016] px-5 py-4">
         <div>
-          <h3 className="text-base font-bold tracking-tight text-zinc-900">{displayLabel}</h3>
-          <p className="text-xs text-zinc-500">
+          <h3 className="text-base font-extrabold italic tracking-tight text-[#F4F6FA]">
+            {displayLabel}
+          </h3>
+          <p className="text-xs text-[#9BA5B7]">
             {subtitle ?? `${standing.participantCodes.length} Entries`}
           </p>
         </div>
-        <span className="tabular-nums rounded-lg bg-zinc-100 px-2.5 py-1 text-xs font-semibold text-zinc-800">
+        <span className="tabular-nums rounded-lg border border-[#2C3342] bg-[#171B24] px-2.5 py-1 text-xs font-bold text-[#F4F6FA]">
           {standing.completedRaces} / {standing.totalRaces} Races
         </span>
       </div>
 
       {standing.rows.length === 0 ? (
-        <div className="p-6 text-center text-sm text-zinc-500">
+        <div className="p-6 text-center text-sm text-[#9BA5B7]">
           No standings data recorded for this group yet.
         </div>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-sm">
             <thead>
-              <tr className="border-b border-zinc-200/80 bg-[#FAFAFA] text-xs font-semibold uppercase tracking-wide text-zinc-500">
+              <tr className="border-b border-[#242A36] bg-[#0D1016] text-xs font-bold uppercase tracking-wider text-[#9BA5B7]">
                 <th scope="col" className="px-3 py-2.5">
                   #
                 </th>
@@ -158,7 +160,7 @@ export const StandingsTable = memo(function StandingsTable({
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-zinc-200/70">
+            <tbody className="divide-y divide-[#1D2330]">
               {standing.rows.map((row) => {
                 const country = COUNTRY_BY_CODE[row.countryCode];
                 const countryName = country?.name ?? row.countryCode;
@@ -181,7 +183,7 @@ export const StandingsTable = memo(function StandingsTable({
 
                 return (
                   <tr key={row.countryCode} className={zoneMeta.rowClass}>
-                    <td className="tabular-nums px-3 py-2.5 font-semibold text-zinc-700">
+                    <td className="tabular-nums px-3 py-2.5 font-bold text-[#F4F6FA]">
                       {row.rank}
                     </td>
                     <td className="px-3 py-2.5">
@@ -195,37 +197,37 @@ export const StandingsTable = memo(function StandingsTable({
                         />
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="truncate font-medium text-zinc-900">
+                            <span className="truncate font-semibold text-[#F4F6FA]">
                               {countryName}
                             </span>
-                            <span className="font-mono text-xs text-zinc-500">
+                            <span className="font-mono text-xs text-[#9BA5B7]">
                               {row.countryCode}
                             </span>
                             {isTopFlOwner && (
-                              <span className="rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-semibold text-violet-800">
+                              <span className="rounded bg-violet-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
                                 Most FL
                               </span>
                             )}
                           </div>
                           {racerName ? (
-                            <p className="truncate text-[11px] text-zinc-500">{racerName}</p>
+                            <p className="truncate text-[11px] text-[#9BA5B7]">{racerName}</p>
                           ) : null}
                         </div>
                       </div>
                     </td>
-                    <td className="tabular-nums px-3 py-2.5 text-right font-bold text-zinc-900">
+                    <td className="tabular-nums px-3 py-2.5 text-right font-extrabold text-[#F4F6FA]">
                       {formatPoints(row.points)}
                     </td>
-                    <td className="tabular-nums px-3 py-2.5 text-right text-zinc-600">
+                    <td className="tabular-nums px-3 py-2.5 text-right text-[#9BA5B7]">
                       {row.racesCompleted}
                     </td>
-                    <td className="tabular-nums px-3 py-2.5 text-right text-zinc-600">
+                    <td className="tabular-nums px-3 py-2.5 text-right text-[#9BA5B7]">
                       {row.wins}
                     </td>
-                    <td className="tabular-nums px-3 py-2.5 text-right text-zinc-600">
+                    <td className="tabular-nums px-3 py-2.5 text-right text-[#9BA5B7]">
                       {row.fastestLaps}
                     </td>
-                    <td className="tabular-nums px-3 py-2.5 text-right text-zinc-600">
+                    <td className="tabular-nums px-3 py-2.5 text-right text-[#9BA5B7]">
                       {row.dnfCount}
                     </td>
                     <td className="px-3 py-2.5 text-right">
@@ -243,20 +245,20 @@ export const StandingsTable = memo(function StandingsTable({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-4 border-t border-zinc-200/80 bg-[#FAFAFA] px-5 py-3 text-xs text-zinc-600">
+      <div className="flex flex-wrap items-center gap-4 border-t border-[#242A36] bg-[#0D1016] px-5 py-3 text-xs text-[#9BA5B7]">
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" aria-hidden="true" />
+          <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" aria-hidden="true" />
           <span>{isWorldChampionship ? 'Podium (#1–#3)' : 'Direct Qualifier'}</span>
         </span>
         {playoffRange && (
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full bg-amber-500" aria-hidden="true" />
+            <span className="h-2.5 w-2.5 rounded-full bg-amber-400" aria-hidden="true" />
             <span>Play-off Zone (#{playoffRange[0]}–#{playoffRange[1]})</span>
           </span>
         )}
         {fastestLapHighlightCode && (
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full bg-violet-500" aria-hidden="true" />
+            <span className="h-2.5 w-2.5 rounded-full bg-violet-400" aria-hidden="true" />
             <span>Fastest Lap Bonus Contender / Recipient</span>
           </span>
         )}

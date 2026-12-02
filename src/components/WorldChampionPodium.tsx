@@ -28,23 +28,29 @@ export const WorldChampionPodium = memo(function WorldChampionPodium({
   return (
     <section
       aria-label="World Champion Podium"
-      className="rounded-2xl border border-zinc-200/80 bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.04)] sm:p-8"
+      className="relative overflow-hidden rounded-2xl border border-[#E10600]/60 bg-[#11141B] p-6 shadow-[0_12px_36px_rgba(225,6,0,0.16)] sm:p-8"
     >
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-200/80 pb-5">
-        <div className="space-y-1">
-          <div className="inline-flex items-center gap-2 rounded-lg bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700">
-            <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>World Champion Podium — Season Complete (70/70)</span>
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-1 bg-[#E10600]"
+      />
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#242A36] pb-5">
+        <div className="space-y-1.5">
+          <div className="mgp-skew-pill inline-flex items-center bg-[#E10600] px-3 py-1 text-xs font-bold text-white">
+            <span className="inline-flex items-center gap-1.5">
+              <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>World Champion Podium — Season Complete (70/70)</span>
+            </span>
           </div>
-          <h2 className="text-2xl font-bold tracking-tight text-zinc-900">
+          <h2 className="text-2xl font-extrabold italic tracking-tight text-[#F4F6FA]">
             World Champion: {championCountry?.name ?? championCode} ({championCode})
           </h2>
           {championRacer ? (
-            <p className="text-sm font-medium text-zinc-600">Driver: {championRacer}</p>
+            <p className="text-sm font-medium text-[#9BA5B7]">Driver: {championRacer}</p>
           ) : null}
         </div>
 
-        <span className="tabular-nums rounded-xl border border-zinc-200/80 bg-[#FAFAFA] px-3.5 py-2 text-xs font-semibold text-zinc-700">
+        <span className="tabular-nums rounded-xl border border-[#2C3342] bg-[#0D1016] px-3.5 py-2 text-xs font-bold text-[#F4F6FA]">
           {worldChampionshipStanding.completedRaces} / {worldChampionshipStanding.totalRaces} Final
           Races
         </span>
@@ -64,8 +70,8 @@ export const WorldChampionPodium = memo(function WorldChampionPodium({
               aria-label={`Podium #${row.rank}: ${countryName}`}
               className={`flex flex-col justify-between rounded-2xl border p-5 ${
                 isChampion
-                  ? 'border-red-600 bg-red-50/30 shadow-[0_1px_2px_rgba(220,38,38,0.12)]'
-                  : 'border-zinc-200/80 bg-[#FAFAFA]'
+                  ? 'border-[#E10600] bg-[#171B24] shadow-[0_0_24px_rgba(225,6,0,0.18)]'
+                  : 'border-[#242A36] bg-[#0D1016]'
               }`}
             >
               <div className="flex items-start justify-between gap-3">
@@ -82,43 +88,43 @@ export const WorldChampionPodium = memo(function WorldChampionPodium({
                       <span
                         className={`tabular-nums rounded-md px-2 py-0.5 text-xs font-bold ${
                           isChampion
-                            ? 'bg-red-600 text-white'
-                            : 'bg-zinc-200/80 text-zinc-800'
+                            ? 'bg-[#E10600] text-white'
+                            : 'bg-[#242A36] text-[#F4F6FA]'
                         }`}
                       >
                         #{row.rank}
                       </span>
-                      <span className="font-mono text-xs font-semibold text-zinc-500">
+                      <span className="font-mono text-xs font-semibold text-[#9BA5B7]">
                         {row.countryCode}
                       </span>
                     </div>
-                    <h3 className="mt-1 text-base font-bold text-zinc-900">{countryName}</h3>
+                    <h3 className="mt-1 text-base font-bold text-[#F4F6FA]">{countryName}</h3>
                     {racerName ? (
-                      <p className="text-xs font-medium text-zinc-600">{racerName}</p>
+                      <p className="text-xs font-medium text-[#9BA5B7]">{racerName}</p>
                     ) : null}
                   </div>
                 </div>
                 {isChampion ? (
-                  <Trophy className="h-5 w-5 shrink-0 text-red-600" aria-hidden="true" />
+                  <Trophy className="h-5 w-5 shrink-0 text-[#E10600]" aria-hidden="true" />
                 ) : (
-                  <Award className="h-5 w-5 shrink-0 text-zinc-500" aria-hidden="true" />
+                  <Award className="h-5 w-5 shrink-0 text-[#9BA5B7]" aria-hidden="true" />
                 )}
               </div>
 
-              <dl className="mt-4 grid grid-cols-3 gap-2 border-t border-zinc-200/80 pt-3 text-xs">
+              <dl className="mt-4 grid grid-cols-3 gap-2 border-t border-[#242A36] pt-3 text-xs">
                 <div>
-                  <dt className="text-zinc-500">Points</dt>
-                  <dd className="tabular-nums font-bold text-zinc-900">
+                  <dt className="text-[#9BA5B7]">Points</dt>
+                  <dd className="tabular-nums font-extrabold text-[#F4F6FA]">
                     {formatPoints(row.points)}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-zinc-500">Wins</dt>
-                  <dd className="tabular-nums font-bold text-zinc-900">{row.wins}</dd>
+                  <dt className="text-[#9BA5B7]">Wins</dt>
+                  <dd className="tabular-nums font-extrabold text-[#F4F6FA]">{row.wins}</dd>
                 </div>
                 <div>
-                  <dt className="text-zinc-500">Podiums</dt>
-                  <dd className="tabular-nums font-bold text-zinc-900">{row.podiums}</dd>
+                  <dt className="text-[#9BA5B7]">Podiums</dt>
+                  <dd className="tabular-nums font-extrabold text-[#F4F6FA]">{row.podiums}</dd>
                 </div>
               </dl>
             </article>

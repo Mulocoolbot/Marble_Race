@@ -6,7 +6,7 @@ import { CountrySchema, RegionConfigSchema } from '../../types/tournament';
 import { COUNTRIES, getCountriesByRegion, getCountryCountsByRegion } from '../countries';
 import { REGIONS, getRegionQualifierCount } from '../regions';
 
-describe('Marble Race Championship — 195 Countries Database', () => {
+describe('Marble GP — 195 Countries Database', () => {
   it('contains exactly 195 sovereign countries', () => {
     expect(COUNTRIES).toHaveLength(195);
   });
@@ -106,9 +106,9 @@ describe('Marble Race Championship — 195 Countries Database', () => {
     expect(RegionConfigSchema.safeParse(invalidRegion).success).toBe(false);
   });
 
-  it('renders Marble Race Championship heading and per-region counts in App', () => {
+  it('renders Marble GP heading and per-region counts in App', () => {
     render(createElement(App));
-    expect(screen.getByRole('heading', { name: 'Marble Race Championship' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Marble GP' })).toBeInTheDocument();
     expect(screen.getByText('195')).toBeInTheDocument();
     expect(screen.getByText('54')).toBeInTheDocument();
     expect(screen.getByText('49')).toBeInTheDocument();

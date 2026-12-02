@@ -39,7 +39,7 @@ export function CameraSwitcherBar({
 }: CameraSwitcherBarProps) {
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      <Camera className="mr-1 h-4 w-4 text-zinc-500" aria-hidden="true" />
+      <Camera className="mr-1 h-4 w-4 text-[#9BA5B7]" aria-hidden="true" />
       {POV_OPTIONS.map((cam) => {
         const active = activePov === cam.id;
         return (
@@ -48,10 +48,10 @@ export function CameraSwitcherBar({
             type="button"
             onClick={() => onSelectPov(cam.id)}
             aria-pressed={active}
-            className={`inline-flex min-h-[44px] items-center rounded-xl border px-3 text-xs font-semibold transition-all duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 active:scale-[0.98] ${
+            className={`inline-flex min-h-[44px] items-center rounded-xl border px-3 text-xs font-semibold transition-all duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] active:scale-[0.98] ${
               active
-                ? 'border-zinc-900 bg-zinc-900 text-white'
-                : 'border-zinc-200/80 bg-[#FAFAFA] text-zinc-700 hover:bg-zinc-100'
+                ? 'border-[#E10600] bg-[#E10600] text-white'
+                : 'border-[#2C3342] bg-[#171B24] text-[#F4F6FA] hover:bg-[#1E2430]'
             }`}
           >
             {cam.label}
@@ -60,13 +60,13 @@ export function CameraSwitcherBar({
       })}
 
       {activePov === 'racer_3rd_person' && leaderboard.length > 0 && (
-        <label className="inline-flex items-center gap-1.5 pl-1 text-xs font-medium text-zinc-600">
+        <label className="inline-flex items-center gap-1.5 pl-1 text-xs font-medium text-[#9BA5B7]">
           <span className="sr-only">Target Racer</span>
           <select
             aria-label="Target Racer for 3rd-Person Camera"
             value={selectedRacerCode ?? leaderboard[0]?.code ?? ''}
             onChange={(e) => onSelectRacer(e.target.value)}
-            className="min-h-[44px] rounded-xl border border-zinc-200/80 bg-white px-2.5 text-xs font-semibold text-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+            className="min-h-[44px] rounded-xl border border-[#2C3342] bg-[#0D1016] px-2.5 text-xs font-semibold text-[#F4F6FA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
           >
             {leaderboard.map((entry) => (
               <option key={entry.code} value={entry.code}>
@@ -84,19 +84,19 @@ export function CameraSwitcherBar({
             type="button"
             onClick={onTogglePip}
             aria-pressed={pipVisible}
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-zinc-200/80 bg-white px-3 text-xs font-semibold text-zinc-800 hover:bg-zinc-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#2C3342] bg-[#171B24] px-3 text-xs font-semibold text-[#F4F6FA] hover:bg-[#1E2430] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
           >
             {pipVisible ? (
-              <Eye className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+              <Eye className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
             ) : (
-              <EyeOff className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
+              <EyeOff className="h-3.5 w-3.5 text-[#9BA5B7]" aria-hidden="true" />
             )}
             <span>{pipVisible ? 'Hide Live PiP' : 'Show Live PiP'}</span>
           </button>
           <button
             type="button"
             onClick={onDismissReplay}
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3 text-xs font-semibold text-red-700 hover:bg-red-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#E10600]/60 bg-[#E10600]/15 px-3 text-xs font-bold text-[#FFD4D2] hover:bg-[#E10600] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
           >
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Back to Live</span>

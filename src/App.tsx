@@ -2,6 +2,8 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { ArrowLeft } from 'lucide-react';
 import { AppHeader } from './components/AppHeader';
 import { AuthModal } from './components/AuthModal';
+import { LogoLoadingScreen } from './components/brand/LogoLoadingScreen';
+import { LogoWipeTransition } from './components/brand/LogoWipeTransition';
 import { CountryVerifierPanel } from './components/CountryVerifierPanel';
 import { RegionSummaryGrid } from './components/RegionSummaryGrid';
 import { COUNTRIES, getCountryCountsByRegion } from './data/countries';
@@ -10,6 +12,7 @@ import { ChampionshipHubPage } from './pages/ChampionshipHubPage';
 import { GroupDrawPage } from './pages/GroupDrawPage';
 import { HomePage } from './pages/HomePage';
 import { SlotSelectPage } from './pages/SlotSelectPage';
+import type { GameView } from './store/types';
 import {
   useAuthSlice,
   useGameStore,
@@ -17,12 +20,22 @@ import {
   useSlotSlice,
   useUiSlice,
 } from './store/useGameStore';
+import { STAGE_LABELS } from './types/saveSlot';
 import type { RegionId } from './types/tournament';
 
 const TrackPreviewModal = lazy(() => import('./components/TrackPreviewModal'));
 const LiveRacePage = lazy(() => import('./pages/LiveRacePage'));
 
 const ALLOWED_QUERY_REGEX = /^[a-zA-Z0-9\s.'-]*$/;
+
+const VIEW_TRANSITION_LABELS: Readonly<Record<GameView, string>> = {
+  home: 'MARBLE GP — PADDOCK',
+  slots: 'GARAGE SAVE SLOTS',
+  group_draw: 'OFFICIAL GRID DRAW',
+  championship_hub: 'CHAMPIONSHIP HUB',
+  live_race: 'LIVE RACE BROADCAST',
+  countries: '195-COUNTRY ROSTER',
+};
 
 export function App() {
   const [selectedRegion, setSelectedRegion] = useState<'all' | RegionId>('all');
@@ -45,6 +58,16 @@ export function App() {
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.scrollY > 0) {
+      try {
+        window.scrollTo(0, 0);
+      } catch {
+        // Ignore unimplemented window.scrollTo in jsdom test environments.
+      }
+    }
+  }, [ui.currentView]);
 
   const countsByRegion = useMemo(() => getCountryCountsByRegion(COUNTRIES), []);
 
@@ -105,8 +128,24 @@ export function App() {
     navigateTo('slots');
   }, [closeAuthModal, navigateTo]);
 
+  const activeStage = season.activeSeason?.currentStage ?? null;
+  const globalTransitionKey =
+    ui.currentView === 'championship_hub' && season.activeSeason && activeStage
+      ? `championship_hub:${season.activeSeason.seasonId}:${activeStage}`
+      : ui.currentView;
+  const globalTransitionLabel =
+    ui.currentView === 'championship_hub' && activeStage
+      ? STAGE_LABELS[activeStage].toUpperCase()
+      : VIEW_TRANSITION_LABELS[ui.currentView];
+
   return (
-    <div className="flex min-h-screen flex-col bg-[#FAFAFA] text-zinc-900">
+    <div className="mgp-carbon-canvas flex min-h-screen flex-col bg-[#0A0C10] text-[#F4F6FA]">
+      <LogoWipeTransition
+        triggerKey={globalTransitionKey}
+        label={globalTransitionLabel}
+        scope="global"
+      />
+
       <AppHeader
         user={auth.user}
         authLoading={auth.authLoading}
@@ -192,9 +231,11 @@ export function App() {
           season.activeSlotId && (
             <Suspense
               fallback={
-                <div className="rounded-2xl border border-zinc-200/80 bg-white p-8 text-center text-sm text-zinc-600">
-                  Loading 3D Live Race Arena...
-                </div>
+                <LogoLoadingScreen
+                  variant="panel"
+                  status="Loading Live 3D Race Arena..."
+                  detail="Preparing Three.js renderer, Rapier3D WASM physics & broadcast audio"
+                />
               }
             >
               <LiveRacePage
@@ -213,9 +254,9 @@ export function App() {
             <button
               type="button"
               onClick={handleGoHome}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-zinc-200/80 bg-white px-4 text-sm font-medium text-zinc-800 hover:bg-zinc-50"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#11141B] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:bg-[#171B24] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
             >
-              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              <ArrowLeft className="h-4 w-4 text-[#9BA5B7]" aria-hidden="true" />
               <span>Back to Home</span>
             </button>
 
@@ -260,7 +301,15 @@ export function App() {
       />
 
       {trackSandboxOpen && (
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <LogoLoadingScreen
+              variant="fullscreen"
+              status="Loading 3D Track Sandbox..."
+              detail="Preparing Three.js & Rapier3D WASM circuit engine"
+            />
+          }
+        >
           <TrackPreviewModal
             isOpen={trackSandboxOpen}
             onClose={() => setTrackSandboxOpen(false)}
@@ -268,9 +317,11 @@ export function App() {
         </Suspense>
       )}
 
-      <footer className="border-t border-zinc-200/80 bg-white py-5">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 text-xs text-zinc-500 sm:px-6 lg:px-8">
-          <span>Marble Race Championship — Sprint 8</span>
+      <footer className="border-t border-[#242A36] bg-[#0D1016] py-5">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 text-xs text-[#9BA5B7] sm:px-6 lg:px-8">
+          <span className="font-semibold text-[#F4F6FA]">
+            Marble GP — Official 70-Race World Championship
+          </span>
           <span className="tabular-nums">
             {COUNTRIES.length} Countries • {REGIONS.length} Qualification Regions
           </span>

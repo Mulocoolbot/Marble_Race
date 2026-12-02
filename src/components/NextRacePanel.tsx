@@ -102,34 +102,36 @@ export const NextRacePanel = memo(function NextRacePanel({
       aria-label="Next Race Panel"
       className="grid grid-cols-1 gap-4 lg:grid-cols-12"
     >
-      <div className="flex flex-col justify-between rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] sm:p-6 lg:col-span-7">
+      <div className="flex flex-col justify-between rounded-2xl border border-[#242A36] bg-[#11141B] p-5 sm:p-6 lg:col-span-7">
         {nextRace ? (
           <>
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="inline-flex items-center gap-2 rounded-lg bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700">
-                  <Flag className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Global Round {nextRace.globalRound} / 70</span>
+                <div className="mgp-skew-pill inline-flex items-center bg-[#E10600] px-3 py-1 text-xs font-extrabold uppercase tracking-wider text-white">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Flag className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Global Round {nextRace.globalRound} / 70</span>
+                  </span>
                 </div>
-                <span className="tabular-nums rounded-lg bg-zinc-100 px-2.5 py-1 text-xs font-semibold text-zinc-800">
+                <span className="tabular-nums rounded-lg border border-[#2C3342] bg-[#171B24] px-2.5 py-1 text-xs font-bold text-[#F4F6FA]">
                   {nextRace.gridSize}-Country Grid
                 </span>
               </div>
 
               <div>
-                <h3 className="text-lg font-bold tracking-tight text-zinc-900">
+                <h3 className="text-lg font-extrabold italic tracking-tight text-[#F4F6FA]">
                   {formatRaceGroupLabel(nextRace)}
                 </h3>
-                <p className="mt-1 text-xs text-zinc-500">
+                <p className="mt-1 text-xs text-[#9BA5B7]">
                   Grid {nextRace.gridSize} Points System:{' '}
-                  <span className="tabular-nums font-mono font-medium text-zinc-700">
+                  <span className="tabular-nums font-mono font-semibold text-[#F4F6FA]">
                     {getPointTableForGrid(nextRace.gridSize).join('-')}
                   </span>
                 </p>
               </div>
 
               <div>
-                <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                <p className="mb-2 text-xs font-bold uppercase tracking-[0.14em] text-[#9BA5B7]">
                   Scheduled Entry List ({nextRace.participantCodes.length})
                 </p>
                 <div className="flex flex-wrap gap-1.5">
@@ -141,7 +143,7 @@ export const NextRacePanel = memo(function NextRacePanel({
                       <span
                         key={code}
                         title={name}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/80 bg-[#FAFAFA] px-2 py-1 text-xs font-medium text-zinc-800"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#242A36] bg-[#0D1016] px-2 py-1 text-xs font-medium text-[#F4F6FA]"
                       >
                         <MarbleSwatch
                           colors={colors}
@@ -161,15 +163,15 @@ export const NextRacePanel = memo(function NextRacePanel({
             {pendingUnsavedRace && (
               <div
                 role="alert"
-                className="mt-4 space-y-3 rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-900"
+                className="mt-4 space-y-3 rounded-xl border border-[#E10600]/60 bg-[#E10600]/10 p-4 text-xs text-[#FFD4D2]"
               >
                 <div className="flex items-start gap-2">
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" aria-hidden="true" />
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#E10600]" aria-hidden="true" />
                   <div>
-                    <p className="font-semibold">
+                    <p className="font-bold text-[#F4F6FA]">
                       Round {pendingUnsavedRace.globalRound}/70 Save Pending
                     </p>
-                    <p className="mt-0.5 text-red-800">
+                    <p className="mt-0.5 text-[#F4B8B5]">
                       {saveSyncError ?? 'Failed to sync with Cloud Firestore.'} Standings and
                       season progress remain unchanged to stay synchronized with the cloud.
                     </p>
@@ -180,7 +182,7 @@ export const NextRacePanel = memo(function NextRacePanel({
                     type="button"
                     disabled={busy}
                     onClick={() => void onRetrySave()}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-red-600 px-4 text-xs font-semibold text-white transition-all duration-150 ease-out hover:bg-red-700 active:scale-[0.98] disabled:opacity-50"
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-[#E10600] px-4 text-xs font-bold text-white transition-all duration-150 ease-out hover:bg-[#FF1E17] active:scale-[0.98] disabled:opacity-50"
                   >
                     <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{busy ? 'Saving...' : 'Retry Save'}</span>
@@ -189,7 +191,7 @@ export const NextRacePanel = memo(function NextRacePanel({
                     type="button"
                     disabled={busy}
                     onClick={onDiscardPendingRace}
-                    className="inline-flex min-h-[44px] items-center rounded-xl border border-red-200 bg-white px-4 text-xs font-semibold text-red-800 hover:bg-red-100/60 disabled:opacity-50"
+                    className="inline-flex min-h-[44px] items-center rounded-xl border border-[#E10600]/50 bg-[#171B24] px-4 text-xs font-semibold text-[#FFD4D2] hover:bg-[#1E2430] disabled:opacity-50"
                   >
                     Discard
                   </button>
@@ -197,11 +199,11 @@ export const NextRacePanel = memo(function NextRacePanel({
               </div>
             )}
 
-            <div className="mt-6 flex flex-wrap items-end gap-3 border-t border-zinc-200/80 pt-4">
+            <div className="mt-6 flex flex-wrap items-end gap-3 border-t border-[#242A36] pt-4">
               <div className="min-w-[180px] flex-1">
                 <label
                   htmlFor="race-scenario-select"
-                  className="block text-xs font-semibold text-zinc-700"
+                  className="block text-xs font-semibold uppercase tracking-wider text-[#9BA5B7]"
                 >
                   Race Test Scenario
                 </label>
@@ -210,7 +212,7 @@ export const NextRacePanel = memo(function NextRacePanel({
                   value={scenario}
                   disabled={simulationBlocked}
                   onChange={(event) => setScenario(event.target.value as RaceScenario)}
-                  className="mt-1.5 min-h-[44px] w-full rounded-xl border border-zinc-200/80 bg-[#FAFAFA] px-3 text-sm text-zinc-900 disabled:opacity-50 focus-visible:border-red-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600/20"
+                  className="mt-1.5 min-h-[44px] w-full rounded-xl border border-[#2C3342] bg-[#0D1016] px-3 text-sm text-[#F4F6FA] disabled:opacity-50 focus-visible:border-[#E10600] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]/30"
                 >
                   {SCENARIO_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -224,7 +226,7 @@ export const NextRacePanel = memo(function NextRacePanel({
                 <div className="min-w-[120px]">
                   <label
                     htmlFor="race-weather-select"
-                    className="block text-xs font-semibold text-zinc-700"
+                    className="block text-xs font-semibold uppercase tracking-wider text-[#9BA5B7]"
                   >
                     Weather
                   </label>
@@ -233,7 +235,7 @@ export const NextRacePanel = memo(function NextRacePanel({
                     value={weather}
                     disabled={simulationBlocked}
                     onChange={(event) => setWeather(event.target.value as LiveWeatherType)}
-                    className="mt-1.5 min-h-[44px] w-full rounded-xl border border-zinc-200/80 bg-[#FAFAFA] px-3 text-sm text-zinc-900 disabled:opacity-50 focus-visible:border-red-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600/20"
+                    className="mt-1.5 min-h-[44px] w-full rounded-xl border border-[#2C3342] bg-[#0D1016] px-3 text-sm text-[#F4F6FA] disabled:opacity-50 focus-visible:border-[#E10600] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]/30"
                   >
                     {WEATHER_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
@@ -252,7 +254,7 @@ export const NextRacePanel = memo(function NextRacePanel({
                     primeRaceAudioOnGesture();
                     void onLaunchLiveRace({ weather, scenario });
                   }}
-                  className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-red-600 px-5 text-sm font-semibold text-white transition-all duration-150 ease-out hover:bg-red-700 active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+                  className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#E10600] px-5 text-sm font-bold text-white transition-all duration-150 ease-out hover:bg-[#FF1E17] active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
                 >
                   <Video className="h-4 w-4" aria-hidden="true" />
                   <span>Launch Live 3D Race</span>
@@ -263,10 +265,10 @@ export const NextRacePanel = memo(function NextRacePanel({
                 type="button"
                 disabled={simulationBlocked}
                 onClick={() => void onSimulateRace(scenario)}
-                className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-5 text-sm font-semibold transition-all duration-150 ease-out active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 ${
+                className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-5 text-sm font-semibold transition-all duration-150 ease-out active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] ${
                   onLaunchLiveRace
-                    ? 'border border-zinc-200/80 bg-[#FAFAFA] text-zinc-900 hover:bg-zinc-100'
-                    : 'bg-red-600 text-white hover:bg-red-700'
+                    ? 'border border-[#2C3342] bg-[#171B24] text-[#F4F6FA] hover:bg-[#1E2430]'
+                    : 'bg-[#E10600] text-white hover:bg-[#FF1E17]'
                 }`}
               >
                 <Play className="h-4 w-4" aria-hidden="true" />
@@ -277,7 +279,7 @@ export const NextRacePanel = memo(function NextRacePanel({
             </div>
           </>
         ) : (
-          <div className="text-sm text-zinc-600">
+          <div className="text-sm text-[#9BA5B7]">
             All races in this season have been completed.
           </div>
         )}
@@ -285,28 +287,28 @@ export const NextRacePanel = memo(function NextRacePanel({
 
       <aside
         aria-label="Last Race Summary"
-        className="flex flex-col justify-between rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] sm:p-6 lg:col-span-5"
+        className="flex flex-col justify-between rounded-2xl border border-[#242A36] bg-[#11141B] p-5 sm:p-6 lg:col-span-5"
       >
         {lastRaceSummary ? (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+              <span className="text-xs font-bold uppercase tracking-[0.14em] text-[#9BA5B7]">
                 Last Result • Round {lastRaceSummary.race.globalRound}
               </span>
               {saveSyncStatus === 'saved' && (
-                <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
+                <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold text-emerald-300">
                   <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Saved to Slot {slotNumber}</span>
                 </span>
               )}
               {saveSyncStatus === 'saving' && (
-                <span className="inline-flex items-center gap-1 rounded-lg bg-zinc-100 px-2.5 py-1 text-xs font-semibold text-zinc-700">
+                <span className="inline-flex items-center gap-1 rounded-lg border border-[#2C3342] bg-[#171B24] px-2.5 py-1 text-xs font-semibold text-[#F4F6FA]">
                   <RefreshCw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                   <span>Saving...</span>
                 </span>
               )}
               {saveSyncStatus === 'error' && (
-                <span className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700">
+                <span className="inline-flex items-center gap-1 rounded-lg border border-[#E10600]/60 bg-[#E10600]/15 px-2.5 py-1 text-xs font-semibold text-[#FF7B76]">
                   <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Save Failed</span>
                 </span>
@@ -314,10 +316,10 @@ export const NextRacePanel = memo(function NextRacePanel({
             </div>
 
             <div>
-              <p className="text-sm font-bold text-zinc-900">
+              <p className="text-sm font-bold text-[#F4F6FA]">
                 {formatRaceGroupLabel(lastRaceSummary.race)}
               </p>
-              <p className="tabular-nums mt-0.5 text-xs text-zinc-600">
+              <p className="tabular-nums mt-0.5 text-xs text-[#9BA5B7]">
                 {lastRaceSummary.race.result?.lapsCompleted ?? 0} /{' '}
                 {lastRaceSummary.race.result?.totalLaps ?? 10} Laps •{' '}
                 {lastRaceSummary.race.pointScale
@@ -327,13 +329,15 @@ export const NextRacePanel = memo(function NextRacePanel({
             </div>
 
             {lastRaceSummary.previousStage !== lastRaceSummary.nextStage && (
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
+              <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-xs font-semibold text-emerald-300">
                 Stage complete! Advancing to {STAGE_LABELS[lastRaceSummary.nextStage]}.
               </div>
             )}
 
             <div className="space-y-2">
-              <p className="text-xs font-semibold text-zinc-500">Top 3 Finishers</p>
+              <p className="text-xs font-bold uppercase tracking-wider text-[#9BA5B7]">
+                Top 3 Finishers
+              </p>
               {(lastRaceSummary.race.result?.finishOrder.slice(0, 3) ?? []).map((code, index) => {
                 const country = COUNTRY_BY_CODE[code];
                 const name = country?.name ?? code;
@@ -342,10 +346,18 @@ export const NextRacePanel = memo(function NextRacePanel({
                 return (
                   <div
                     key={code}
-                    className="flex items-center justify-between rounded-xl border border-zinc-200/70 bg-[#FAFAFA] px-3 py-2 text-xs"
+                    className="flex items-center justify-between rounded-xl border border-[#242A36] bg-[#0D1016] px-3 py-2 text-xs"
                   >
                     <div className="flex items-center gap-2">
-                      <span className="tabular-nums font-bold text-zinc-700">#{index + 1}</span>
+                      <span
+                        className={`tabular-nums inline-flex h-5 w-6 items-center justify-center rounded font-bold ${
+                          index === 0
+                            ? 'bg-[#E10600] text-white'
+                            : 'bg-[#171B24] text-[#F4F6FA]'
+                        }`}
+                      >
+                        #{index + 1}
+                      </span>
                       <MarbleSwatch
                         colors={colors}
                         label={name}
@@ -353,10 +365,10 @@ export const NextRacePanel = memo(function NextRacePanel({
                         pattern={country?.marblePattern}
                         size={22}
                       />
-                      <span className="font-medium text-zinc-900">{name}</span>
-                      <span className="font-mono text-zinc-500">{code}</span>
+                      <span className="font-semibold text-[#F4F6FA]">{name}</span>
+                      <span className="font-mono text-[#9BA5B7]">{code}</span>
                     </div>
-                    <span className="tabular-nums font-bold text-zinc-900">
+                    <span className="tabular-nums font-bold text-[#F4F6FA]">
                       +{formatAwardedPoints(pts)} pts
                     </span>
                   </div>
@@ -364,29 +376,29 @@ export const NextRacePanel = memo(function NextRacePanel({
               })}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200/80 pt-3 text-xs text-zinc-600">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#242A36] pt-3 text-xs text-[#9BA5B7]">
               <span>
                 Fastest Lap:{' '}
-                <strong className="font-mono text-violet-700">
+                <strong className="font-mono text-violet-300">
                   {lastRaceSummary.race.result?.fastestLapCode ?? '-'}
                 </strong>
                 {formattedFastestLap ? (
-                  <span className="tabular-nums text-zinc-500"> ({formattedFastestLap})</span>
+                  <span className="tabular-nums text-[#9BA5B7]"> ({formattedFastestLap})</span>
                 ) : null}
               </span>
               <span className="tabular-nums">
-                DNF: <strong>{lastRaceSummary.race.result?.dnfCodes.length ?? 0}</strong>
+                DNF: <strong className="text-[#F4F6FA]">{lastRaceSummary.race.result?.dnfCodes.length ?? 0}</strong>
               </span>
             </div>
 
             {saveSyncStatus === 'error' && !pendingUnsavedRace && (
-              <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800">
+              <div className="rounded-xl border border-[#E10600]/60 bg-[#E10600]/10 p-3 text-xs text-[#FFD4D2]">
                 <p>{saveSyncError ?? 'Firestore synchronization failed.'}</p>
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => void onRetrySave()}
-                  className="mt-2 inline-flex min-h-[36px] items-center rounded-lg bg-red-600 px-3 font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                  className="mt-2 inline-flex min-h-[36px] items-center rounded-lg bg-[#E10600] px-3 font-bold text-white hover:bg-[#FF1E17] disabled:opacity-50"
                 >
                   Retry Save
                 </button>
@@ -394,8 +406,8 @@ export const NextRacePanel = memo(function NextRacePanel({
             )}
           </div>
         ) : (
-          <div className="flex h-full flex-col justify-center space-y-2 text-sm text-zinc-500">
-            <p className="font-semibold text-zinc-800">No Races Run Yet</p>
+          <div className="flex h-full flex-col justify-center space-y-2 text-sm text-[#9BA5B7]">
+            <p className="font-bold text-[#F4F6FA]">No Races Run Yet</p>
             <p className="text-xs leading-relaxed">
               Click &ldquo;Simulate Next Race (Quick Sim)&rdquo; to run the next round and
               immediately sync standings to Slot {slotNumber}.

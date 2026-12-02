@@ -218,24 +218,28 @@ export function ChampionshipHubPage({
 
   return (
     <section aria-label="Championship Hub" className="space-y-6">
-      <header className="rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] sm:p-6">
+      <header className="relative overflow-hidden rounded-2xl border border-[#242A36] bg-[#11141B] p-5 sm:p-6">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 left-0 w-1.5 bg-[#E10600]"
+        />
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded-lg bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700">
-                Slot {slotNumber} Active
+              <span className="mgp-skew-pill inline-flex bg-[#E10600] px-2.5 py-1 text-xs font-bold text-white">
+                <span>Slot {slotNumber} Active</span>
               </span>
-              <span className="rounded-lg bg-zinc-100 px-2.5 py-1 text-xs font-semibold text-zinc-800">
+              <span className="rounded-lg border border-[#2C3342] bg-[#171B24] px-2.5 py-1 text-xs font-semibold text-[#F4F6FA]">
                 {STAGE_LABELS[season.currentStage]}
               </span>
               {saveSyncStatus === 'saved' && (
-                <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
+                <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold text-emerald-300">
                   <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Saved to Slot {slotNumber}</span>
                 </span>
               )}
               {saveSyncStatus === 'error' && (
-                <span className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700">
+                <span className="inline-flex items-center gap-1 rounded-lg border border-[#E10600]/60 bg-[#E10600]/15 px-2.5 py-1 text-xs font-semibold text-[#FF7B76]">
                   <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Not Synced</span>
                 </span>
@@ -245,24 +249,24 @@ export function ChampionshipHubPage({
                   type="button"
                   disabled={isBusy}
                   onClick={() => void onRetryPendingRaceSave()}
-                  className="inline-flex min-h-[28px] items-center rounded-lg bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                  className="inline-flex min-h-[28px] items-center rounded-lg bg-[#E10600] px-2.5 py-1 text-xs font-bold text-white hover:bg-[#FF1E17] disabled:opacity-50"
                 >
                   Retry Save
                 </button>
               )}
             </div>
 
-            <h2 className="text-xl font-bold tracking-tight text-zinc-900 sm:text-2xl">
+            <h2 className="text-xl font-extrabold italic tracking-tight text-[#F4F6FA] sm:text-2xl">
               {seasonName}
             </h2>
 
-            <p className="text-xs text-zinc-600">
+            <p className="text-xs text-[#9BA5B7]">
               Account:{' '}
-              <span className="font-semibold text-zinc-900">
+              <span className="font-semibold text-[#F4F6FA]">
                 {user?.displayName ?? user?.email ?? 'Google Account'}
               </span>{' '}
               • Season Progress:{' '}
-              <span className="tabular-nums font-bold text-zinc-900">
+              <span className="tabular-nums font-bold text-[#F4F6FA]">
                 {season.completedRacesCount} / {season.totalPlannedRaces} Races
               </span>
             </p>
@@ -273,9 +277,9 @@ export function ChampionshipHubPage({
               type="button"
               disabled={isBusy}
               onClick={() => void onSaveProgress()}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-zinc-200/80 bg-[#FAFAFA] px-4 text-sm font-semibold text-zinc-800 transition-all duration-150 ease-out hover:bg-zinc-100 active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:bg-[#1E2430] active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
             >
-              <Save className="h-4 w-4 text-zinc-600" aria-hidden="true" />
+              <Save className="h-4 w-4 text-[#9BA5B7]" aria-hidden="true" />
               <span>{saveSyncStatus === 'saving' ? 'Saving...' : 'Save to Cloud'}</span>
             </button>
 
@@ -283,18 +287,18 @@ export function ChampionshipHubPage({
               type="button"
               disabled={isBusy}
               onClick={onBackToSlots}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-zinc-200/80 bg-[#FAFAFA] px-4 text-sm font-medium text-zinc-800 transition-all duration-150 ease-out hover:bg-zinc-100 active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:bg-[#1E2430] active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
             >
-              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              <ArrowLeft className="h-4 w-4 text-[#9BA5B7]" aria-hidden="true" />
               <span>Back to Save Slots</span>
             </button>
           </div>
         </div>
 
         <div className="mt-4">
-          <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-200/80">
+          <div className="h-2 w-full overflow-hidden rounded-full bg-[#1C212C]">
             <div
-              className="h-full rounded-full bg-red-600 transition-all duration-200"
+              className="h-full rounded-full bg-[#E10600] transition-all duration-200"
               style={{ width: `${progressPct}%` }}
             />
           </div>
@@ -306,15 +310,15 @@ export function ChampionshipHubPage({
           role={notice.kind === 'error' ? 'alert' : 'status'}
           className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
             notice.kind === 'error'
-              ? 'border-red-200 bg-red-50 text-red-800'
-              : 'border-zinc-200/80 bg-white text-zinc-800'
+              ? 'border-[#E10600]/60 bg-[#E10600]/10 text-[#FFD4D2]'
+              : 'border-[#242A36] bg-[#11141B] text-[#F4F6FA]'
           }`}
         >
           <div className="flex items-center gap-2.5">
             {notice.kind === 'error' ? (
-              <AlertCircle className="h-4 w-4 shrink-0 text-red-600" aria-hidden="true" />
+              <AlertCircle className="h-4 w-4 shrink-0 text-[#E10600]" aria-hidden="true" />
             ) : (
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
             )}
             <span>{notice.message}</span>
           </div>
@@ -322,7 +326,7 @@ export function ChampionshipHubPage({
             type="button"
             onClick={onClearNotice}
             aria-label="Dismiss notification"
-            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100"
+            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-[#9BA5B7] hover:bg-[#171B24] hover:text-[#F4F6FA]"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -363,20 +367,20 @@ export function ChampionshipHubPage({
         {!stageUnlocked ? (
           <div
             role="status"
-            className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-300 bg-white p-8 text-center"
+            className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[#343D4E] bg-[#11141B] p-8 text-center"
           >
-            <Lock className="h-7 w-7 text-zinc-400" aria-hidden="true" />
-            <h3 className="mt-3 text-base font-bold text-zinc-900">
+            <Lock className="h-7 w-7 text-[#6E788B]" aria-hidden="true" />
+            <h3 className="mt-3 text-base font-bold text-[#F4F6FA]">
               {activeStageDef.label} Locked
             </h3>
-            <p className="mt-1 max-w-md text-sm text-zinc-600">
+            <p className="mt-1 max-w-md text-sm text-[#9BA5B7]">
               {activeStageDef.unlockRequirement}
             </p>
           </div>
         ) : (
           <>
             {(selectedStage === 'group_stage' || selectedStage === 'regional_finals') && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-200/80 bg-white p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#242A36] bg-[#11141B] p-4">
                 <div className="flex flex-wrap gap-2" role="tablist" aria-label="Region Filter">
                   {REGIONS.map((region) => {
                     const active = region.id === selectedRegion;
@@ -387,10 +391,10 @@ export function ChampionshipHubPage({
                         role="tab"
                         aria-selected={active}
                         onClick={() => setSelectedRegion(region.id)}
-                        className={`inline-flex min-h-[44px] items-center rounded-xl border px-4 text-sm font-semibold transition-all duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 ${
+                        className={`inline-flex min-h-[44px] items-center rounded-xl border px-4 text-sm font-semibold transition-all duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] ${
                           active
-                            ? 'border-red-600 bg-red-600 text-white'
-                            : 'border-zinc-200/80 bg-[#FAFAFA] text-zinc-800 hover:bg-zinc-100'
+                            ? 'border-[#E10600] bg-[#E10600] text-white'
+                            : 'border-[#2C3342] bg-[#171B24] text-[#F4F6FA] hover:bg-[#1E2430]'
                         }`}
                       >
                         {region.displayName}
@@ -402,11 +406,11 @@ export function ChampionshipHubPage({
                 {selectedStage === 'group_stage' &&
                   activeRegionConfig.hasFastestLapBonus &&
                   fastestLapInfo.bonusRecipientCode && (
-                    <div className="inline-flex items-center gap-2 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-medium text-violet-900">
-                      <Sparkles className="h-3.5 w-3.5 text-violet-700" aria-hidden="true" />
+                    <div className="inline-flex items-center gap-2 rounded-xl border border-violet-500/40 bg-violet-950/50 px-3 py-2 text-xs font-medium text-violet-200">
+                      <Sparkles className="h-3.5 w-3.5 text-violet-300" aria-hidden="true" />
                       <span>
                         {activeRegionConfig.displayName} Fastest Lap Bonus:{' '}
-                        <strong>
+                        <strong className="text-white">
                           {COUNTRY_BY_CODE[fastestLapInfo.bonusRecipientCode]?.name ??
                             fastestLapInfo.bonusRecipientCode}
                         </strong>{' '}

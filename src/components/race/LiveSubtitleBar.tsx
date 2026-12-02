@@ -25,20 +25,22 @@ export function LiveSubtitleBar({ commentary, activePov, muted }: LiveSubtitleBa
     <div
       aria-label="Live Commentary Subtitle"
       aria-live="polite"
-      className="flex min-h-[48px] items-center justify-between gap-3 rounded-2xl border border-zinc-800/80 bg-zinc-950 px-4 py-2.5 text-white"
+      className="flex min-h-[48px] items-center justify-between gap-3 rounded-2xl border border-[#242A36] border-l-4 border-l-[#E10600] bg-[#0D1016] px-4 py-2.5 text-[#F4F6FA]"
     >
       <div className="flex min-w-0 items-center gap-2.5">
         <span
-          className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+          className={`mgp-skew-pill inline-flex shrink-0 items-center px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider ${
             commentary.isSpeaking && !muted
-              ? 'bg-red-600 text-white'
-              : 'bg-zinc-800 text-zinc-300'
+              ? 'bg-[#E10600] text-white'
+              : 'bg-[#171B24] text-[#9BA5B7] ring-1 ring-[#2C3342]'
           }`}
         >
-          <Radio className="h-3 w-3" aria-hidden="true" />
-          <span>{povLabel}</span>
+          <span className="inline-flex items-center gap-1">
+            <Radio className="h-3 w-3" aria-hidden="true" />
+            <span>{povLabel}</span>
+          </span>
         </span>
-        <p className="truncate text-xs font-medium text-zinc-100 sm:text-sm">
+        <p className="truncate text-xs font-medium text-[#F4F6FA] sm:text-sm">
           {line
             ? line.text
             : 'Commentary feed standing by — live race telemetry connected.'}
@@ -46,11 +48,11 @@ export function LiveSubtitleBar({ commentary, activePov, muted }: LiveSubtitleBa
       </div>
 
       {muted ? (
-        <span className="shrink-0 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+        <span className="shrink-0 rounded-md border border-[#2C3342] bg-[#171B24] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#9BA5B7]">
           Subtitles Only
         </span>
       ) : commentary.voiceFallbackReason !== null ? (
-        <span className="shrink-0 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+        <span className="shrink-0 rounded-md border border-[#2C3342] bg-[#171B24] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#9BA5B7]">
           Subtitle Fallback
         </span>
       ) : null}

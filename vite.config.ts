@@ -7,6 +7,7 @@ export default defineConfig({
   build: {
     rolldownOptions: {
       output: {
+        // Vite 8 / Rolldown native equivalent of manualChunks to isolate heavy 3D, physics, and Firebase vendors.
         codeSplitting: {
           groups: [
             {
@@ -52,5 +53,6 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
+    maxWorkers: 2,
   },
 });

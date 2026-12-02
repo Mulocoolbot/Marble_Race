@@ -5,6 +5,8 @@ import type { CameraPovMode } from '../../racing3d/cameraManager';
 import type { LiveHudSnapshot } from '../../racing3d/liveRaceEngine';
 import type { RacePhase } from '../../racing3d/raceController';
 import type { CountryCode } from '../../types/tournament';
+import { LogoLoadingScreen } from '../brand/LogoLoadingScreen';
+import { LogoWipeTransition } from '../brand/LogoWipeTransition';
 import { AudioControlsBar } from './AudioControlsBar';
 import { BroadcastBannerOverlay } from './BroadcastBannerOverlay';
 import { BroadcastLeaderboard } from './BroadcastLeaderboard';
@@ -42,6 +44,15 @@ const PHASE_LABELS: Readonly<Record<RacePhase, string>> = {
   RED_FLAGGED: 'Red Flagged — Saving',
 };
 
+const PHASE_WIPE_LABELS: Readonly<Record<RacePhase, string>> = {
+  IDLE: 'GRID STANDBY',
+  QUALIFYING_SPRINT: 'QUALIFYING SPRINT',
+  GRID_READY: 'STARTING GRID',
+  RACING_10_LAPS: 'LIGHTS OUT — MAIN RACE',
+  FINISHED: 'CHEQUERED FLAG',
+  RED_FLAGGED: 'RED FLAG — SESSION STOPPED',
+};
+
 export function BroadcastHud({
   viewportRef,
   engineStatus,
@@ -67,34 +78,43 @@ export function BroadcastHud({
   const focus = hud?.cameraFocus ?? null;
   const pipRect = hud?.pipRect ?? null;
   const activePov: CameraPovMode = focus?.activePov ?? 'follow_leader';
+  const wipePhaseKey = snapshot && snapshot.phase !== 'IDLE' ? snapshot.phase : 'IDLE';
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
       <div className="space-y-3 lg:col-span-8">
-        <div className="relative h-[420px] w-full overflow-hidden rounded-2xl border border-zinc-200/80 bg-zinc-950 sm:h-[520px]">
+        <div className="relative h-[420px] w-full overflow-hidden rounded-2xl border border-[#2C3342] bg-[#0A0C10] shadow-[0_12px_36px_rgba(0,0,0,0.5)] sm:h-[520px]">
           <div ref={viewportRef} className="h-full w-full" />
 
+          <LogoWipeTransition
+            triggerKey={wipePhaseKey}
+            label={PHASE_WIPE_LABELS[wipePhaseKey]}
+            durationMs={640}
+            scope="container"
+          />
+
           {engineStatus === 'loading' && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center bg-zinc-950/85 text-zinc-200">
-              <div className="h-6 w-48 animate-pulse rounded-lg bg-zinc-800" />
-              <p className="mt-3 text-xs text-zinc-400">Loading 3D physics &amp; stadium...</p>
-            </div>
+            <LogoLoadingScreen
+              variant="overlay"
+              status="Initializing 3D Physics & Broadcast Audio..."
+              detail="Loading Three.js stadium, Rapier3D WASM & commentator TTS"
+            />
           )}
 
           {engineStatus === 'error' && (
             <div
               role="alert"
-              className="absolute inset-0 flex flex-col items-center justify-center bg-zinc-950/90 p-6 text-center text-white"
+              className="absolute inset-0 flex flex-col items-center justify-center bg-[#0A0C10]/95 p-6 text-center text-[#F4F6FA]"
             >
               <AlertTriangle className="h-8 w-8 text-amber-400" aria-hidden="true" />
-              <p className="mt-2 text-sm font-semibold">3D Renderer Unavailable</p>
-              <p className="mt-1 max-w-md text-xs text-zinc-400">
+              <p className="mt-2 text-sm font-bold">3D Renderer Unavailable</p>
+              <p className="mt-1 max-w-md text-xs text-[#9BA5B7]">
                 {engineError ?? 'WebGL context failed to initialize.'}
               </p>
               <button
                 type="button"
                 onClick={onSkipToResult}
-                className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-red-600 px-4 text-sm font-semibold text-white hover:bg-red-700"
+                className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#E10600] px-4 text-sm font-bold text-white hover:bg-[#FF1E17]"
               >
                 <SkipForward className="h-4 w-4" aria-hidden="true" />
                 <span>Resolve with Quick Sim</span>
@@ -103,33 +123,39 @@ export function BroadcastHud({
           )}
 
           {snapshot && (
-            <div className="pointer-events-none absolute inset-x-3 top-3 flex flex-col gap-2">
+            <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-col gap-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded-xl bg-zinc-950/85 px-3 py-1.5 text-xs font-semibold text-white">
-                    {PHASE_LABELS[snapshot.phase]}
+                  <span className="mgp-skew-pill inline-flex border border-[#E10600]/70 bg-[#0A0C10]/90 px-3 py-1.5 text-xs font-extrabold uppercase tracking-wider text-[#F4F6FA]">
+                    <span>{PHASE_LABELS[snapshot.phase]}</span>
                   </span>
                   {snapshot.phase === 'RACING_10_LAPS' && (
-                    <span className="tabular-nums rounded-xl bg-zinc-950/85 px-3 py-1.5 text-xs font-bold text-white">
-                      Lap {Math.min(snapshot.totalLaps, snapshot.leaderCompletedLaps + 1)} /{' '}
-                      {snapshot.totalLaps}
+                    <span className="mgp-skew-pill inline-flex border border-[#343D4E] bg-[#11141B]/95 px-3 py-1.5 text-xs font-extrabold text-[#F4F6FA]">
+                      <span className="tabular-nums">
+                        LAP {Math.min(snapshot.totalLaps, snapshot.leaderCompletedLaps + 1)} /{' '}
+                        {snapshot.totalLaps}
+                      </span>
                     </span>
                   )}
                   {snapshot.phase === 'GRID_READY' && (
-                    <span className="tabular-nums rounded-xl bg-red-600 px-3 py-1.5 text-xs font-bold text-white">
-                      Lights Out in {snapshot.countdownSec.toFixed(1)}s
+                    <span className="mgp-skew-pill inline-flex bg-[#E10600] px-3 py-1.5 text-xs font-extrabold text-white">
+                      <span className="tabular-nums">
+                        Lights Out in {snapshot.countdownSec.toFixed(1)}s
+                      </span>
                     </span>
                   )}
                   {snapshot.emergencyMarble.active && (
-                    <span className="rounded-xl bg-amber-400 px-3 py-1.5 text-xs font-bold text-zinc-950">
-                      Emergency Marble ({snapshot.emergencyMarble.targetCode ?? 'Track'})
+                    <span className="mgp-skew-pill inline-flex bg-amber-400 px-3 py-1.5 text-xs font-extrabold text-[#0A0C10]">
+                      <span>
+                        Emergency Marble ({snapshot.emergencyMarble.targetCode ?? 'Track'})
+                      </span>
                     </span>
                   )}
                 </div>
 
                 {focus?.isReplayActive && (
-                  <span className="tabular-nums rounded-xl bg-red-600 px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-white">
-                    Instant Replay 0.6x
+                  <span className="mgp-skew-pill inline-flex bg-[#E10600] px-3 py-1.5 text-xs font-extrabold uppercase tracking-wider text-white">
+                    <span className="tabular-nums">Instant Replay 0.6x</span>
                   </span>
                 )}
               </div>
@@ -146,17 +172,17 @@ export function BroadcastHud({
                 width: `${(pipRect.width * 100).toFixed(2)}%`,
                 height: `${(pipRect.height * 100).toFixed(2)}%`,
               }}
-              className="pointer-events-none absolute rounded-lg border-2 border-white/90 shadow-md"
+              className="pointer-events-none absolute z-20 rounded-lg border-2 border-[#F4F6FA]/90 shadow-lg"
             >
               <div className="pointer-events-auto flex items-center justify-between px-1.5 py-1">
-                <span className="rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
+                <span className="rounded bg-[#E10600] px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white">
                   Live Race
                 </span>
                 <button
                   type="button"
                   onClick={onDismissReplay}
                   aria-label="Close Replay and Return to Live Feed"
-                  className="inline-flex h-6 w-6 items-center justify-center rounded bg-zinc-950/80 text-white hover:bg-zinc-900"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded bg-[#0A0C10]/85 text-white hover:bg-[#171B24]"
                 >
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
@@ -179,22 +205,22 @@ export function BroadcastHud({
           muted={hud?.audio.muted ?? false}
         />
 
-        <div className="space-y-3 rounded-2xl border border-zinc-200/80 bg-white p-3">
+        <div className="space-y-3 rounded-2xl border border-[#242A36] bg-[#11141B] p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={onTogglePause}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-zinc-200/80 bg-[#FAFAFA] px-4 text-sm font-semibold text-zinc-800 hover:bg-zinc-100"
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] hover:bg-[#1E2430]"
               >
                 {paused ? (
                   <>
-                    <Play className="h-4 w-4" aria-hidden="true" />
+                    <Play className="h-4 w-4 text-[#E10600]" aria-hidden="true" />
                     <span>Resume</span>
                   </>
                 ) : (
                   <>
-                    <Pause className="h-4 w-4" aria-hidden="true" />
+                    <Pause className="h-4 w-4 text-[#9BA5B7]" aria-hidden="true" />
                     <span>Pause</span>
                   </>
                 )}
@@ -206,10 +232,10 @@ export function BroadcastHud({
                   type="button"
                   onClick={() => onSpeedChange(mult)}
                   aria-pressed={speedMultiplier === mult}
-                  className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-4 text-sm font-semibold transition-all duration-150 ${
+                  className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-4 text-sm font-bold transition-all duration-150 ${
                     speedMultiplier === mult
-                      ? 'border-red-600 bg-red-600 text-white'
-                      : 'border-zinc-200/80 bg-[#FAFAFA] text-zinc-800 hover:bg-zinc-100'
+                      ? 'border-[#E10600] bg-[#E10600] text-white'
+                      : 'border-[#2C3342] bg-[#171B24] text-[#F4F6FA] hover:bg-[#1E2430]'
                   }`}
                 >
                   <FastForward className="h-4 w-4" aria-hidden="true" />
@@ -221,7 +247,7 @@ export function BroadcastHud({
                 <button
                   type="button"
                   onClick={onSkipCountdown}
-                  className="inline-flex min-h-[44px] items-center rounded-xl border border-zinc-200/80 bg-[#FAFAFA] px-3 text-xs font-semibold text-zinc-800 hover:bg-zinc-100"
+                  className="inline-flex min-h-[44px] items-center rounded-xl border border-[#E10600]/60 bg-[#E10600]/15 px-3 text-xs font-bold text-[#F4F6FA] hover:bg-[#E10600] hover:text-white"
                 >
                   Start Now
                 </button>

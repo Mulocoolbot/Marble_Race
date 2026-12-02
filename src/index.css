@@ -1,11 +1,156 @@
 @import "tailwindcss";
 
+:root {
+  --mgp-bg: #0A0C10;
+  --mgp-surface: #11141B;
+  --mgp-surface-elevated: #171B24;
+  --mgp-surface-inset: #0D1016;
+  --mgp-border: #242A36;
+  --mgp-border-strong: #343D4E;
+  --mgp-red: #E10600;
+  --mgp-red-hot: #FF1E17;
+  --mgp-white: #F4F6FA;
+  --mgp-silver: #9BA5B7;
+  --mgp-muted: #6E788B;
+}
+
 @layer base {
   html {
+    color-scheme: dark;
+    background-color: var(--mgp-bg);
+    color: var(--mgp-white);
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer components {
+  .mgp-carbon-canvas {
+    background-color: var(--mgp-bg);
+    background-image: repeating-linear-gradient(
+      135deg,
+      rgba(244, 246, 250, 0.018) 0 1px,
+      transparent 1px 10px
+    );
+  }
+
+  .mgp-panel {
+    background-color: var(--mgp-surface);
+    border: 1px solid var(--mgp-border);
+  }
+
+  .mgp-skew-pill {
+    transform: skewX(-10deg);
+  }
+
+  .mgp-skew-pill > * {
+    transform: skewX(10deg);
+  }
+
+  .mgp-broadcast-bar {
+    border-top: 2px solid var(--mgp-red);
+  }
+
+  .mgp-orbit-ring {
+    transform-origin: center;
+    animation: mgp-orbit 2.4s linear infinite;
+  }
+
+  .mgp-logo-pulse {
+    animation: mgp-pulse 1.8s ease-in-out infinite;
+  }
+
+  .mgp-logo-sweep {
+    animation: mgp-sweep 1.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  }
+
+  .mgp-bar-slide {
+    animation: mgp-bar-slide 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+
+  .mgp-wipe-in {
+    will-change: transform;
+    animation: mgp-wipe-in var(--mgp-wipe-in-ms, 260ms) cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  .mgp-wipe-hold {
+    will-change: transform;
+    transform: translate3d(0%, 0, 0);
+  }
+
+  .mgp-wipe-out {
+    will-change: transform;
+    animation: mgp-wipe-out var(--mgp-wipe-out-ms, 275ms) cubic-bezier(0.7, 0, 0.84, 0) forwards;
+  }
+}
+
+@keyframes mgp-orbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes mgp-pulse {
+  0%,
+  100% {
+    opacity: 0.92;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.03);
+  }
+}
+
+@keyframes mgp-sweep {
+  0% {
+    transform: translateX(-140%);
+  }
+  100% {
+    transform: translateX(240%);
+  }
+}
+
+@keyframes mgp-bar-slide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+@keyframes mgp-wipe-in {
+  from {
+    transform: translate3d(-115%, 0, 0);
+  }
+  to {
+    transform: translate3d(0%, 0, 0);
+  }
+}
+
+@keyframes mgp-wipe-out {
+  from {
+    transform: translate3d(0%, 0, 0);
+  }
+  to {
+    transform: translate3d(115%, 0, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mgp-orbit-ring,
+  .mgp-logo-pulse,
+  .mgp-logo-sweep,
+  .mgp-bar-slide,
+  .mgp-wipe-in,
+  .mgp-wipe-out {
+    animation: none;
   }
 }
