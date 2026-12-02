@@ -56,7 +56,7 @@ function makeMetadata(
 function createAuditStoreHarness(adapter?: RaceEngineAdapter) {
   let authListener: ((user: AuthUser | null) => void) | null = null;
   let shouldFailSave = false;
-  let failMessage = 'Layanan Cloud Firestore tidak terjangkau. Periksa koneksi internet Anda.';
+  let failMessage = 'Cloud Firestore is unreachable. Check your internet connection and try again.';
 
   const savedHistory: Array<{
     slotId: SaveSlotId;
@@ -184,7 +184,7 @@ describe('Sprint 4 Debugging & Bughunter Audit', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirm & Save to Slot' }));
 
     await waitFor(() => {
-      expect(screen.getByRole('alert')).toHaveTextContent(/Cloud Firestore tidak terjangkau/i);
+      expect(screen.getByRole('alert')).toHaveTextContent(/Cloud Firestore is unreachable/i);
     });
 
     expect(harness.store.getState().currentView).toBe('group_draw');
@@ -218,7 +218,7 @@ describe('Sprint 4 Debugging & Bughunter Audit', () => {
     fireEvent.click(screen.getByRole('button', { name: /Simulate Next Race/i }));
 
     await waitFor(() => {
-      expect(screen.getByText(/Penyimpanan Ronde 1\/70 Tertunda/i)).toBeInTheDocument();
+      expect(screen.getByText(/Round 1\/70 Save Pending/i)).toBeInTheDocument();
     });
 
     // Progress and season state MUST NOT jump ahead!
@@ -252,7 +252,7 @@ describe('Sprint 4 Debugging & Bughunter Audit', () => {
     fireEvent.click(screen.getByRole('button', { name: /Simulate Next Race/i }));
 
     await waitFor(() => {
-      expect(screen.getByText(/Penyimpanan Ronde 70\/70 Tertunda/i)).toBeInTheDocument();
+      expect(screen.getByText(/Round 70\/70 Save Pending/i)).toBeInTheDocument();
     });
     expect(harness.store.getState().activeSeason?.status).toBe('in_progress');
     expect(screen.queryByRole('region', { name: 'World Champion Podium' })).not.toBeInTheDocument();
@@ -382,9 +382,9 @@ describe('Sprint 4 Debugging & Bughunter Audit', () => {
     );
 
     fireEvent.click(screen.getByRole('tab', { name: 'Asia' }));
-    expect(screen.getAllByText('Asia • Top 7 Lolos Langsung')).toHaveLength(3);
-    fireEvent.click(screen.getByRole('tab', { name: 'Eropa' }));
-    expect(screen.getAllByText('Eropa • Top 11 Lolos Langsung')).toHaveLength(2);
+    expect(screen.getAllByText('Asia • Top 7 Direct Qualifiers')).toHaveLength(3);
+    fireEvent.click(screen.getByRole('tab', { name: 'Europe' }));
+    expect(screen.getAllByText('Europe • Top 11 Direct Qualifiers')).toHaveLength(2);
     cleanup();
 
     // GroupDrawPage switches all 4 region tabs covering all 195 countries cleanly
@@ -403,7 +403,7 @@ describe('Sprint 4 Debugging & Bughunter Audit', () => {
     );
 
     const renderedCodes = new Set<string>();
-    for (const label of [/Afrika/i, /Americas & Oseania/i, /^Asia/i, /^Eropa/i]) {
+    for (const label of [/Africa/i, /Americas & Oceania/i, /^Asia/i, /^Europe/i]) {
       fireEvent.click(screen.getByRole('tab', { name: label }));
       for (const item of screen.getAllByRole('listitem')) {
         const codeMatch = item.textContent?.match(/[A-Z]{3}$/);
@@ -427,7 +427,7 @@ describe('Sprint 4 Debugging & Bughunter Audit', () => {
 
     const physicsStubAdapter: RaceEngineAdapter = {
       id: 'phase2-physics-engine',
-      mode: 'interactive',
+      mode: 'live_3d',
       async runRace(request) {
         const reversed = [...request.race.participantCodes].reverse();
         const result: RaceResultInput = {

@@ -10,7 +10,13 @@ import { ChampionshipHubPage } from './pages/ChampionshipHubPage';
 import { GroupDrawPage } from './pages/GroupDrawPage';
 import { HomePage } from './pages/HomePage';
 import { SlotSelectPage } from './pages/SlotSelectPage';
-import { useGameStore } from './store/useGameStore';
+import {
+  useAuthSlice,
+  useGameStore,
+  useSeasonSlice,
+  useSlotSlice,
+  useUiSlice,
+} from './store/useGameStore';
 import type { RegionId } from './types/tournament';
 
 const ALLOWED_QUERY_REGEX = /^[a-zA-Z0-9\s.'-]*$/;
@@ -20,7 +26,11 @@ export function App() {
   const [query, setQuery] = useState('');
   const [isRevalidating, setIsRevalidating] = useState(false);
   const timerRef = useRef<number | null>(null);
-  const game = useGameStore();
+
+  const auth = useAuthSlice();
+  const ui = useUiSlice();
+  const slot = useSlotSlice();
+  const season = useSeasonSlice();
 
   useEffect(() => {
     const unsubscribe = useGameStore.getState().initAuth();
@@ -36,7 +46,7 @@ export function App() {
 
   const queryError = useMemo(() => {
     if (!ALLOWED_QUERY_REGEX.test(query)) {
-      return 'Gunakan huruf, angka, spasi, titik, apostrof, atau tanda hubung saja.';
+      return 'Use letters, numbers, spaces, periods, apostrophes, or hyphens only.';
     }
     return null;
   }, [query]);
@@ -71,7 +81,8 @@ export function App() {
     }, 150);
   };
 
-  const { navigateTo, closeAuthModal } = game;
+  const { navigateTo } = ui;
+  const { closeAuthModal } = auth;
 
   const handleGoHome = useCallback(() => {
     navigateTo('home');
@@ -93,83 +104,83 @@ export function App() {
   return (
     <div className="flex min-h-screen flex-col bg-[#FAFAFA] text-zinc-900">
       <AppHeader
-        user={game.user}
-        authLoading={game.authLoading}
-        authBusy={game.authBusy}
+        user={auth.user}
+        authLoading={auth.authLoading}
+        authBusy={auth.authBusy}
         onGoHome={handleGoHome}
-        onOpenAuthModal={game.openAuthModal}
-        onSignOut={game.signOutUser}
+        onOpenAuthModal={auth.openAuthModal}
+        onSignOut={auth.signOutUser}
       />
 
       <main className="mx-auto w-full max-w-7xl flex-1 space-y-8 px-4 py-8 sm:px-6 lg:px-8">
-        {game.currentView === 'home' && (
+        {ui.currentView === 'home' && (
           <HomePage
             totalCountries={COUNTRIES.length}
             regions={REGIONS}
             countsByRegion={countsByRegion}
-            isLoggedIn={game.user !== null}
-            onStart={game.handleStartClick}
+            isLoggedIn={auth.user !== null}
+            onStart={ui.handleStartClick}
             onOpenCountries={handleOpenCountries}
           />
         )}
 
-        {game.currentView === 'slots' && (
+        {ui.currentView === 'slots' && (
           <SlotSelectPage
-            user={game.user}
-            slots={game.slots}
-            slotsLoading={game.slotsLoading}
-            slotsError={game.slotsError}
-            busySlotId={game.busySlotId}
-            busyAction={game.busyAction}
-            activeSlotId={game.activeSlotId}
-            notice={game.notice}
+            user={auth.user}
+            slots={slot.slots}
+            slotsLoading={slot.slotsLoading}
+            slotsError={slot.slotsError}
+            busySlotId={slot.busySlotId}
+            busyAction={slot.busyAction}
+            activeSlotId={season.activeSlotId}
+            notice={ui.notice}
             onBackHome={handleGoHome}
-            onRefreshSlots={game.refreshSlots}
-            onNewChampionship={game.beginNewChampionshipDraw}
-            onLoadSlot={game.loadExistingSlot}
-            onDeleteSlot={game.deleteUserSlot}
-            onClearNotice={game.clearNotice}
+            onRefreshSlots={slot.refreshSlots}
+            onNewChampionship={season.beginNewChampionshipDraw}
+            onLoadSlot={slot.loadExistingSlot}
+            onDeleteSlot={slot.deleteUserSlot}
+            onClearNotice={ui.clearNotice}
           />
         )}
 
-        {game.currentView === 'group_draw' && game.pendingDraw && (
+        {ui.currentView === 'group_draw' && season.pendingDraw && (
           <GroupDrawPage
-            slotId={game.pendingDraw.slotId}
-            seasonName={game.pendingDraw.seasonName}
-            drawResult={game.pendingDraw.drawResult}
-            isSaving={game.busySlotId !== null}
-            notice={game.notice}
-            onRunDraw={game.runPendingGroupDraw}
-            onConfirmAndSave={game.confirmPendingDrawAndSave}
-            onCancel={game.cancelPendingDraw}
-            onClearNotice={game.clearNotice}
+            slotId={season.pendingDraw.slotId}
+            seasonName={season.pendingDraw.seasonName}
+            drawResult={season.pendingDraw.drawResult}
+            isSaving={slot.busySlotId !== null}
+            notice={ui.notice}
+            onRunDraw={season.runPendingGroupDraw}
+            onConfirmAndSave={season.confirmPendingDrawAndSave}
+            onCancel={season.cancelPendingDraw}
+            onClearNotice={ui.clearNotice}
           />
         )}
 
-        {game.currentView === 'championship_hub' &&
-          game.activeSeason &&
-          game.activeSlotId && (
+        {ui.currentView === 'championship_hub' &&
+          season.activeSeason &&
+          season.activeSlotId && (
             <ChampionshipHubPage
-              user={game.user}
-              slotId={game.activeSlotId}
-              seasonName={game.activeSeasonName ?? 'Championship'}
-              season={game.activeSeason}
-              runningRaceId={game.runningRaceId}
-              saveSyncStatus={game.saveSyncStatus}
-              saveSyncError={game.saveSyncError}
-              lastRaceSummary={game.lastRaceSummary}
-              pendingUnsavedRace={game.pendingUnsavedRace}
-              notice={game.notice}
-              onSimulateNextRace={game.simulateNextRace}
-              onSaveProgress={game.saveActiveSeason}
-              onRetryPendingRaceSave={game.retryPendingRaceSave}
-              onDiscardPendingRaceSave={game.discardPendingRaceSave}
+              user={auth.user}
+              slotId={season.activeSlotId}
+              seasonName={season.activeSeasonName ?? 'Championship'}
+              season={season.activeSeason}
+              runningRaceId={season.runningRaceId}
+              saveSyncStatus={season.saveSyncStatus}
+              saveSyncError={season.saveSyncError}
+              lastRaceSummary={season.lastRaceSummary}
+              pendingUnsavedRace={season.pendingUnsavedRace}
+              notice={ui.notice}
+              onSimulateNextRace={season.simulateNextRace}
+              onSaveProgress={season.saveActiveSeason}
+              onRetryPendingRaceSave={season.retryPendingRaceSave}
+              onDiscardPendingRaceSave={season.discardPendingRaceSave}
               onBackToSlots={handleBackToSlots}
-              onClearNotice={game.clearNotice}
+              onClearNotice={ui.clearNotice}
             />
           )}
 
-        {game.currentView === 'countries' && (
+        {ui.currentView === 'countries' && (
           <div className="space-y-6">
             <button
               type="button"
@@ -177,7 +188,7 @@ export function App() {
               className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-zinc-200/80 bg-white px-4 text-sm font-medium text-zinc-800 hover:bg-zinc-50"
             >
               <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-              <span>Kembali ke Beranda</span>
+              <span>Back to Home</span>
             </button>
 
             <RegionSummaryGrid
@@ -206,25 +217,25 @@ export function App() {
       </main>
 
       <AuthModal
-        isOpen={game.authModalOpen}
-        isFirebaseConfigured={game.isFirebaseConfigured}
-        firebaseConfigError={game.firebaseConfigError}
-        missingEnvKeys={game.missingEnvKeys}
-        user={game.user}
-        authBusy={game.authBusy}
-        authError={game.authError}
-        onClose={game.closeAuthModal}
-        onSignInWithGoogle={game.signInWithGoogle}
-        onSignOut={game.signOutUser}
+        isOpen={auth.authModalOpen}
+        isFirebaseConfigured={auth.isFirebaseConfigured}
+        firebaseConfigError={auth.firebaseConfigError}
+        missingEnvKeys={auth.missingEnvKeys}
+        user={auth.user}
+        authBusy={auth.authBusy}
+        authError={auth.authError}
+        onClose={auth.closeAuthModal}
+        onSignInWithGoogle={auth.signInWithGoogle}
+        onSignOut={auth.signOutUser}
         onProceedToSlots={handleProceedToSlots}
-        onClearError={game.clearAuthError}
+        onClearError={auth.clearAuthError}
       />
 
       <footer className="border-t border-zinc-200/80 bg-white py-5">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 text-xs text-zinc-500 sm:px-6 lg:px-8">
-          <span>Marble Race Championship — Sprint 4</span>
+          <span>Marble Race Championship — Sprint 5</span>
           <span className="tabular-nums">
-            {COUNTRIES.length} Negara • {REGIONS.length} Region Kualifikasi
+            {COUNTRIES.length} Countries • {REGIONS.length} Qualification Regions
           </span>
         </div>
       </footer>

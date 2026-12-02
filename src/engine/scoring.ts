@@ -20,7 +20,7 @@ export interface CalculatedRacePoints {
 export function getPointTableForGrid(gridSize: number): readonly number[] {
   const table = GRID_POINT_TABLES[gridSize];
   if (!table) {
-    throw new Error(`Ukuran grid ${gridSize} tidak memiliki tabel poin yang valid.`);
+    throw new Error(`Grid size ${gridSize} does not have a valid points table.`);
   }
   return table;
 }
@@ -31,7 +31,7 @@ export function getPointTableForGrid(gridSize: number): readonly number[] {
  */
 export function normalizePoints(value: number): number {
   if (!Number.isFinite(value) || value < 0) {
-    throw new RangeError(`Nilai poin tidak valid: ${value}.`);
+    throw new RangeError(`Invalid point value: ${value}.`);
   }
   const normalized = Math.round(value * 2) / 2;
   return normalized === 0 ? 0 : normalized;
@@ -74,7 +74,7 @@ export function calculateRacePoints(
   const totalParticipants = parsed.finishOrder.length + parsed.dnfCodes.length;
   if (totalParticipants > gridSize) {
     throw new Error(
-      `Jumlah peserta (${totalParticipants}) melebihi kapasitas grid (${gridSize}).`,
+      `Participant count (${totalParticipants}) exceeds grid capacity (${gridSize}).`,
     );
   }
 

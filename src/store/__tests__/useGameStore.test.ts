@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { COUNTRIES } from '../../data/countries';
 import { createSeededRng, generateRegionalGroupDraw } from '../../engine/draw';
 import { createMockRaceAdapter } from '../../engine/mockRaceSimulator';
+import { createLive3DRaceAdapter } from '../../engine/raceAdapter';
 import { createInitialSeason } from '../../engine/seasonManager';
 import type { AuthUser } from '../../services/authService';
 import { createEmptySaveSlots, type SaveSlotMetadata, type SaveSlotSummary } from '../../types/saveSlot';
@@ -187,6 +188,119 @@ describe('useGameStore Steps 1-3 workflow', () => {
     expect(saveSlot).toHaveBeenCalledTimes(3);
     expect(store.getState().activeSeason?.completedRacesCount).toBe(2);
     expect(store.getState().lastRaceSummary?.race.pointScale).toBe('half');
+    unsub();
+  });
+
+  it('clears stale sync errors on slot switch and guards slot actions while a live_3d race is running', async () => {
+    const liveBridge = createLive3DRaceAdapter();
+    const authSub: { cb: ((user: AuthUser | null) => void) | null } = { cb: null };
+    const user = createFakeUser('uid-sync-audit');
+
+    const loadSlot = vi.fn(async (_uid: string, slotId: 'slot_1' | 'slot_2' | 'slot_3') => {
+      const draw = generateRegionalGroupDraw(COUNTRIES, createSeededRng(`load-${slotId}`), {
+        seed: `load-${slotId}`,
+        drawnAt: '2026-12-02T00:00:00.000Z',
+      });
+      const season = createInitialSeason(draw, { seasonId: `season-${slotId}` });
+      const metadata: SaveSlotMetadata = {
+        slotId,
+        slotNumber: slotId === 'slot_1' ? 1 : slotId === 'slot_2' ? 2 : 3,
+        seasonName: `Season ${slotId}`,
+        seasonId: season.seasonId,
+        currentStage: season.currentStage,
+        completedRaces: 0,
+        totalRaces: 70,
+        champion: null,
+        schemaVersion: 1,
+        updatedAt: '2026-12-02T12:00:00.000Z',
+      };
+      return { metadata, seasonState: season };
+    });
+
+    let failSave = true;
+    const saveSlot = vi.fn(
+      async (
+        _uid: string,
+        slotId: 'slot_1' | 'slot_2' | 'slot_3',
+        seasonState: ReturnType<typeof createInitialSeason>,
+        seasonName?: string,
+      ): Promise<SaveSlotMetadata> => {
+        if (failSave) {
+          throw new Error('Temporary network outage');
+        }
+        return {
+          slotId,
+          slotNumber: slotId === 'slot_1' ? 1 : slotId === 'slot_2' ? 2 : 3,
+          seasonName: seasonName ?? 'Championship',
+          seasonId: seasonState.seasonId,
+          currentStage: seasonState.currentStage,
+          completedRaces: seasonState.completedRacesCount,
+          totalRaces: 70,
+          champion: seasonState.champion,
+          schemaVersion: 1,
+          updatedAt: '2026-12-02T12:30:00.000Z',
+        };
+      },
+    );
+
+    const deleteSlot = vi.fn(async () => undefined);
+
+    const store = createGameStore({
+      isFirebaseConfigured: true,
+      firebaseConfigError: null,
+      missingEnvKeys: [],
+      subscribeAuthState: (cb) => {
+        authSub.cb = cb;
+        return () => {
+          authSub.cb = null;
+        };
+      },
+      signOutUser: vi.fn(async () => {
+        authSub.cb?.(null);
+      }),
+      listUserSlots: vi.fn(async () => createEmptySaveSlots()),
+      loadSlot,
+      saveSlot,
+      deleteSlot,
+      raceAdapter: liveBridge.adapter,
+    });
+
+    const unsub = store.getState().initAuth();
+    authSub.cb?.(user);
+    await vi.waitFor(() => expect(store.getState().slotsLoading).toBe(false));
+
+    // Load Slot 1 and trigger a save failure
+    await store.getState().loadExistingSlot('slot_1');
+    await store.getState().saveActiveSeason();
+    expect(store.getState().saveSyncStatus).toBe('error');
+    expect(store.getState().saveSyncError).toContain('Temporary network outage');
+
+    // Switching to Slot 2 must cleanly reset stale error/sync flags from Slot 1
+    await store.getState().loadExistingSlot('slot_2');
+    expect(store.getState().activeSlotId).toBe('slot_2');
+    expect(store.getState().saveSyncStatus).toBe('saved');
+    expect(store.getState().saveSyncError).toBeNull();
+    expect(store.getState().slotsError).toBeNull();
+    expect(store.getState().pendingUnsavedRace).toBeNull();
+
+    // Start an async live_3d race and verify slot actions are guarded while runningRaceId != null
+    failSave = false;
+    const raceRun = store.getState().simulateNextRace('normal');
+    expect(store.getState().runningRaceId).not.toBeNull();
+
+    await store.getState().loadExistingSlot('slot_3');
+    await store.getState().deleteUserSlot('slot_2');
+    await store.getState().startNewChampionship('slot_3', 'Blocked During Race');
+    expect(loadSlot).toHaveBeenCalledTimes(2);
+    expect(deleteSlot).not.toHaveBeenCalled();
+
+    // Sign out while live_3d race is pending, then reject -> stale error must not pollute state
+    await store.getState().signOutUser();
+    liveBridge.cancel('User left race.');
+    await raceRun;
+    expect(store.getState().user).toBeNull();
+    expect(store.getState().notice).toBeNull();
+    expect(store.getState().runningRaceId).toBeNull();
     unsub();
   });
 });

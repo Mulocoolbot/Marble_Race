@@ -39,10 +39,14 @@ describe('Marble Race Championship — 195 Countries Database', () => {
     expect(byCode.get('EGY')?.region).toBe('africa');
   });
 
-  it('guarantees unique ISO codes, unique names, and valid hex flagColors for all 195 countries', () => {
+  it('guarantees unique ISO codes, unique names, valid hex flagColors, marblePattern, and 10 unique racer names for all 195 countries', () => {
     const codes = new Set<string>();
     const names = new Set<string>();
+    const globalRacerNames = new Set<string>();
     const hexRegex = /^#[0-9A-F]{6}$/;
+    const asciiNameRegex = /^[A-Za-z' -]+$/;
+    const forbiddenStubRegex = /\b(racer|driver|player|test|john doe|sample)\b|\d/i;
+    const colorGroups = new Map<string, Set<string>>();
 
     for (const country of COUNTRIES) {
       expect(CountrySchema.safeParse(country).success).toBe(true);
@@ -52,10 +56,35 @@ describe('Marble Race Championship — 195 Countries Database', () => {
       for (const hex of country.flagColors) {
         expect(hex).toMatch(hexRegex);
       }
+
+      const colorKey = [...country.flagColors].sort().join(',');
+      const patternsInGroup = colorGroups.get(colorKey) ?? new Set<string>();
+      expect(patternsInGroup.has(country.marblePattern)).toBe(false);
+      patternsInGroup.add(country.marblePattern);
+      colorGroups.set(colorKey, patternsInGroup);
+
+      expect(country.racerPool).toHaveLength(10);
+      for (const racerName of country.racerPool) {
+        expect(racerName.trim()).toBe(racerName);
+        expect(racerName).toMatch(asciiNameRegex);
+        expect(racerName).not.toMatch(forbiddenStubRegex);
+        const normalized = racerName.toLowerCase();
+        expect(globalRacerNames.has(normalized)).toBe(false);
+        globalRacerNames.add(normalized);
+      }
     }
 
     expect(codes.size).toBe(195);
     expect(names.size).toBe(195);
+    expect(globalRacerNames.size).toBe(1950);
+
+    const byCode = new Map(COUNTRIES.map((country) => [country.code, country]));
+    const similarFlagPatterns = new Set([
+      byCode.get('IDN')?.marblePattern,
+      byCode.get('MCO')?.marblePattern,
+      byCode.get('POL')?.marblePattern,
+    ]);
+    expect(similarFlagPatterns.size).toBe(3);
   });
 
   it('validates all 4 RegionConfig entries and rejects inconsistent group sums', () => {

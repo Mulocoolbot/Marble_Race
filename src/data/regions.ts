@@ -3,7 +3,7 @@ import type { RegionConfig, RegionId } from '../types/tournament';
 export const REGIONS: readonly RegionConfig[] = [
   {
     id: 'africa',
-    displayName: 'Afrika',
+    displayName: 'Africa',
     expectedCount: 54,
     groupSizes: [18, 18, 18],
     qualifiersPerGroup: [7, 7, 7],
@@ -11,7 +11,7 @@ export const REGIONS: readonly RegionConfig[] = [
   },
   {
     id: 'americas_oceania',
-    displayName: 'Americas & Oseania',
+    displayName: 'Americas & Oceania',
     expectedCount: 49,
     groupSizes: [17, 16, 16],
     qualifiersPerGroup: [8, 7, 7],
@@ -27,7 +27,7 @@ export const REGIONS: readonly RegionConfig[] = [
   },
   {
     id: 'europe',
-    displayName: 'Eropa',
+    displayName: 'Europe',
     expectedCount: 44,
     groupSizes: [22, 22],
     qualifiersPerGroup: [11, 11],

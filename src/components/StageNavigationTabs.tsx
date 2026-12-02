@@ -21,7 +21,7 @@ export const StageNavigationTabs = memo(function StageNavigationTabs({
   return (
     <div
       role="tablist"
-      aria-label="Navigasi 4 Tahap Championship"
+      aria-label="Championship 4-Stage Navigation"
       className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"
     >
       {CHAMPIONSHIP_STAGES.map((stage) => {
@@ -53,12 +53,12 @@ export const StageNavigationTabs = memo(function StageNavigationTabs({
                 <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
               ) : isCurrent ? (
                 <span className="rounded bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-700">
-                  Aktif
+                  Active
                 </span>
               ) : null}
             </div>
             <span className="tabular-nums mt-1.5 text-xs text-zinc-500">
-              {unlocked ? stage.raceRangeLabel : `Terkunci • ${stage.raceRangeLabel}`}
+              {unlocked ? stage.raceRangeLabel : `Locked • ${stage.raceRangeLabel}`}
             </span>
           </button>
         );

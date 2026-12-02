@@ -25,11 +25,11 @@ export const SLOT_NUMBER_TO_ID: Readonly<Record<SaveSlotNumber, SaveSlotId>> = {
 };
 
 export const STAGE_LABELS: Readonly<Record<StageId, string>> = {
-  group_stage: 'Fase Grup',
-  regional_finals: 'Final Regional',
+  group_stage: 'Group Stage',
+  regional_finals: 'Regional Finals',
   playoff: 'Play-off',
   world_championship: 'World Championship',
-  completed: 'Selesai',
+  completed: 'Completed',
 };
 
 export function isSaveSlotId(value: string): value is SaveSlotId {
@@ -70,7 +70,7 @@ export const SaveSlotMetadataSchema: z.ZodType<SaveSlotMetadata> = z
       ctx.addIssue({
         code: 'custom',
         path: ['slotNumber'],
-        message: `slotNumber (${metadata.slotNumber}) tidak cocok dengan ${metadata.slotId}.`,
+        message: `slotNumber (${metadata.slotNumber}) does not match ${metadata.slotId}.`,
       });
     }
   });

@@ -46,17 +46,17 @@ export function CountryDirectoryGrid({
           <Inbox className="h-5 w-5" aria-hidden="true" />
         </div>
         <h3 className="text-base font-semibold tracking-tight text-zinc-900">
-          Tidak Ada Negara yang Cocok
+          No Matching Countries
         </h3>
         <p className="mx-auto mt-1.5 max-w-[46ch] text-sm text-zinc-600">
-          Kata kunci atau filter region saat ini tidak menemukan negara dalam daftar resmi 195 negara.
+          The current keyword or region filter matched no countries in the official 195-country roster.
         </p>
         <button
           type="button"
           onClick={onResetFilters}
           className="mt-5 inline-flex min-h-[44px] items-center justify-center rounded-xl bg-red-600 px-4 text-sm font-medium text-white transition-all duration-150 ease-out hover:bg-red-700 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
         >
-          Reset Pencarian & Filter
+          Reset Search &amp; Filters
         </button>
       </div>
     );
@@ -70,7 +70,12 @@ export function CountryDirectoryGrid({
           className="flex items-center justify-between gap-3 rounded-2xl border border-zinc-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
         >
           <div className="flex min-w-0 items-center gap-3">
-            <MarbleSwatch colors={country.flagColors} label={country.name} />
+            <MarbleSwatch
+              colors={country.flagColors}
+              label={country.name}
+              code={country.code}
+              pattern={country.marblePattern}
+            />
             <div className="min-w-0">
               <p className="truncate text-sm font-semibold text-zinc-900">{country.name}</p>
               <p className="mt-0.5 text-xs text-zinc-500">
@@ -80,7 +85,7 @@ export function CountryDirectoryGrid({
               </p>
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-1" aria-label={`Palet ${country.name}`}>
+          <div className="flex shrink-0 items-center gap-1" aria-label={`${country.name} color palette`}>
             {country.flagColors.map((hex, index) => (
               <span
                 key={`${country.code}-hex-${index}`}

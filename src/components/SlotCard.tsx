@@ -18,7 +18,7 @@ function formatSavedTime(isoDate: string): string {
   const parsed = new Date(isoDate);
   return Number.isNaN(parsed.getTime())
     ? '-'
-    : new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 'short' }).format(parsed);
+    : new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' }).format(parsed);
 }
 
 export function SlotCard({
@@ -39,7 +39,7 @@ export function SlotCard({
   if (slot.status === 'empty') {
     return (
       <article
-        aria-label={`Slot ${slot.slotNumber} kosong`}
+        aria-label={`Empty Slot ${slot.slotNumber}`}
         className="flex flex-col justify-between rounded-2xl border border-dashed border-zinc-300 bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
       >
         <div>
@@ -51,12 +51,12 @@ export function SlotCard({
           </div>
 
           <p className="mt-3 text-sm leading-relaxed text-zinc-600">
-            Slot kosong siap untuk memulai Championship baru dengan 195 negara dan 70 balapan.
+            Empty slot ready for a new Championship with 195 countries and 70 races.
           </p>
 
           <div className="mt-4">
             <label htmlFor={inputId} className="block text-xs font-semibold text-zinc-700">
-              Nama Championship
+              Championship Name
             </label>
             <input
               id={inputId}
@@ -77,7 +77,7 @@ export function SlotCard({
           className="mt-5 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-red-600 px-4 text-sm font-semibold text-white transition-all duration-150 ease-out hover:bg-red-700 active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
         >
           <Plus className="h-4 w-4" aria-hidden="true" />
-          <span>{isBusy && busyAction === 'create' ? 'Membuat...' : 'New Championship'}</span>
+          <span>{isBusy && busyAction === 'create' ? 'Creating...' : 'New Championship'}</span>
         </button>
       </article>
     );
@@ -107,12 +107,12 @@ export function SlotCard({
           {metadata.seasonName}
         </h3>
         <p className="mt-0.5 text-xs text-zinc-500">
-          Terakhir disimpan: {formatSavedTime(metadata.updatedAt)}
+          Last saved: {formatSavedTime(metadata.updatedAt)}
         </p>
 
         <div className="mt-4 space-y-2 rounded-xl border border-zinc-100 bg-[#FAFAFA] p-3 text-xs">
           <div className="flex items-center justify-between">
-            <span className="text-zinc-600">Progres Ronde</span>
+            <span className="text-zinc-600">Round Progress</span>
             <span className="tabular-nums font-semibold text-zinc-900">
               {metadata.completedRaces} / {metadata.totalRaces} Races
             </span>
@@ -122,7 +122,7 @@ export function SlotCard({
           </div>
           {metadata.champion && (
             <div className="flex items-center justify-between pt-1">
-              <span className="text-zinc-600">Juara Dunia</span>
+              <span className="text-zinc-600">World Champion</span>
               <span className="inline-flex items-center gap-1 font-mono font-bold text-red-700">
                 <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
                 {metadata.champion}
@@ -140,7 +140,7 @@ export function SlotCard({
           className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-red-600 px-4 text-sm font-semibold text-white transition-all duration-150 ease-out hover:bg-red-700 active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
         >
           <FolderOpen className="h-4 w-4" aria-hidden="true" />
-          <span>{isBusy && busyAction === 'load' ? 'Memuat...' : 'Load / Continue'}</span>
+          <span>{isBusy && busyAction === 'load' ? 'Loading...' : 'Load / Continue'}</span>
         </button>
 
         {!confirmDelete ? (
@@ -151,7 +151,7 @@ export function SlotCard({
             className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-zinc-200/80 bg-[#FAFAFA] px-4 text-xs font-semibold text-zinc-700 transition-all duration-150 ease-out hover:border-red-200 hover:bg-red-50 hover:text-red-700 active:scale-[0.98] disabled:opacity-50"
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{isBusy && busyAction === 'delete' ? 'Menghapus...' : 'Delete Slot'}</span>
+            <span>{isBusy && busyAction === 'delete' ? 'Deleting...' : 'Delete Slot'}</span>
           </button>
         ) : (
           <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-2">
@@ -164,7 +164,7 @@ export function SlotCard({
               }}
               className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-lg bg-red-600 px-3 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
             >
-              {isBusy && busyAction === 'delete' ? 'Menghapus...' : 'Konfirmasi Hapus'}
+              {isBusy && busyAction === 'delete' ? 'Deleting...' : 'Confirm Delete'}
             </button>
             <button
               type="button"
@@ -172,7 +172,7 @@ export function SlotCard({
               onClick={() => setConfirmDelete(false)}
               className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
             >
-              Batal
+              Cancel
             </button>
           </div>
         )}

@@ -4,11 +4,30 @@ export type RegionId = 'africa' | 'americas_oceania' | 'asia' | 'europe';
 
 export type FlagColors = readonly [string, string, ...string[]];
 
+export const MARBLE_PATTERNS = ['split', 'stripe', 'band', 'tri'] as const;
+export type MarblePattern = (typeof MARBLE_PATTERNS)[number];
+
+export const RACE_WEATHERS = ['clear', 'cloudy', 'rain', 'heavy_rain', 'storm', 'windy'] as const;
+export type RaceWeather = (typeof RACE_WEATHERS)[number];
+
+export const DNF_REASONS = ['out_of_bounds', 'stuck_timeout'] as const;
+export type DnfReason = (typeof DNF_REASONS)[number];
+
+export interface DnfDetail {
+  readonly reason: DnfReason;
+  readonly lap: number;
+}
+
+export const RED_FLAG_REASONS = ['extreme_weather', 'mass_crash'] as const;
+export type RedFlagReason = (typeof RED_FLAG_REASONS)[number];
+
 export interface Country {
   readonly code: string;
   readonly name: string;
   readonly region: RegionId;
   readonly flagColors: FlagColors;
+  readonly marblePattern: MarblePattern;
+  readonly racerPool: readonly string[];
 }
 
 export interface RegionConfig {
@@ -24,13 +43,33 @@ const RegionIdSchemaInternal = z.enum(['africa', 'americas_oceania', 'asia', 'eu
 
 const HexColorSchema = z
   .string()
-  .regex(/^#[0-9A-F]{6}$/, 'Warna bendera harus menggunakan format hex #RRGGBB.');
+  .regex(/^#[0-9A-F]{6}$/, 'Flag colors must use #RRGGBB hex format.');
+
+export const MarblePatternSchemaInternal = z.enum(MARBLE_PATTERNS);
 
 export const CountrySchema = z.object({
-  code: z.string().regex(/^[A-Z]{3}$/, 'Kode negara harus ISO 3166-1 alpha-3 huruf besar.'),
+  code: z.string().regex(/^[A-Z]{3}$/, 'Country code must be uppercase ISO 3166-1 alpha-3.'),
   name: z.string().min(2),
   region: RegionIdSchemaInternal,
   flagColors: z.tuple([HexColorSchema, HexColorSchema]).rest(HexColorSchema),
+  marblePattern: MarblePatternSchemaInternal,
+  racerPool: z
+    .array(z.string().trim().min(2).max(48))
+    .length(10, 'Each country must define exactly 10 racer names.')
+    .superRefine((pool, ctx) => {
+      const seen = new Set<string>();
+      for (const name of pool) {
+        const key = name.toLowerCase();
+        if (seen.has(key)) {
+          ctx.addIssue({
+            code: 'custom',
+            message: `Duplicate racer name "${name}" in racerPool.`,
+          });
+          break;
+        }
+        seen.add(key);
+      }
+    }),
 });
 
 export const RegionConfigSchema = z
@@ -48,14 +87,14 @@ export const RegionConfigSchema = z
       ctx.addIssue({
         code: 'custom',
         path: ['groupSizes'],
-        message: `Total kapasitas grup (${groupSum}) harus sama dengan expectedCount (${config.expectedCount}).`,
+        message: `Total group capacity (${groupSum}) must equal expectedCount (${config.expectedCount}).`,
       });
     }
     if (config.qualifiersPerGroup.length !== config.groupSizes.length) {
       ctx.addIssue({
         code: 'custom',
         path: ['qualifiersPerGroup'],
-        message: 'Jumlah entri qualifiersPerGroup harus sama dengan jumlah grup.',
+        message: 'qualifiersPerGroup length must match groupSizes length.',
       });
     }
   });
@@ -87,6 +126,12 @@ export interface RaceResultInput {
   readonly lapsCompleted: number;
   readonly totalLaps: number;
   readonly redFlagged: boolean;
+  readonly trackId?: string;
+  readonly weather?: RaceWeather;
+  readonly qualifyingGrid?: readonly CountryCode[];
+  readonly dnfDetails?: Readonly<Record<CountryCode, DnfDetail>>;
+  readonly redFlagReason?: RedFlagReason | null;
+  readonly fastestLapMs?: number | null;
 }
 
 export interface RaceRecord {
@@ -103,6 +148,12 @@ export interface RaceRecord {
   readonly pointScale: PointScale | null;
   readonly pointsAwarded: Readonly<Record<CountryCode, number>>;
   readonly completedAt: string | null;
+  readonly trackId?: string;
+  readonly weather?: RaceWeather;
+  readonly qualifyingGrid?: readonly CountryCode[];
+  readonly dnfDetails?: Readonly<Record<CountryCode, DnfDetail>>;
+  readonly redFlagReason?: RedFlagReason | null;
+  readonly fastestLapMs?: number | null;
 }
 
 export interface StandingRow {
@@ -193,6 +244,7 @@ export interface SeasonState {
   readonly currentStage: StageId;
   readonly totalPlannedRaces: 70;
   readonly completedRacesCount: number;
+  readonly racerRoster?: Readonly<Record<CountryCode, string>>;
   readonly groupDraw: GroupDrawResult;
   readonly races: readonly RaceRecord[];
   readonly standings: SeasonStandings;

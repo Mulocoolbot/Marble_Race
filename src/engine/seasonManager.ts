@@ -1,3 +1,4 @@
+import { COUNTRIES } from '../data/countries';
 import { REGIONS } from '../data/regions';
 import {
   GroupDrawResultSchema,
@@ -5,6 +6,8 @@ import {
   SeasonStateSchema,
 } from '../types/schemas';
 import type {
+  Country,
+  CountryCode,
   GroupDrawResult,
   GroupStanding,
   RaceRecord,
@@ -16,6 +19,7 @@ import type {
   SeasonState,
   StageId,
 } from '../types/tournament';
+import { createSeededRng, defaultRandom, type RandomFn } from './draw';
 import {
   resolvePlayoffQualifiers,
   resolveRegionalFinalQualifiers,
@@ -32,10 +36,32 @@ export const WORLD_CHAMPIONSHIP_ROUNDS = 12 as const;
 
 export interface CreateInitialSeasonOptions {
   readonly seasonId?: string;
+  readonly rng?: RandomFn;
+  readonly racerRoster?: Readonly<Record<CountryCode, string>>;
 }
 
 export interface RecordRaceResultOptions {
   readonly completedAt?: string;
+}
+
+/**
+ * Picks one authentic fictional racer per country from each country's 10-name pool.
+ */
+export function generateSeasonRacerRoster(
+  countries: readonly Country[] = COUNTRIES,
+  rng: RandomFn = defaultRandom,
+): Readonly<Record<CountryCode, string>> {
+  const roster: Record<CountryCode, string> = {};
+  for (const country of countries) {
+    const pool = country.racerPool;
+    if (pool.length === 0) {
+      throw new Error(`Country ${country.code} has an empty racerPool.`);
+    }
+    const sample = rng();
+    const index = Math.min(pool.length - 1, Math.floor(sample * pool.length));
+    roster[country.code] = pool[index]!;
+  }
+  return roster;
 }
 
 /**
@@ -47,6 +73,12 @@ export function createInitialSeason(
 ): SeasonState {
   const validatedDraw = GroupDrawResultSchema.parse(drawResult);
   const seasonId = options.seasonId ?? `season-${validatedDraw.seed ?? validatedDraw.drawnAt}`;
+  const rosterRng =
+    options.rng ??
+    (validatedDraw.seed !== undefined
+      ? createSeededRng(`${validatedDraw.seed}:roster`)
+      : defaultRandom);
+  const racerRoster = options.racerRoster ?? generateSeasonRacerRoster(COUNTRIES, rosterRng);
 
   const allRegionalGroups = REGIONS.flatMap(
     (regionConfig) => validatedDraw.regions[regionConfig.id],
@@ -82,7 +114,7 @@ export function createInitialSeason(
         groupId: group.id,
         stage: 'group_stage',
         regionId: group.regionId,
-        label: `Grup ${group.label}`,
+        label: `Group ${group.label}`,
         participantCodes: group.countryCodes,
         totalRaces: GROUP_STAGE_ROUNDS_PER_GROUP,
       },
@@ -96,6 +128,7 @@ export function createInitialSeason(
     currentStage: 'group_stage',
     totalPlannedRaces: TOTAL_SEASON_RACES,
     completedRacesCount: 0,
+    racerRoster,
     groupDraw: validatedDraw,
     races: scheduledRaces,
     standings: {
@@ -125,13 +158,13 @@ function validateParticipantsMatchRace(
 
   if (actualParticipants.length !== race.participantCodes.length) {
     throw new Error(
-      `Jumlah peserta hasil balapan (${actualParticipants.length}) tidak cocok dengan jumlah peserta balapan ${race.id} (${race.participantCodes.length}).`,
+      `Race result participant count (${actualParticipants.length}) does not match race ${race.id} (${race.participantCodes.length}).`,
     );
   }
 
   for (const code of actualParticipants) {
     if (!expectedSet.has(code)) {
-      throw new Error(`Negara ${code} bukan peserta terjadwal di balapan ${race.id}.`);
+      throw new Error(`Country ${code} is not a scheduled participant in race ${race.id}.`);
     }
   }
 }
@@ -147,21 +180,21 @@ export function recordRaceResult(
   options: RecordRaceResultOptions = {},
 ): SeasonState {
   if (season.status === 'completed' || season.currentStage === 'completed') {
-    throw new Error('Musim sudah selesai; tidak dapat mencatat balapan tambahan.');
+    throw new Error('Season is already completed; cannot record additional races.');
   }
 
   const raceIndex = season.races.findIndex((race) => race.id === raceId);
   if (raceIndex === -1) {
-    throw new Error(`Balapan dengan id "${raceId}" tidak ditemukan.`);
+    throw new Error(`Race with id "${raceId}" was not found.`);
   }
 
   const targetRace = season.races[raceIndex];
   if (targetRace.status === 'completed') {
-    throw new Error(`Balapan "${raceId}" sudah pernah dicatat.`);
+    throw new Error(`Race "${raceId}" has already been recorded.`);
   }
   if (targetRace.stage !== season.currentStage) {
     throw new Error(
-      `Balapan "${raceId}" berada di stage ${targetRace.stage}, bukan stage aktif ${season.currentStage}.`,
+      `Race "${raceId}" belongs to stage ${targetRace.stage}, not active stage ${season.currentStage}.`,
     );
   }
 
@@ -176,6 +209,18 @@ export function recordRaceResult(
     pointScale: scoring.pointScale,
     pointsAwarded: scoring.pointsAwarded,
     completedAt: options.completedAt ?? new Date().toISOString(),
+    ...(parsedResult.trackId !== undefined ? { trackId: parsedResult.trackId } : {}),
+    ...(parsedResult.weather !== undefined ? { weather: parsedResult.weather } : {}),
+    ...(parsedResult.qualifyingGrid !== undefined
+      ? { qualifyingGrid: parsedResult.qualifyingGrid }
+      : {}),
+    ...(parsedResult.dnfDetails !== undefined ? { dnfDetails: parsedResult.dnfDetails } : {}),
+    ...(parsedResult.redFlagReason !== undefined && parsedResult.redFlagReason !== null
+      ? { redFlagReason: parsedResult.redFlagReason }
+      : {}),
+    ...(parsedResult.fastestLapMs !== undefined && parsedResult.fastestLapMs !== null
+      ? { fastestLapMs: parsedResult.fastestLapMs }
+      : {}),
   };
 
   const nextRaces: RaceRecord[] = season.races.map((race, idx) =>
@@ -303,7 +348,7 @@ export function recordRaceResult(
             groupId: `rf-${regionConfig.id}`,
             stage: 'regional_finals',
             regionId: regionConfig.id,
-            label: `Final ${regionConfig.displayName}`,
+            label: `${regionConfig.displayName} Final`,
             participantCodes: qual.qualifiedCodes,
             totalRaces: REGIONAL_FINALS_ROUNDS_PER_REGION,
           },
@@ -327,7 +372,7 @@ export function recordRaceResult(
           (item) => item.regionId === regionConfig.id,
         );
         if (!standing) {
-          throw new Error(`Klasemen Regional Finals ${regionConfig.id} tidak ditemukan.`);
+          throw new Error(`Regional Finals standings for ${regionConfig.id} not found.`);
         }
         byRegion[regionConfig.id] = standing;
       }
@@ -372,7 +417,7 @@ export function recordRaceResult(
       nextStage = 'playoff';
     } else if (season.currentStage === 'playoff') {
       if (!nextStandings.playoff || !nextQualifications.regionalFinals) {
-        throw new Error('Data Play-off atau Regional Finals belum lengkap untuk transisi WC.');
+        throw new Error('Play-off or Regional Finals data incomplete for World Championship transition.');
       }
 
       const playoffQualification = resolvePlayoffQualifiers(nextStandings.playoff);
@@ -422,7 +467,7 @@ export function recordRaceResult(
     } else if (season.currentStage === 'world_championship') {
       const winnerRow = nextStandings.worldChampionship?.rows[0];
       if (!winnerRow) {
-        throw new Error('Klasemen World Championship kosong; tidak dapat menetapkan juara.');
+        throw new Error('World Championship standings empty; cannot determine champion.');
       }
 
       nextChampion = winnerRow.countryCode;

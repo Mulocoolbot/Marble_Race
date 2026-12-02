@@ -63,7 +63,7 @@ export function fisherYatesShuffle<T>(
     const sample = rng();
     if (!Number.isFinite(sample) || sample < 0 || sample >= 1) {
       throw new RangeError(
-        `RNG harus mengembalikan angka dalam rentang [0, 1), diterima ${sample}.`,
+        `RNG must return a number in [0, 1), received ${sample}.`,
       );
     }
     const j = Math.floor(sample * (i + 1));
@@ -92,7 +92,7 @@ export function generateRegionalGroupDraw(
   const uniqueCodes = new Set(countries.map((country) => country.code));
   if (countries.length !== 195 || uniqueCodes.size !== 195) {
     throw new Error(
-      `Undian membutuhkan tepat 195 negara unik (diterima ${countries.length}, unik ${uniqueCodes.size}).`,
+      `Draw requires exactly 195 unique countries (received ${countries.length}, unique ${uniqueCodes.size}).`,
     );
   }
 
@@ -111,7 +111,7 @@ export function generateRegionalGroupDraw(
 
     if (regionCodes.length !== regionConfig.expectedCount) {
       throw new Error(
-        `Jumlah negara region ${regionConfig.id} (${regionCodes.length}) tidak sama dengan expectedCount (${regionConfig.expectedCount}).`,
+        `Country count for region ${regionConfig.id} (${regionCodes.length}) does not match expectedCount (${regionConfig.expectedCount}).`,
       );
     }
 

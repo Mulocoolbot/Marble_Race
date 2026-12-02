@@ -130,7 +130,7 @@ describe('Sprint 2 Audit & Bug-Hunter Regression Tests', () => {
       });
 
       expect(() => recordRaceResult(afterFirst, firstRace.id, input)).toThrow(
-        /sudah pernah dicatat/,
+        /already been recorded/,
       );
       expect(afterFirst.completedRacesCount).toBe(1);
       expect(afterFirst.standings.groupStage[0].rows[0].points).toBe(25);
@@ -393,7 +393,7 @@ describe('Sprint 2 Audit & Bug-Hunter Regression Tests', () => {
       expect(() => fisherYatesShuffle(['IDN', 'JPN'], () => -0.1)).toThrow(RangeError);
       expect(() => fisherYatesShuffle(['IDN', 'JPN'], () => Number.NaN)).toThrow(RangeError);
 
-      expect(() => calculateStandings(['IDN', 'IDN', 'JPN'], [])).toThrow(/duplikat/);
+      expect(() => calculateStandings(['IDN', 'IDN', 'JPN'], [])).toThrow(/Duplicate/);
     });
   });
 });

@@ -48,19 +48,19 @@ export function mapAuthErrorMessage(error: unknown): string {
   switch (code) {
     case 'auth/popup-closed-by-user':
     case 'auth/cancelled-popup-request':
-      return 'Login dibatalkan karena jendela Google ditutup. Klik tombol lagi jika ingin masuk.';
+      return 'Sign-in was cancelled because the Google window was closed. Click the button again to continue.';
     case 'auth/popup-blocked':
-      return 'Popup login diblokir oleh browser. Izinkan popup untuk situs ini lalu coba lagi.';
+      return 'Sign-in popup was blocked by your browser. Allow popups for this site and try again.';
     case 'auth/unauthorized-domain':
-      return 'Domain aplikasi belum ditambahkan ke Authorized Domains di Firebase Console.';
+      return 'This app domain has not been added to Authorized Domains in the Firebase Console.';
     case 'auth/operation-not-allowed':
-      return 'Login Google belum diaktifkan di Firebase Authentication Console.';
+      return 'Google sign-in is not enabled in the Firebase Authentication Console.';
     case 'auth/network-request-failed':
-      return 'Koneksi jaringan bermasalah. Periksa koneksi internet Anda lalu coba lagi.';
+      return 'Network connection failed. Check your internet connection and try again.';
     default:
       return error instanceof Error && error.message
         ? error.message
-        : 'Gagal masuk dengan akun Google. Silakan coba lagi.';
+        : 'Failed to sign in with Google. Please try again.';
   }
 }
 

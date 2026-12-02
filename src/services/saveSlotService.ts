@@ -48,19 +48,19 @@ export function mapFirestoreErrorMessage(error: unknown): string {
   const code = readFirestoreErrorCode(error);
   switch (code) {
     case 'permission-denied':
-      return 'Akses Cloud Firestore ditolak. Pastikan Anda sudah login dan rules sudah ter-deploy.';
+      return 'Cloud Firestore access denied. Ensure you are signed in and security rules are deployed.';
     case 'unauthenticated':
-      return 'Sesi akun berakhir. Silakan masuk kembali dengan Google.';
+      return 'Your session has expired. Please sign in again with Google.';
     case 'unavailable':
-      return 'Layanan Cloud Firestore tidak terjangkau. Periksa koneksi internet Anda.';
+      return 'Cloud Firestore is unreachable. Check your internet connection and try again.';
     case 'not-found':
-      return 'Data slot penyimpanan tidak ditemukan di Cloud Firestore.';
+      return 'Save slot data was not found in Cloud Firestore.';
     case 'resource-exhausted':
-      return 'Kuota baca/tulis Firestore sedang tercapai.';
+      return 'Firestore read/write quota has been reached.';
     default:
       return error instanceof Error && error.message
         ? error.message
-        : 'Terjadi kesalahan saat mengakses Cloud Firestore.';
+        : 'An error occurred while accessing Cloud Firestore.';
   }
 }
 
@@ -68,7 +68,7 @@ export function assertValidSlotId(slotId: string): SaveSlotId {
   const parsed = SaveSlotIdSchema.safeParse(slotId);
   if (!parsed.success) {
     throw new Error(
-      `slotId "${slotId}" tidak valid. Hanya diizinkan: slot_1, slot_2, atau slot_3.`,
+      `Invalid slotId "${slotId}". Only slot_1, slot_2, and slot_3 are permitted.`,
     );
   }
   return parsed.data;
@@ -137,10 +137,10 @@ export async function loadSlot(uid: string, slotId: SaveSlotId): Promise<LoadedS
   ]);
 
   if (!metadataSnap.exists()) {
-    throw new Error(`Metadata slot ${validSlotId} tidak ditemukan di Cloud Firestore.`);
+    throw new Error(`Metadata for ${validSlotId} was not found in Cloud Firestore.`);
   }
   if (!payloadSnap.exists()) {
-    throw new Error(`Payload SeasonState untuk ${validSlotId} tidak ditemukan di Cloud Firestore.`);
+    throw new Error(`SeasonState payload for ${validSlotId} was not found in Cloud Firestore.`);
   }
 
   const rawMetadata = metadataSnap.data({ serverTimestamps: 'estimate' });
@@ -172,7 +172,7 @@ export async function saveSlot(
     seasonName ?? `Championship 2026 — Slot ${SLOT_ID_TO_NUMBER[validSlotId]}`
   ).trim();
   if (resolvedName.length < 1 || resolvedName.length > 80) {
-    throw new Error('Nama musim harus antara 1 sampai 80 karakter.');
+    throw new Error('Season name must be between 1 and 80 characters.');
   }
 
   const validatedState = SeasonStateSchema.parse(seasonState);
@@ -180,7 +180,7 @@ export async function saveSlot(
   const payloadBytes = estimateUtf8ByteSize(sanitizedState);
   if (payloadBytes > MAX_SAFE_PAYLOAD_BYTES) {
     throw new Error(
-      `Ukuran data musim (${payloadBytes} byte) melebihi batas aman Firestore (${MAX_SAFE_PAYLOAD_BYTES} byte).`,
+      `Season payload size (${payloadBytes} bytes) exceeds the safe Firestore limit (${MAX_SAFE_PAYLOAD_BYTES} bytes).`,
     );
   }
 

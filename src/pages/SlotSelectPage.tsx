@@ -38,16 +38,16 @@ export function SlotSelectPage({
   onClearNotice,
 }: SlotSelectPageProps) {
   return (
-    <section aria-label="Pemilihan Save Slot" className="space-y-6">
+    <section aria-label="Save Slot Selection" className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
         <div className="space-y-1">
           <h2 className="text-lg font-bold tracking-tight text-zinc-900">
-            Pilih Save Slot Championship
+            Select Championship Save Slot
           </h2>
           <p className="text-sm text-zinc-600">
-            Terhubung sebagai{' '}
+            Signed in as{' '}
             <span className="font-semibold text-zinc-900">
-              {user?.displayName ?? user?.email ?? 'Akun Google'}
+              {user?.displayName ?? user?.email ?? 'Google Account'}
             </span>
             {user?.displayName && user.email ? ` (${user.email})` : ''}
           </p>
@@ -65,7 +65,7 @@ export function SlotSelectPage({
             className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-zinc-200/80 bg-[#FAFAFA] px-4 text-sm font-medium text-zinc-800 transition-all duration-150 ease-out hover:bg-zinc-100 active:scale-[0.98]"
           >
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            <span>Kembali</span>
+            <span>Back</span>
           </button>
 
           <button
@@ -75,7 +75,7 @@ export function SlotSelectPage({
             className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-zinc-200/80 bg-[#FAFAFA] px-4 text-sm font-medium text-zinc-800 transition-all duration-150 ease-out hover:bg-zinc-100 active:scale-[0.98] disabled:opacity-50"
           >
             <RefreshCw className="h-4 w-4 text-zinc-500" aria-hidden="true" />
-            <span>Muat Ulang</span>
+            <span>Refresh</span>
           </button>
         </div>
       </div>
@@ -100,7 +100,7 @@ export function SlotSelectPage({
           <button
             type="button"
             onClick={onClearNotice}
-            aria-label="Tutup notifikasi"
+            aria-label="Dismiss notification"
             className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100"
           >
             <X className="h-4 w-4" aria-hidden="true" />
@@ -113,7 +113,7 @@ export function SlotSelectPage({
           {[1, 2, 3].map((idx) => (
             <div
               key={idx}
-              aria-label={`Memuat slot ${idx}`}
+              aria-label={`Loading slot ${idx}`}
               className="h-80 animate-pulse rounded-2xl border border-zinc-200/80 bg-white p-5"
             />
           ))}
@@ -126,7 +126,7 @@ export function SlotSelectPage({
           <div className="flex items-start gap-2.5">
             <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-600" aria-hidden="true" />
             <div>
-              <p className="font-semibold">Gagal Memuat Save Slot</p>
+              <p className="font-semibold">Failed to Load Save Slots</p>
               <p className="mt-0.5 text-red-800">{slotsError}</p>
             </div>
           </div>
@@ -135,7 +135,7 @@ export function SlotSelectPage({
             onClick={() => void onRefreshSlots()}
             className="inline-flex min-h-[44px] items-center rounded-xl bg-red-600 px-4 text-sm font-semibold text-white hover:bg-red-700"
           >
-            Coba Muat Ulang
+            Retry
           </button>
         </div>
       ) : (

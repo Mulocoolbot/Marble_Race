@@ -32,14 +32,14 @@ describe('SlotSelectPage', () => {
       />,
     );
 
-    expect(screen.getByLabelText('Memuat slot 1')).toBeInTheDocument();
+    expect(screen.getByLabelText('Loading slot 1')).toBeInTheDocument();
 
     rerender(
       <SlotSelectPage
         user={testUser}
         slots={createEmptySaveSlots()}
         slotsLoading={false}
-        slotsError="Koneksi gagal."
+        slotsError="Connection failed."
         busySlotId={null}
         busyAction={null}
         activeSlotId={null}
@@ -53,8 +53,8 @@ describe('SlotSelectPage', () => {
       />,
     );
 
-    expect(screen.getByText('Koneksi gagal.')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Coba Muat Ulang' }));
+    expect(screen.getByText('Connection failed.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 
@@ -111,7 +111,7 @@ describe('SlotSelectPage', () => {
     expect(onLoadSlot).toHaveBeenCalledWith('slot_1');
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete Slot' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Konfirmasi Hapus' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Delete' }));
     expect(onDeleteSlot).toHaveBeenCalledWith('slot_1');
 
     const newButtons = screen.getAllByRole('button', { name: 'New Championship' });

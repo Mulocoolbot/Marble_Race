@@ -9,6 +9,7 @@ const FALLBACK_FLAG_COLORS: FlagColors = ['#D4D4D8', '#71717A'];
 export interface WorldChampionPodiumProps {
   readonly worldChampionshipStanding: GroupStanding;
   readonly championCode: CountryCode;
+  readonly racerRoster?: Readonly<Record<CountryCode, string>>;
 }
 
 function formatPoints(points: number): string {
@@ -18,9 +19,11 @@ function formatPoints(points: number): string {
 export const WorldChampionPodium = memo(function WorldChampionPodium({
   worldChampionshipStanding,
   championCode,
+  racerRoster,
 }: WorldChampionPodiumProps) {
   const podiumRows = worldChampionshipStanding.rows.slice(0, 3);
   const championCountry = COUNTRY_BY_CODE[championCode];
+  const championRacer = racerRoster?.[championCode];
 
   return (
     <section
@@ -31,16 +34,19 @@ export const WorldChampionPodium = memo(function WorldChampionPodium({
         <div className="space-y-1">
           <div className="inline-flex items-center gap-2 rounded-lg bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700">
             <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>World Champion Podium — Musim Selesai (70/70)</span>
+            <span>World Champion Podium — Season Complete (70/70)</span>
           </div>
           <h2 className="text-2xl font-bold tracking-tight text-zinc-900">
-            Juara Dunia: {championCountry?.name ?? championCode} ({championCode})
+            World Champion: {championCountry?.name ?? championCode} ({championCode})
           </h2>
+          {championRacer ? (
+            <p className="text-sm font-medium text-zinc-600">Driver: {championRacer}</p>
+          ) : null}
         </div>
 
         <span className="tabular-nums rounded-xl border border-zinc-200/80 bg-[#FAFAFA] px-3.5 py-2 text-xs font-semibold text-zinc-700">
-          {worldChampionshipStanding.completedRaces} / {worldChampionshipStanding.totalRaces} Races
-          Final
+          {worldChampionshipStanding.completedRaces} / {worldChampionshipStanding.totalRaces} Final
+          Races
         </span>
       </div>
 
@@ -49,6 +55,7 @@ export const WorldChampionPodium = memo(function WorldChampionPodium({
           const country = COUNTRY_BY_CODE[row.countryCode];
           const countryName = country?.name ?? row.countryCode;
           const colors = country?.flagColors ?? FALLBACK_FLAG_COLORS;
+          const racerName = racerRoster?.[row.countryCode];
           const isChampion = row.rank === 1;
 
           return (
@@ -63,7 +70,13 @@ export const WorldChampionPodium = memo(function WorldChampionPodium({
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-3">
-                  <MarbleSwatch colors={colors} label={countryName} size={48} />
+                  <MarbleSwatch
+                    colors={colors}
+                    label={countryName}
+                    code={row.countryCode}
+                    pattern={country?.marblePattern}
+                    size={48}
+                  />
                   <div>
                     <div className="flex items-center gap-1.5">
                       <span
@@ -80,6 +93,9 @@ export const WorldChampionPodium = memo(function WorldChampionPodium({
                       </span>
                     </div>
                     <h3 className="mt-1 text-base font-bold text-zinc-900">{countryName}</h3>
+                    {racerName ? (
+                      <p className="text-xs font-medium text-zinc-600">{racerName}</p>
+                    ) : null}
                   </div>
                 </div>
                 {isChampion ? (
@@ -91,17 +107,17 @@ export const WorldChampionPodium = memo(function WorldChampionPodium({
 
               <dl className="mt-4 grid grid-cols-3 gap-2 border-t border-zinc-200/80 pt-3 text-xs">
                 <div>
-                  <dt className="text-zinc-500">Poin</dt>
+                  <dt className="text-zinc-500">Points</dt>
                   <dd className="tabular-nums font-bold text-zinc-900">
                     {formatPoints(row.points)}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-zinc-500">Menang</dt>
+                  <dt className="text-zinc-500">Wins</dt>
                   <dd className="tabular-nums font-bold text-zinc-900">{row.wins}</dd>
                 </div>
                 <div>
-                  <dt className="text-zinc-500">Podium</dt>
+                  <dt className="text-zinc-500">Podiums</dt>
                   <dd className="tabular-nums font-bold text-zinc-900">{row.podiums}</dd>
                 </div>
               </dl>

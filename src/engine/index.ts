@@ -34,6 +34,7 @@ export {
 
 export {
   createInitialSeason,
+  generateSeasonRacerRoster,
   GROUP_STAGE_ROUNDS_PER_GROUP,
   PLAYOFF_ROUNDS,
   recordRaceResult,
@@ -45,6 +46,10 @@ export {
 } from './seasonManager';
 
 export {
+  createLive3DRaceAdapter,
+  type Live3DRaceBridge,
+  type Live3DRaceBridgeOptions,
+  type RaceAdapterMode,
   type RaceEngineAdapter,
   type RaceExecutionRequest,
   type RaceScenario,
@@ -52,6 +57,7 @@ export {
 
 export {
   createMockRaceAdapter,
+  DEFAULT_TRACK_IDS,
   simulateMockRace,
   type MockRaceSimulatorOptions,
 } from './mockRaceSimulator';

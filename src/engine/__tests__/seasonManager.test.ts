@@ -92,6 +92,41 @@ describe('70-Race Season Manager State Machine', () => {
     expect(completed.champion).toBe(completed.standings.worldChampionship?.rows[0].countryCode);
   });
 
+  it('populates randomized 195-country racerRoster from racerPool and remains backward-compatible with Sprint 4 saves', () => {
+    const drawA = generateRegionalGroupDraw(COUNTRIES, createSeededRng('roster-seed-a'), {
+      seed: 'roster-seed-a',
+      drawnAt: '2026-12-02T00:00:00.000Z',
+    });
+    const drawB = generateRegionalGroupDraw(COUNTRIES, createSeededRng('roster-seed-b'), {
+      seed: 'roster-seed-b',
+      drawnAt: '2026-12-02T00:00:00.000Z',
+    });
+
+    const seasonA = createInitialSeason(drawA, { seasonId: 'season-roster-a' });
+    const seasonB = createInitialSeason(drawB, { seasonId: 'season-roster-b' });
+
+    expect(seasonA.racerRoster).toBeDefined();
+    expect(Object.keys(seasonA.racerRoster ?? {})).toHaveLength(195);
+    for (const country of COUNTRIES) {
+      const assigned = seasonA.racerRoster?.[country.code];
+      expect(assigned).toBeDefined();
+      expect(country.racerPool).toContain(assigned);
+    }
+
+    const differingEntries = COUNTRIES.filter(
+      (country) => seasonA.racerRoster?.[country.code] !== seasonB.racerRoster?.[country.code],
+    );
+    expect(differingEntries.length).toBeGreaterThan(100);
+
+    // Legacy Sprint 4 save without racerRoster or Phase 2 race fields remains valid
+    const legacySeason = {
+      ...seasonA,
+      racerRoster: undefined,
+    };
+    delete legacySeason.racerRoster;
+    expect(SeasonStateSchema.safeParse(legacySeason).success).toBe(true);
+  });
+
   it('keeps state immutable and enforces guards against duplicate, invalid, or post-completion races', () => {
     const draw = generateRegionalGroupDraw(COUNTRIES, createSeededRng('guard-seed'), {
       seed: 'guard-seed',

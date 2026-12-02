@@ -29,9 +29,9 @@ const FALLBACK_FLAG_COLORS: FlagColors = ['#D4D4D8', '#71717A'];
 
 const SCENARIO_OPTIONS: readonly { readonly value: RaceScenario; readonly label: string }[] = [
   { value: 'normal', label: 'Normal (10/10 Laps)' },
-  { value: 'red_flag_under_3', label: 'Red Flag <3 Laps (0 Poin)' },
-  { value: 'red_flag_under_half', label: 'Red Flag <50% (0.5x Poin)' },
-  { value: 'red_flag_over_half', label: 'Red Flag >=50% (1x Poin)' },
+  { value: 'red_flag_under_3', label: 'Red Flag <3 Laps (0 Pts)' },
+  { value: 'red_flag_under_half', label: 'Red Flag <50% (0.5x Pts)' },
+  { value: 'red_flag_over_half', label: 'Red Flag >=50% (1x Pts)' },
 ];
 
 const POINT_SCALE_LABELS: Readonly<Record<PointScale, string>> = {
@@ -43,19 +43,26 @@ const POINT_SCALE_LABELS: Readonly<Record<PointScale, string>> = {
 function formatRaceGroupLabel(race: RaceRecord): string {
   if (race.stage === 'group_stage' && race.regionId) {
     const groupLetter = race.groupId.split('-').at(-1) ?? race.groupId;
-    return `${REGION_BY_ID[race.regionId].displayName} • Grup ${groupLetter} • Ronde ${race.stageRound}/3`;
+    return `${REGION_BY_ID[race.regionId].displayName} • Group ${groupLetter} • Round ${race.stageRound}/3`;
   }
   if (race.stage === 'regional_finals' && race.regionId) {
-    return `Final ${REGION_BY_ID[race.regionId].displayName} • Ronde ${race.stageRound}/5`;
+    return `${REGION_BY_ID[race.regionId].displayName} Final • Round ${race.stageRound}/5`;
   }
   if (race.stage === 'playoff') {
-    return `Play-off Eliminasi • Ronde ${race.stageRound}/5`;
+    return `Elimination Play-off • Round ${race.stageRound}/5`;
   }
-  return `World Championship • Ronde ${race.stageRound}/12`;
+  return `World Championship • Round ${race.stageRound}/12`;
 }
 
 function formatAwardedPoints(points: number): string {
   return Number.isInteger(points) ? String(points) : points.toFixed(1);
+}
+
+function formatLapTimeMs(ms: number | null | undefined): string | null {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) {
+    return null;
+  }
+  return `${(ms / 1000).toFixed(3)}s`;
 }
 
 export const NextRacePanel = memo(function NextRacePanel({
@@ -73,10 +80,11 @@ export const NextRacePanel = memo(function NextRacePanel({
   const [scenario, setScenario] = useState<RaceScenario>('normal');
   const busy = isRunning || saveSyncStatus === 'saving';
   const simulationBlocked = busy || pendingUnsavedRace !== null;
+  const formattedFastestLap = formatLapTimeMs(lastRaceSummary?.race.result?.fastestLapMs);
 
   return (
     <section
-      aria-label="Panel Pertandingan Berikutnya"
+      aria-label="Next Race Panel"
       className="grid grid-cols-1 gap-4 lg:grid-cols-12"
     >
       <div className="flex flex-col justify-between rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] sm:p-6 lg:col-span-7">
@@ -86,10 +94,10 @@ export const NextRacePanel = memo(function NextRacePanel({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="inline-flex items-center gap-2 rounded-lg bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700">
                   <Flag className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Ronde Global {nextRace.globalRound} / 70</span>
+                  <span>Global Round {nextRace.globalRound} / 70</span>
                 </div>
                 <span className="tabular-nums rounded-lg bg-zinc-100 px-2.5 py-1 text-xs font-semibold text-zinc-800">
-                  Grid {nextRace.gridSize} Negara
+                  {nextRace.gridSize}-Country Grid
                 </span>
               </div>
 
@@ -98,7 +106,7 @@ export const NextRacePanel = memo(function NextRacePanel({
                   {formatRaceGroupLabel(nextRace)}
                 </h3>
                 <p className="mt-1 text-xs text-zinc-500">
-                  Skema Poin Grid {nextRace.gridSize}:{' '}
+                  Grid {nextRace.gridSize} Points System:{' '}
                   <span className="tabular-nums font-mono font-medium text-zinc-700">
                     {getPointTableForGrid(nextRace.gridSize).join('-')}
                   </span>
@@ -107,7 +115,7 @@ export const NextRacePanel = memo(function NextRacePanel({
 
               <div>
                 <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">
-                  Daftar Peserta Terjadwal ({nextRace.participantCodes.length})
+                  Scheduled Entry List ({nextRace.participantCodes.length})
                 </p>
                 <div className="flex flex-wrap gap-1.5">
                   {nextRace.participantCodes.map((code) => {
@@ -120,7 +128,13 @@ export const NextRacePanel = memo(function NextRacePanel({
                         title={name}
                         className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/80 bg-[#FAFAFA] px-2 py-1 text-xs font-medium text-zinc-800"
                       >
-                        <MarbleSwatch colors={colors} label={name} size={18} />
+                        <MarbleSwatch
+                          colors={colors}
+                          label={name}
+                          code={code}
+                          pattern={country?.marblePattern}
+                          size={18}
+                        />
                         <span className="font-mono font-semibold">{code}</span>
                       </span>
                     );
@@ -138,11 +152,11 @@ export const NextRacePanel = memo(function NextRacePanel({
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" aria-hidden="true" />
                   <div>
                     <p className="font-semibold">
-                      Penyimpanan Ronde {pendingUnsavedRace.globalRound}/70 Tertunda
+                      Round {pendingUnsavedRace.globalRound}/70 Save Pending
                     </p>
                     <p className="mt-0.5 text-red-800">
-                      {saveSyncError ?? 'Gagal menyinkronkan ke Cloud Firestore.'} Klasemen dan
-                      progres belum diubah agar tetap sinkron dengan cloud.
+                      {saveSyncError ?? 'Failed to sync with Cloud Firestore.'} Standings and
+                      season progress remain unchanged to stay synchronized with the cloud.
                     </p>
                   </div>
                 </div>
@@ -154,7 +168,7 @@ export const NextRacePanel = memo(function NextRacePanel({
                     className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-red-600 px-4 text-xs font-semibold text-white transition-all duration-150 ease-out hover:bg-red-700 active:scale-[0.98] disabled:opacity-50"
                   >
                     <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{busy ? 'Menyimpan...' : 'Retry Save'}</span>
+                    <span>{busy ? 'Saving...' : 'Retry Save'}</span>
                   </button>
                   <button
                     type="button"
@@ -162,7 +176,7 @@ export const NextRacePanel = memo(function NextRacePanel({
                     onClick={onDiscardPendingRace}
                     className="inline-flex min-h-[44px] items-center rounded-xl border border-red-200 bg-white px-4 text-xs font-semibold text-red-800 hover:bg-red-100/60 disabled:opacity-50"
                   >
-                    Batalkan
+                    Discard
                   </button>
                 </div>
               </div>
@@ -174,7 +188,7 @@ export const NextRacePanel = memo(function NextRacePanel({
                   htmlFor="race-scenario-select"
                   className="block text-xs font-semibold text-zinc-700"
                 >
-                  Skenario Pengujian Balapan
+                  Race Test Scenario
                 </label>
                 <select
                   id="race-scenario-select"
@@ -199,27 +213,27 @@ export const NextRacePanel = memo(function NextRacePanel({
               >
                 <Play className="h-4 w-4" aria-hidden="true" />
                 <span>
-                  {busy ? 'Menjalankan & Menyimpan...' : 'Simulate Next Race (Skeleton Mode)'}
+                  {busy ? 'Running & Saving...' : 'Simulate Next Race (Quick Sim)'}
                 </span>
               </button>
             </div>
           </>
         ) : (
           <div className="text-sm text-zinc-600">
-            Seluruh balapan di musim ini sudah selesai dilaksanakan.
+            All races in this season have been completed.
           </div>
         )}
       </div>
 
       <aside
-        aria-label="Ringkasan Balapan Terakhir"
+        aria-label="Last Race Summary"
         className="flex flex-col justify-between rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] sm:p-6 lg:col-span-5"
       >
         {lastRaceSummary ? (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
-                Hasil Terakhir • Ronde {lastRaceSummary.race.globalRound}
+                Last Result • Round {lastRaceSummary.race.globalRound}
               </span>
               {saveSyncStatus === 'saved' && (
                 <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
@@ -230,13 +244,13 @@ export const NextRacePanel = memo(function NextRacePanel({
               {saveSyncStatus === 'saving' && (
                 <span className="inline-flex items-center gap-1 rounded-lg bg-zinc-100 px-2.5 py-1 text-xs font-semibold text-zinc-700">
                   <RefreshCw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  <span>Menyimpan...</span>
+                  <span>Saving...</span>
                 </span>
               )}
               {saveSyncStatus === 'error' && (
                 <span className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700">
                   <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Gagal Simpan</span>
+                  <span>Save Failed</span>
                 </span>
               )}
             </div>
@@ -256,12 +270,12 @@ export const NextRacePanel = memo(function NextRacePanel({
 
             {lastRaceSummary.previousStage !== lastRaceSummary.nextStage && (
               <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
-                Tahap selesai! Berlanjut ke {STAGE_LABELS[lastRaceSummary.nextStage]}.
+                Stage complete! Advancing to {STAGE_LABELS[lastRaceSummary.nextStage]}.
               </div>
             )}
 
             <div className="space-y-2">
-              <p className="text-xs font-semibold text-zinc-500">Top 3 Finis</p>
+              <p className="text-xs font-semibold text-zinc-500">Top 3 Finishers</p>
               {(lastRaceSummary.race.result?.finishOrder.slice(0, 3) ?? []).map((code, index) => {
                 const country = COUNTRY_BY_CODE[code];
                 const name = country?.name ?? code;
@@ -274,7 +288,13 @@ export const NextRacePanel = memo(function NextRacePanel({
                   >
                     <div className="flex items-center gap-2">
                       <span className="tabular-nums font-bold text-zinc-700">#{index + 1}</span>
-                      <MarbleSwatch colors={colors} label={name} size={22} />
+                      <MarbleSwatch
+                        colors={colors}
+                        label={name}
+                        code={code}
+                        pattern={country?.marblePattern}
+                        size={22}
+                      />
                       <span className="font-medium text-zinc-900">{name}</span>
                       <span className="font-mono text-zinc-500">{code}</span>
                     </div>
@@ -292,6 +312,9 @@ export const NextRacePanel = memo(function NextRacePanel({
                 <strong className="font-mono text-violet-700">
                   {lastRaceSummary.race.result?.fastestLapCode ?? '-'}
                 </strong>
+                {formattedFastestLap ? (
+                  <span className="tabular-nums text-zinc-500"> ({formattedFastestLap})</span>
+                ) : null}
               </span>
               <span className="tabular-nums">
                 DNF: <strong>{lastRaceSummary.race.result?.dnfCodes.length ?? 0}</strong>
@@ -300,7 +323,7 @@ export const NextRacePanel = memo(function NextRacePanel({
 
             {saveSyncStatus === 'error' && !pendingUnsavedRace && (
               <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800">
-                <p>{saveSyncError ?? 'Sinkronisasi ke Firestore gagal.'}</p>
+                <p>{saveSyncError ?? 'Firestore synchronization failed.'}</p>
                 <button
                   type="button"
                   disabled={busy}
@@ -314,10 +337,10 @@ export const NextRacePanel = memo(function NextRacePanel({
           </div>
         ) : (
           <div className="flex h-full flex-col justify-center space-y-2 text-sm text-zinc-500">
-            <p className="font-semibold text-zinc-800">Belum Ada Balapan Dijalankan</p>
+            <p className="font-semibold text-zinc-800">No Races Run Yet</p>
             <p className="text-xs leading-relaxed">
-              Klik &ldquo;Simulate Next Race (Skeleton Mode)&rdquo; untuk menjalankan ronde
-              berikutnya dan langsung menyinkronkan klasemen ke Slot {slotNumber}.
+              Click &ldquo;Simulate Next Race (Quick Sim)&rdquo; to run the next round and
+              immediately sync standings to Slot {slotNumber}.
             </p>
           </div>
         )}

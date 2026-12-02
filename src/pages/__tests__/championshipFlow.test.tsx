@@ -198,23 +198,23 @@ describe('Sprint 4 Championship Flow Integration', () => {
     const newButtons = screen.getAllByRole('button', { name: 'New Championship' });
     fireEvent.click(newButtons[0]!);
 
-    expect(screen.getByRole('heading', { name: /Undian Grup Acak/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Random Group Draw/i })).toBeInTheDocument();
     expect(harness.saveSlot).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Run Random Group Draw' })[0]!);
 
     // Verify all 4 region group sizes across tabs: 18/18/18, 17/16/16, 16/16/16, 22/22
-    expect(screen.getAllByText('18 Negara • Top 7 Lolos')).toHaveLength(3);
+    expect(screen.getAllByText('18 Countries • Top 7 Advance')).toHaveLength(3);
 
-    fireEvent.click(screen.getByRole('tab', { name: /Americas & Oseania/i }));
-    expect(screen.getByText('17 Negara • Top 8 Lolos')).toBeInTheDocument();
-    expect(screen.getAllByText('16 Negara • Top 7 Lolos')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('tab', { name: /Americas & Oceania/i }));
+    expect(screen.getByText('17 Countries • Top 8 Advance')).toBeInTheDocument();
+    expect(screen.getAllByText('16 Countries • Top 7 Advance')).toHaveLength(2);
 
     fireEvent.click(screen.getByRole('tab', { name: /^Asia/i }));
-    expect(screen.getAllByText('16 Negara • Top 7 Lolos')).toHaveLength(3);
+    expect(screen.getAllByText('16 Countries • Top 7 Advance')).toHaveLength(3);
 
-    fireEvent.click(screen.getByRole('tab', { name: /^Eropa/i }));
-    expect(screen.getAllByText('22 Negara • Top 11 Lolos')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('tab', { name: /^Europe/i }));
+    expect(screen.getAllByText('22 Countries • Top 11 Advance')).toHaveLength(2);
 
     // Re-draw keeps us on GroupDrawPage before confirming
     fireEvent.click(screen.getByRole('button', { name: 'Re-Draw' }));
@@ -252,8 +252,8 @@ describe('Sprint 4 Championship Flow Integration', () => {
     );
     expect(screen.getAllByText('Saved to Slot 1').length).toBeGreaterThanOrEqual(1);
 
-    const groupATable = screen.getByRole('article', { name: 'Klasemen Grup A' });
-    expect(within(groupATable).getByText('1 / 3 Balapan')).toBeInTheDocument();
+    const groupATable = screen.getByRole('article', { name: 'Group A Standings' });
+    expect(within(groupATable).getByText('1 / 3 Races')).toBeInTheDocument();
     expect(within(groupATable).getByText('25')).toBeInTheDocument();
     unsub();
   });
@@ -268,10 +268,10 @@ describe('Sprint 4 Championship Flow Integration', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirm & Save to Slot' }));
 
     await waitFor(() => {
-      expect(screen.getByLabelText('Skenario Pengujian Balapan')).toBeInTheDocument();
+      expect(screen.getByLabelText('Race Test Scenario')).toBeInTheDocument();
     });
 
-    fireEvent.change(screen.getByLabelText('Skenario Pengujian Balapan'), {
+    fireEvent.change(screen.getByLabelText('Race Test Scenario'), {
       target: { value: 'red_flag_under_half' },
     });
     fireEvent.click(screen.getByRole('button', { name: /Simulate Next Race/i }));
@@ -281,7 +281,7 @@ describe('Sprint 4 Championship Flow Integration', () => {
     });
 
     expect(screen.getByText(/Half Points \(0\.5x\)/i)).toBeInTheDocument();
-    const groupATable = screen.getByRole('article', { name: 'Klasemen Grup A' });
+    const groupATable = screen.getByRole('article', { name: 'Group A Standings' });
     expect(within(groupATable).getByText('12.5')).toBeInTheDocument();
     expect(harness.saveSlot).toHaveBeenCalledTimes(2);
     unsub();
@@ -320,7 +320,7 @@ describe('Sprint 4 Championship Flow Integration', () => {
     expect(screen.getByRole('article', { name: /Podium #1:/i })).toBeInTheDocument();
     expect(screen.getByRole('article', { name: /Podium #2:/i })).toBeInTheDocument();
     expect(screen.getByRole('article', { name: /Podium #3:/i })).toBeInTheDocument();
-    expect(screen.getByRole('article', { name: 'Klasemen World Championship' })).toBeInTheDocument();
+    expect(screen.getByRole('article', { name: 'World Championship Standings' })).toBeInTheDocument();
     expect(harness.saveSlot).toHaveBeenCalledTimes(71);
     unsub();
   }, 15000);

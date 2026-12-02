@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { COUNTRIES } from '../../data/countries';
-import { createSeededRng, fisherYatesShuffle, generateRegionalGroupDraw } from '../../engine/draw';
+import { createSeededRng, generateRegionalGroupDraw } from '../../engine/draw';
+import { simulateMockRace } from '../../engine/mockRaceSimulator';
 import { createInitialSeason, recordRaceResult } from '../../engine/seasonManager';
 import { SeasonStateSchema } from '../schemas';
 import {
@@ -30,15 +31,11 @@ function buildCompletedSeason(seed: string): SeasonState {
     if (!nextRace) {
       throw new Error('Expected scheduled race');
     }
-    const shuffled = fisherYatesShuffle(nextRace.participantCodes, raceRng);
-    const result: RaceResultInput = {
-      finishOrder: shuffled,
-      dnfCodes: [],
-      fastestLapCode: shuffled[0] ?? null,
-      lapsCompleted: 10,
-      totalLaps: 10,
-      redFlagged: false,
-    };
+    const result: RaceResultInput = simulateMockRace(nextRace.participantCodes, 10, {
+      rng: raceRng,
+      scenario: nextRace.globalRound % 11 === 0 ? 'red_flag_under_half' : 'normal',
+      dnfCount: nextRace.globalRound % 4 === 0 ? 2 : 0,
+    });
     season = recordRaceResult(season, nextRace.id, result, {
       completedAt: '2026-12-02T00:00:00.000Z',
     });

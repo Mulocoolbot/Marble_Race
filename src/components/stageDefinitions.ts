@@ -12,25 +12,25 @@ export const CHAMPIONSHIP_STAGES: readonly StageDefinition[] = [
     id: 'group_stage',
     label: 'Regional Group Stage',
     raceRangeLabel: 'Races 1–33',
-    unlockRequirement: 'Terbuka sejak awal musim.',
+    unlockRequirement: 'Unlocked from the start of the season.',
   },
   {
     id: 'regional_finals',
     label: 'Regional Finals',
     raceRangeLabel: 'Races 34–53',
-    unlockRequirement: 'Terbuka setelah seluruh 33 balapan Regional Group Stage selesai.',
+    unlockRequirement: 'Unlocks after all 33 Regional Group Stage races are completed.',
   },
   {
     id: 'playoff',
     label: 'Play-off',
     raceRangeLabel: 'Races 54–58',
-    unlockRequirement: 'Terbuka setelah seluruh 20 balapan Regional Finals selesai.',
+    unlockRequirement: 'Unlocks after all 20 Regional Finals races are completed.',
   },
   {
     id: 'world_championship',
     label: 'World Championship',
     raceRangeLabel: 'Races 59–70',
-    unlockRequirement: 'Terbuka setelah seluruh 5 balapan Play-off selesai.',
+    unlockRequirement: 'Unlocks after all 5 Play-off races are completed.',
   },
 ];
 

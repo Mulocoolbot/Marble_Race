@@ -18,7 +18,7 @@ export function AppHeader({
   onOpenAuthModal,
   onSignOut,
 }: AppHeaderProps) {
-  const displayName = user?.displayName ?? user?.email ?? 'Pemain Google';
+  const displayName = user?.displayName ?? user?.email ?? 'Google Player';
 
   return (
     <header className="border-b border-zinc-200/80 bg-white">
@@ -36,14 +36,14 @@ export function AppHeader({
               Marble Race Championship
             </h1>
             <p className="text-xs text-zinc-600">
-              Kejuaraan Dunia 70 Balapan
+              70-Race World Championship
             </p>
           </div>
         </button>
 
         {authLoading ? (
           <div
-            aria-label="Memeriksa sesi Google"
+            aria-label="Checking Google session"
             className="h-11 w-44 animate-pulse rounded-xl border border-zinc-200/80 bg-zinc-100"
           />
         ) : user ? (

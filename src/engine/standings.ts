@@ -68,7 +68,7 @@ export function calculateStandings(
 
   for (const code of participantCodes) {
     if (accumulators.has(code)) {
-      throw new Error(`Kode negara duplikat dalam daftar peserta klasemen: ${code}.`);
+      throw new Error(`Duplicate country code in standings participant list: ${code}.`);
     }
     accumulators.set(code, {
       countryCode: code,

@@ -48,7 +48,7 @@ export function AuthModal({
     return null;
   }
 
-  const displayName = user?.displayName ?? user?.email ?? 'Akun Google';
+  const displayName = user?.displayName ?? user?.email ?? 'Google Account';
 
   return (
     <div
@@ -61,18 +61,18 @@ export function AuthModal({
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 id="auth-modal-title" className="text-lg font-semibold tracking-tight text-zinc-900">
-              {user ? 'Akun Google Terhubung' : 'Masuk untuk Melanjutkan'}
+              {user ? 'Google Account Connected' : 'Sign In to Continue'}
             </h2>
             <p className="mt-1 text-sm text-zinc-600">
               {user
-                ? 'Sesi aktif digunakan untuk menyimpan dan memuat 3 Save Slot pribadi Anda.'
-                : 'Gunakan akun Google (Gmail) agar progres 70 balapan tersimpan aman di cloud.'}
+                ? 'Active session is used to save and load your 3 personal Save Slots.'
+                : 'Use your Google account (Gmail) to safely sync your 70-race progress to the cloud.'}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Tutup dialog autentikasi"
+            aria-label="Close authentication dialog"
             className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-zinc-500 transition-all duration-150 ease-out hover:bg-zinc-100 hover:text-zinc-900"
           >
             <X className="h-4 w-4" aria-hidden="true" />
@@ -121,7 +121,7 @@ export function AuthModal({
                 onClick={onProceedToSlots}
                 className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-red-600 px-4 text-sm font-semibold text-white transition-all duration-150 ease-out hover:bg-red-700 active:scale-[0.98]"
               >
-                <span>Pilih Save Slot</span>
+                <span>Select Save Slot</span>
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </button>
               <button
@@ -156,7 +156,7 @@ export function AuthModal({
               }}
               className="inline-flex min-h-[44px] w-full items-center justify-center gap-2.5 rounded-xl bg-red-600 px-4 text-sm font-semibold text-white transition-all duration-150 ease-out hover:bg-red-700 active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2"
             >
-              <span>{authBusy ? 'Menghubungkan Google...' : 'Sign in with Google (Gmail)'}</span>
+              <span>{authBusy ? 'Connecting to Google...' : 'Sign in with Google (Gmail)'}</span>
             </button>
           </div>
         )}

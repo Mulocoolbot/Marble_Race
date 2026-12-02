@@ -288,9 +288,9 @@ describe('Sprint 3 Audit & Bug-Hunter Regression Tests', () => {
       }),
     );
 
-    expect(screen.getByRole('button', { name: 'Menghapus...' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Deleting...' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Load / Continue' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Muat Ulang' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
     for (const btn of screen.getAllByRole('button', { name: 'New Championship' })) {
       expect(btn).toBeDisabled();
     }

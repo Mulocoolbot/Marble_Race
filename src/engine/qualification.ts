@@ -87,7 +87,7 @@ export function resolveRegionalGroupQualifiers(
   const regionGroups = groupStandings.filter((group) => group.regionId === regionId);
   if (regionGroups.length !== expectedCount) {
     throw new Error(
-      `Region ${regionId} membutuhkan ${expectedCount} grup, ditemukan ${regionGroups.length}.`,
+      `Region ${regionId} requires ${expectedCount} groups, found ${regionGroups.length}.`,
     );
   }
 
@@ -98,11 +98,11 @@ export function resolveRegionalGroupQualifiers(
       (g) => g.groupId === expectedGroupId || g.label === label,
     );
     if (!group) {
-      throw new Error(`Grup ${label} untuk region ${regionId} tidak ditemukan.`);
+      throw new Error(`Group ${label} for region ${regionId} was not found.`);
     }
     if (group.rows.length !== expectedSize) {
       throw new Error(
-        `Ukuran klasemen grup ${group.groupId} (${group.rows.length}) tidak sama dengan ${expectedSize}.`,
+        `Standings size for group ${group.groupId} (${group.rows.length}) does not match ${expectedSize}.`,
       );
     }
     return {
@@ -140,7 +140,7 @@ export function resolveRegionalGroupQualifiers(
     const sortedCandidates = [...allCandidates].sort(compareFastestLapCandidates);
     const winner = sortedCandidates[0];
     if (!winner) {
-      throw new Error(`Tidak ada kandidat Fastest Lap untuk region ${regionId}.`);
+      throw new Error(`No Fastest Lap candidates found for region ${regionId}.`);
     }
 
     fastestLapWinnerCode = winner.row.countryCode;
@@ -150,7 +150,7 @@ export function resolveRegionalGroupQualifiers(
       const nextBestRow = sourceGroup?.group.rows[winner.qualifiersCount];
       if (!nextBestRow) {
         throw new Error(
-          `Tidak ditemukan peringkat #${winner.qualifiersCount + 1} pada grup ${winner.groupId} untuk overflow Fastest Lap.`,
+          `Rank #${winner.qualifiersCount + 1} not found in group ${winner.groupId} for Fastest Lap overflow.`,
         );
       }
       fastestLapOverflow = true;
@@ -206,7 +206,7 @@ export function resolveRegionalFinalQualifiers(
     const standing = allRegionFinals[regionConfig.id];
     if (!standing || standing.rows.length !== 22) {
       throw new Error(
-        `Klasemen Regional Finals untuk ${regionConfig.id} harus memiliki tepat 22 peserta.`,
+        `Regional Finals standings for ${regionConfig.id} must have exactly 22 participants.`,
       );
     }
 
@@ -243,7 +243,7 @@ export function resolvePlayoffQualifiers(
 ): PlayoffQualificationResult {
   if (playoffStandings.rows.length !== 20) {
     throw new Error(
-      `Klasemen Play-off harus memiliki tepat 20 peserta, ditemukan ${playoffStandings.rows.length}.`,
+      `Play-off standings must have exactly 20 participants, found ${playoffStandings.rows.length}.`,
     );
   }
 

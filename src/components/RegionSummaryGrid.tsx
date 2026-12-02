@@ -18,10 +18,10 @@ export function RegionSummaryGrid({
   const totalCount = regions.reduce((sum, region) => sum + countsByRegion[region.id], 0);
 
   return (
-    <section aria-label="Ringkasan jumlah negara per region" className="space-y-3">
+    <section aria-label="Country count summary by region" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-base font-semibold tracking-tight text-zinc-900">
-          Distribusi {regions.length} Region Kualifikasi
+          {regions.length} Qualification Regions Distribution
         </h2>
         <button
           type="button"
@@ -33,7 +33,7 @@ export function RegionSummaryGrid({
               : 'border-zinc-200/80 bg-white text-zinc-700 hover:bg-zinc-50'
           }`}
         >
-          Tampilkan Semua ({totalCount})
+          Show All ({totalCount})
         </button>
       </div>
 
@@ -81,22 +81,22 @@ export function RegionSummaryGrid({
 
               <div className="mt-5 space-y-2 border-t border-zinc-100 pt-3 text-xs text-zinc-600">
                 <div className="flex items-center justify-between">
-                  <span>Grup</span>
+                  <span>Groups</span>
                   <span className="tabular-nums font-mono font-semibold text-zinc-800">
                     [{region.groupSizes.join(', ')}]
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
-                  <span>Kuota Lolos</span>
+                  <span>Qualification Quota</span>
                   <span className="tabular-nums font-semibold text-zinc-900">
-                    {qualifierTotal} Negara
+                    {qualifierTotal} Countries
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span>Fastest Lap</span>
                   <span className="inline-flex items-center gap-1 font-medium text-zinc-800">
                     <Gauge className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
-                    {region.hasFastestLapBonus ? '+1 Bonus' : 'Tidak ada'}
+                    {region.hasFastestLapBonus ? '+1 Bonus' : 'None'}
                   </span>
                 </div>
               </div>

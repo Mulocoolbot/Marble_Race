@@ -88,7 +88,7 @@ export function parseFirebaseEnv(
 }
 
 export function buildMissingFirebaseEnvMessage(missingKeys: readonly string[]): string {
-  return `Konfigurasi Firebase belum lengkap di .env.local. Variabel yang belum diisi: ${missingKeys.join(', ')}.`;
+  return `Firebase configuration is incomplete in .env.local. Missing variables: ${missingKeys.join(', ')}.`;
 }
 
 export const firebaseEnv: FirebaseEnvResult = parseFirebaseEnv(import.meta.env);
@@ -138,7 +138,7 @@ export function requireFirebaseAuth(): Auth {
   if (!auth) {
     throw new Error(
       firebaseConfigError ??
-        'Firebase Auth belum diinisialisasi. Periksa environment variables VITE_FIREBASE_*.',
+        'Firebase Auth is not initialized. Check your VITE_FIREBASE_* environment variables.',
     );
   }
   return auth;
@@ -148,7 +148,7 @@ export function requireFirebaseDb(): Firestore {
   if (!db) {
     throw new Error(
       firebaseConfigError ??
-        'Cloud Firestore belum diinisialisasi. Periksa environment variables VITE_FIREBASE_*.',
+        'Cloud Firestore is not initialized. Check your VITE_FIREBASE_* environment variables.',
     );
   }
   return db;

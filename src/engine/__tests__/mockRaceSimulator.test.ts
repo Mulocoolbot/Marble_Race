@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createLive3DRaceAdapter } from '../raceAdapter';
 import { createMockRaceAdapter, simulateMockRace } from '../mockRaceSimulator';
 import { calculateRacePoints } from '../scoring';
 
@@ -86,8 +87,10 @@ describe('mockRaceSimulator', () => {
     expect(scored.pointsAwarded[result.finishOrder[0]!]).toBe(25);
   });
 
-  it('adapts RaceExecutionRequest via createMockRaceAdapter and respects AbortSignal', async () => {
+  it('adapts RaceExecutionRequest via createMockRaceAdapter (quick_sim) and respects AbortSignal', async () => {
     const adapter = createMockRaceAdapter({ seed: 'adapter-seed' });
+    expect(adapter.mode).toBe('quick_sim');
+
     const raceRequest = {
       seasonId: 'season-1',
       race: {
@@ -107,9 +110,64 @@ describe('mockRaceSimulator', () => {
     const output = await adapter.runRace(raceRequest);
     expect(output.lapsCompleted).toBe(10);
     expect([...output.finishOrder, ...output.dnfCodes]).toHaveLength(16);
+    expect(output.trackId).toBeDefined();
+    expect(output.weather).toBeDefined();
+    expect(output.qualifyingGrid).toHaveLength(16);
+    expect(output.fastestLapMs).toBeGreaterThan(0);
 
     const controller = new AbortController();
     controller.abort();
-    await expect(adapter.runRace(raceRequest, controller.signal)).rejects.toThrow(/dibatalkan/i);
+    await expect(adapter.runRace(raceRequest, controller.signal)).rejects.toThrow(/aborted/i);
+  });
+
+  it('supports live_3d async race bridge with external result submission and AbortSignal cancellation', async () => {
+    const onRaceStart = vi.fn();
+    const bridge = createLive3DRaceAdapter({ onRaceStart });
+    expect(bridge.adapter.mode).toBe('live_3d');
+
+    const raceRequest = {
+      seasonId: 'season-live',
+      race: {
+        id: 'wc-r1',
+        globalRound: 59,
+        stage: 'world_championship' as const,
+        groupId: 'world_championship',
+        stageRound: 1,
+        gridSize: 16,
+        participantCodes: [...SAMPLE_PARTICIPANTS],
+      },
+      totalLaps: 10,
+    };
+
+    const racePromise = bridge.adapter.runRace(raceRequest);
+    expect(onRaceStart).toHaveBeenCalledWith(raceRequest);
+    expect(bridge.getPendingRequest()).toEqual(raceRequest);
+
+    const submitted = {
+      finishOrder: [...SAMPLE_PARTICIPANTS].slice(0, 15),
+      dnfCodes: [SAMPLE_PARTICIPANTS[15]!],
+      fastestLapCode: SAMPLE_PARTICIPANTS[0]!,
+      lapsCompleted: 10,
+      totalLaps: 10,
+      redFlagged: false,
+      trackId: 'monaco_harbor',
+      weather: 'clear' as const,
+      qualifyingGrid: [...SAMPLE_PARTICIPANTS],
+      dnfDetails: {
+        [SAMPLE_PARTICIPANTS[15]!]: { reason: 'out_of_bounds' as const, lap: 7 },
+      },
+      fastestLapMs: 16_420,
+    };
+
+    bridge.submitResult(submitted);
+    const resolved = await racePromise;
+    expect(resolved).toEqual(submitted);
+    expect(bridge.getPendingRequest()).toBeNull();
+
+    const controller = new AbortController();
+    const abortedPromise = bridge.adapter.runRace(raceRequest, controller.signal);
+    controller.abort();
+    await expect(abortedPromise).rejects.toThrow(/aborted/i);
+    expect(bridge.getPendingRequest()).toBeNull();
   });
 });

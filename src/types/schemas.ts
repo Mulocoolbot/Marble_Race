@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import {
   CountrySchema,
+  DNF_REASONS,
+  MARBLE_PATTERNS,
+  RACE_WEATHERS,
+  RED_FLAG_REASONS,
   RegionConfigSchema,
   STAGE_IDS,
   type RegionalGroupLabel,
@@ -13,7 +17,7 @@ export const RegionIdSchema = z.enum(['africa', 'americas_oceania', 'asia', 'eur
 
 export const CountryCodeSchema = z
   .string()
-  .regex(/^[A-Z]{3}$/, 'Kode negara harus ISO 3166-1 alpha-3 huruf besar.');
+  .regex(/^[A-Z]{3}$/, 'Country code must be uppercase ISO 3166-1 alpha-3.');
 
 export const StageIdSchema = z.enum(STAGE_IDS);
 
@@ -30,6 +34,62 @@ export const PointScaleSchema = z.enum(['zero', 'half', 'full']);
 
 export const RaceStatusSchema = z.enum(['scheduled', 'completed']);
 
+export const MarblePatternSchema = z.enum(MARBLE_PATTERNS);
+
+export const RaceWeatherSchema = z.enum(RACE_WEATHERS);
+
+export const DnfReasonSchema = z.enum(DNF_REASONS);
+
+export const DnfDetailSchema = z.object({
+  reason: DnfReasonSchema,
+  lap: z.number().int().min(1),
+});
+
+export const RedFlagReasonSchema = z.enum(RED_FLAG_REASONS);
+
+export const TrackIdSchema = z
+  .string()
+  .regex(/^[a-z0-9_-]{2,48}$/, 'trackId must be a 2-48 character lowercase slug.');
+
+export const RacerNameSchema = z.string().trim().min(2).max(48);
+
+export const RacerRosterSchema = z.record(CountryCodeSchema, RacerNameSchema);
+
+function validateParticipantPermutation(
+  candidate: readonly string[],
+  expectedSet: ReadonlySet<string>,
+  fieldName: string,
+  ctx: z.RefinementCtx,
+): void {
+  const seen = new Set<string>();
+  for (const code of candidate) {
+    if (seen.has(code)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [fieldName],
+        message: `${fieldName} contains duplicate country code: ${code}.`,
+      });
+      return;
+    }
+    if (!expectedSet.has(code)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [fieldName],
+        message: `${fieldName} contains unknown participant code: ${code}.`,
+      });
+      return;
+    }
+    seen.add(code);
+  }
+  if (seen.size !== expectedSet.size) {
+    ctx.addIssue({
+      code: 'custom',
+      path: [fieldName],
+      message: `${fieldName} length (${seen.size}) must match participant count (${expectedSet.size}).`,
+    });
+  }
+}
+
 export const RaceResultInputSchema = z
   .object({
     finishOrder: z.array(CountryCodeSchema),
@@ -38,13 +98,19 @@ export const RaceResultInputSchema = z
     lapsCompleted: z.number().int().nonnegative(),
     totalLaps: z.number().int().positive(),
     redFlagged: z.boolean(),
+    trackId: TrackIdSchema.optional(),
+    weather: RaceWeatherSchema.optional(),
+    qualifyingGrid: z.array(CountryCodeSchema).min(1).optional(),
+    dnfDetails: z.record(CountryCodeSchema, DnfDetailSchema).optional(),
+    redFlagReason: RedFlagReasonSchema.nullable().optional(),
+    fastestLapMs: z.number().int().positive().max(600_000).nullable().optional(),
   })
   .superRefine((input, ctx) => {
     if (input.lapsCompleted > input.totalLaps) {
       ctx.addIssue({
         code: 'custom',
         path: ['lapsCompleted'],
-        message: 'lapsCompleted tidak boleh melebihi totalLaps.',
+        message: 'lapsCompleted cannot exceed totalLaps.',
       });
     }
 
@@ -52,7 +118,7 @@ export const RaceResultInputSchema = z
       ctx.addIssue({
         code: 'custom',
         path: ['lapsCompleted'],
-        message: 'Balapan tanpa red flag harus menyelesaikan seluruh totalLaps.',
+        message: 'A race without a red flag must complete all totalLaps.',
       });
     }
 
@@ -60,7 +126,15 @@ export const RaceResultInputSchema = z
       ctx.addIssue({
         code: 'custom',
         path: ['redFlagged'],
-        message: 'Balapan red flag harus memiliki lapsCompleted < totalLaps.',
+        message: 'A red-flagged race must have lapsCompleted < totalLaps.',
+      });
+    }
+
+    if (!input.redFlagged && input.redFlagReason !== undefined && input.redFlagReason !== null) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['redFlagReason'],
+        message: 'redFlagReason must be null or omitted when redFlagged is false.',
       });
     }
 
@@ -70,7 +144,7 @@ export const RaceResultInputSchema = z
         ctx.addIssue({
           code: 'custom',
           path: ['finishOrder'],
-          message: `finishOrder mengandung kode negara duplikat: ${code}.`,
+          message: `finishOrder contains duplicate country code: ${code}.`,
         });
         break;
       }
@@ -83,7 +157,7 @@ export const RaceResultInputSchema = z
         ctx.addIssue({
           code: 'custom',
           path: ['dnfCodes'],
-          message: `dnfCodes mengandung kode negara duplikat: ${code}.`,
+          message: `dnfCodes contains duplicate country code: ${code}.`,
         });
         break;
       }
@@ -95,7 +169,7 @@ export const RaceResultInputSchema = z
         ctx.addIssue({
           code: 'custom',
           path: ['dnfCodes'],
-          message: `Negara ${code} tidak boleh berada di finishOrder dan dnfCodes sekaligus.`,
+          message: `Country ${code} cannot appear in both finishOrder and dnfCodes.`,
         });
       }
     }
@@ -104,15 +178,39 @@ export const RaceResultInputSchema = z
       ctx.addIssue({
         code: 'custom',
         path: ['finishOrder'],
-        message: 'Balapan wajib memiliki minimal 1 peserta.',
+        message: 'A race must have at least 1 participant.',
       });
+    }
+
+    if (input.qualifyingGrid !== undefined) {
+      const participantSet = new Set([...finishSet, ...dnfSet]);
+      validateParticipantPermutation(input.qualifyingGrid, participantSet, 'qualifyingGrid', ctx);
+    }
+
+    if (input.dnfDetails !== undefined) {
+      for (const [code, detail] of Object.entries(input.dnfDetails)) {
+        if (!dnfSet.has(code)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['dnfDetails', code],
+            message: `dnfDetails key ${code} must be listed in dnfCodes.`,
+          });
+        }
+        if (detail.lap > input.totalLaps) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['dnfDetails', code, 'lap'],
+            message: `DNF lap (${detail.lap}) for ${code} cannot exceed totalLaps (${input.totalLaps}).`,
+          });
+        }
+      }
     }
 
     if (input.lapsCompleted === 0 && input.fastestLapCode !== null) {
       ctx.addIssue({
         code: 'custom',
         path: ['fastestLapCode'],
-        message: 'fastestLapCode harus null jika belum ada lap yang selesai.',
+        message: 'fastestLapCode must be null when zero laps have been completed.',
       });
     }
 
@@ -124,7 +222,19 @@ export const RaceResultInputSchema = z
       ctx.addIssue({
         code: 'custom',
         path: ['fastestLapCode'],
-        message: 'fastestLapCode harus merupakan peserta balapan.',
+        message: 'fastestLapCode must belong to a race participant.',
+      });
+    }
+
+    if (
+      input.fastestLapCode === null &&
+      input.fastestLapMs !== undefined &&
+      input.fastestLapMs !== null
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['fastestLapMs'],
+        message: 'fastestLapMs must be null or omitted when fastestLapCode is null.',
       });
     }
   });
@@ -144,21 +254,82 @@ export const RaceRecordSchema = z
     pointScale: PointScaleSchema.nullable(),
     pointsAwarded: z.record(CountryCodeSchema, z.number().nonnegative()),
     completedAt: z.iso.datetime().nullable(),
+    trackId: TrackIdSchema.optional(),
+    weather: RaceWeatherSchema.optional(),
+    qualifyingGrid: z.array(CountryCodeSchema).min(1).optional(),
+    dnfDetails: z.record(CountryCodeSchema, DnfDetailSchema).optional(),
+    redFlagReason: RedFlagReasonSchema.nullable().optional(),
+    fastestLapMs: z.number().int().positive().max(600_000).nullable().optional(),
   })
   .superRefine((race, ctx) => {
+    if (race.qualifyingGrid !== undefined) {
+      validateParticipantPermutation(
+        race.qualifyingGrid,
+        new Set(race.participantCodes),
+        'qualifyingGrid',
+        ctx,
+      );
+    }
+
     if (race.status === 'completed' && (race.result === null || race.pointScale === null)) {
       ctx.addIssue({
         code: 'custom',
         path: ['status'],
-        message: 'Balapan completed wajib memiliki result dan pointScale.',
+        message: 'A completed race must include result and pointScale.',
       });
     }
-    if (race.status === 'scheduled' && (race.result !== null || race.pointScale !== null)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['status'],
-        message: 'Balapan scheduled tidak boleh memiliki result atau pointScale.',
-      });
+    if (race.status === 'scheduled') {
+      if (race.result !== null || race.pointScale !== null) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['status'],
+          message: 'A scheduled race cannot include result or pointScale.',
+        });
+      }
+      if (
+        race.dnfDetails !== undefined ||
+        (race.redFlagReason !== undefined && race.redFlagReason !== null) ||
+        (race.fastestLapMs !== undefined && race.fastestLapMs !== null)
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['status'],
+          message: 'A scheduled race cannot include post-race details.',
+        });
+      }
+    }
+
+    if (race.status === 'completed' && race.result !== null) {
+      if (race.dnfDetails !== undefined) {
+        const dnfSet = new Set(race.result.dnfCodes);
+        for (const code of Object.keys(race.dnfDetails)) {
+          if (!dnfSet.has(code)) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['dnfDetails', code],
+              message: `dnfDetails key ${code} must belong to result.dnfCodes.`,
+            });
+          }
+        }
+      }
+      if (race.redFlagReason !== undefined && race.redFlagReason !== null && !race.result.redFlagged) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['redFlagReason'],
+          message: 'redFlagReason requires result.redFlagged to be true.',
+        });
+      }
+      if (
+        race.fastestLapMs !== undefined &&
+        race.fastestLapMs !== null &&
+        race.result.fastestLapCode === null
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['fastestLapMs'],
+          message: 'fastestLapMs requires a non-null result.fastestLapCode.',
+        });
+      }
     }
   });
 
@@ -227,7 +398,7 @@ export const GroupDrawResultSchema = z
         ctx.addIssue({
           code: 'custom',
           path: ['regions', constraint.id],
-          message: `Region ${constraint.id} harus memiliki ${constraint.groupSizes.length} grup.`,
+          message: `Region ${constraint.id} must have ${constraint.groupSizes.length} groups.`,
         });
         continue;
       }
@@ -241,28 +412,28 @@ export const GroupDrawResultSchema = z
           ctx.addIssue({
             code: 'custom',
             path: ['regions', constraint.id, idx, 'regionId'],
-            message: `regionId grup harus ${constraint.id}.`,
+            message: `Group regionId must be ${constraint.id}.`,
           });
         }
         if (group.label !== expectedLabel) {
           ctx.addIssue({
             code: 'custom',
             path: ['regions', constraint.id, idx, 'label'],
-            message: `Label grup harus ${expectedLabel}.`,
+            message: `Group label must be ${expectedLabel}.`,
           });
         }
         if (group.countryCodes.length !== expectedSize || group.gridSize !== expectedSize) {
           ctx.addIssue({
             code: 'custom',
             path: ['regions', constraint.id, idx, 'countryCodes'],
-            message: `Grup ${group.id} harus berisi tepat ${expectedSize} negara.`,
+            message: `Group ${group.id} must contain exactly ${expectedSize} countries.`,
           });
         }
         if (group.qualifiersCount !== expectedQualifiers) {
           ctx.addIssue({
             code: 'custom',
             path: ['regions', constraint.id, idx, 'qualifiersCount'],
-            message: `qualifiersCount grup ${group.id} harus ${expectedQualifiers}.`,
+            message: `qualifiersCount for group ${group.id} must be ${expectedQualifiers}.`,
           });
         }
 
@@ -271,7 +442,7 @@ export const GroupDrawResultSchema = z
             ctx.addIssue({
               code: 'custom',
               path: ['regions', constraint.id, idx, 'countryCodes'],
-              message: `Kode negara duplikat ditemukan: ${code}.`,
+              message: `Duplicate country code found: ${code}.`,
             });
           }
           uniqueCodes.add(code);
@@ -283,7 +454,7 @@ export const GroupDrawResultSchema = z
       ctx.addIssue({
         code: 'custom',
         path: ['regions'],
-        message: `Total negara unik hasil draw (${uniqueCodes.size}) harus tepat 195.`,
+        message: `Total unique countries in draw (${uniqueCodes.size}) must equal 195.`,
       });
     }
   });
@@ -305,7 +476,7 @@ export const RegionalGroupQualificationResultSchema = z
       ctx.addIssue({
         code: 'custom',
         path: ['qualifiedCodes'],
-        message: 'qualifiedCodes tidak boleh mengandung kode negara duplikat.',
+        message: 'qualifiedCodes must not contain duplicate country codes.',
       });
     }
     for (const code of qual.eliminatedCodes) {
@@ -313,7 +484,7 @@ export const RegionalGroupQualificationResultSchema = z
         ctx.addIssue({
           code: 'custom',
           path: ['eliminatedCodes'],
-          message: `Negara ${code} tidak boleh muncul di qualifiedCodes dan eliminatedCodes sekaligus.`,
+          message: `Country ${code} cannot appear in both qualifiedCodes and eliminatedCodes.`,
         });
       }
     }
@@ -348,7 +519,7 @@ export const RegionalFinalsQualificationResultSchema = z
       ctx.addIssue({
         code: 'custom',
         path: ['directWorldChampionshipCodes'],
-        message: 'Total peserta unik Regional Finals (20 WC + 20 Play-off + 48 gugur) harus tepat 88.',
+        message: 'Total unique Regional Finals entries (20 WC + 20 Play-off + 48 eliminated) must equal 88.',
       });
     }
   });
@@ -364,7 +535,7 @@ export const PlayoffQualificationResultSchema = z
       ctx.addIssue({
         code: 'custom',
         path: ['qualifiedCodes'],
-        message: 'Total peserta unik Play-off (2 lolos + 18 gugur) harus tepat 20.',
+        message: 'Total unique Play-off entries (2 qualified + 18 eliminated) must equal 20.',
       });
     }
   });
@@ -376,6 +547,7 @@ export const SeasonStateSchema = z
     currentStage: StageIdSchema,
     totalPlannedRaces: z.literal(70),
     completedRacesCount: z.number().int().min(0).max(70),
+    racerRoster: RacerRosterSchema.optional(),
     groupDraw: GroupDrawResultSchema,
     races: z.array(RaceRecordSchema).max(70),
     standings: z.object({
@@ -398,12 +570,42 @@ export const SeasonStateSchema = z
     champion: CountryCodeSchema.nullable(),
   })
   .superRefine((season, ctx) => {
+    if (season.racerRoster !== undefined) {
+      const drawnCodes = new Set<string>();
+      for (const regionGroups of Object.values(season.groupDraw.regions)) {
+        for (const group of regionGroups) {
+          for (const code of group.countryCodes) {
+            drawnCodes.add(code);
+          }
+        }
+      }
+      const rosterCodes = Object.keys(season.racerRoster);
+      if (rosterCodes.length !== drawnCodes.size) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['racerRoster'],
+          message: `racerRoster must contain exactly ${drawnCodes.size} countries (received ${rosterCodes.length}).`,
+        });
+      } else {
+        for (const code of rosterCodes) {
+          if (!drawnCodes.has(code)) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['racerRoster', code],
+              message: `racerRoster entry ${code} is not part of the season groupDraw.`,
+            });
+            break;
+          }
+        }
+      }
+    }
+
     const actualCompleted = season.races.filter((race) => race.status === 'completed').length;
     if (season.completedRacesCount !== actualCompleted) {
       ctx.addIssue({
         code: 'custom',
         path: ['completedRacesCount'],
-        message: `completedRacesCount (${season.completedRacesCount}) tidak cocok dengan jumlah balapan completed (${actualCompleted}).`,
+        message: `completedRacesCount (${season.completedRacesCount}) does not match completed races (${actualCompleted}).`,
       });
     }
 
@@ -413,7 +615,7 @@ export const SeasonStateSchema = z
       ctx.addIssue({
         code: 'custom',
         path: ['status'],
-        message: 'status === "completed" harus sinkron dengan currentStage === "completed".',
+        message: 'status === "completed" must stay synchronized with currentStage === "completed".',
       });
     }
 
@@ -422,21 +624,21 @@ export const SeasonStateSchema = z
         ctx.addIssue({
           code: 'custom',
           path: ['completedRacesCount'],
-          message: 'Musim completed harus menyelesaikan seluruh 70 balapan.',
+          message: 'A completed season must finish all 70 races.',
         });
       }
       if (season.champion === null) {
         ctx.addIssue({
           code: 'custom',
           path: ['champion'],
-          message: 'Musim completed wajib menetapkan champion.',
+          message: 'A completed season must assign a champion.',
         });
       }
     } else if (season.champion !== null) {
       ctx.addIssue({
         code: 'custom',
         path: ['champion'],
-        message: 'Champion tidak boleh ditetapkan sebelum musim selesai.',
+        message: 'Champion cannot be assigned before the season is completed.',
       });
     }
   });
