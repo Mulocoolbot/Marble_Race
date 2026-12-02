@@ -198,6 +198,10 @@ export const COUNTRIES: readonly Country[] = [
   { code: 'VAT', name: 'Vatican City', region: 'europe', flagColors: ['#FFE000', '#FFFFFF'] },
 ];
 
+export const COUNTRY_BY_CODE: Readonly<Record<string, Country>> = Object.fromEntries(
+  COUNTRIES.map((country) => [country.code, country]),
+);
+
 export function getCountryCountsByRegion(
   countries: readonly Country[] = COUNTRIES,
 ): Record<RegionId, number> {

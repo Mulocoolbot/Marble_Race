@@ -1,12 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
-import { ActiveSeasonSummary } from './components/ActiveSeasonSummary';
 import { AppHeader } from './components/AppHeader';
 import { AuthModal } from './components/AuthModal';
 import { CountryVerifierPanel } from './components/CountryVerifierPanel';
 import { RegionSummaryGrid } from './components/RegionSummaryGrid';
 import { COUNTRIES, getCountryCountsByRegion } from './data/countries';
 import { REGIONS } from './data/regions';
+import { ChampionshipHubPage } from './pages/ChampionshipHubPage';
+import { GroupDrawPage } from './pages/GroupDrawPage';
 import { HomePage } from './pages/HomePage';
 import { SlotSelectPage } from './pages/SlotSelectPage';
 import { useGameStore } from './store/useGameStore';
@@ -70,13 +71,32 @@ export function App() {
     }, 150);
   };
 
+  const { navigateTo, closeAuthModal } = game;
+
+  const handleGoHome = useCallback(() => {
+    navigateTo('home');
+  }, [navigateTo]);
+
+  const handleBackToSlots = useCallback(() => {
+    navigateTo('slots');
+  }, [navigateTo]);
+
+  const handleOpenCountries = useCallback(() => {
+    navigateTo('countries');
+  }, [navigateTo]);
+
+  const handleProceedToSlots = useCallback(() => {
+    closeAuthModal();
+    navigateTo('slots');
+  }, [closeAuthModal, navigateTo]);
+
   return (
     <div className="flex min-h-screen flex-col bg-[#FAFAFA] text-zinc-900">
       <AppHeader
         user={game.user}
         authLoading={game.authLoading}
         authBusy={game.authBusy}
-        onGoHome={() => game.navigateTo('home')}
+        onGoHome={handleGoHome}
         onOpenAuthModal={game.openAuthModal}
         onSignOut={game.signOutUser}
       />
@@ -89,7 +109,7 @@ export function App() {
             countsByRegion={countsByRegion}
             isLoggedIn={game.user !== null}
             onStart={game.handleStartClick}
-            onOpenCountries={() => game.navigateTo('countries')}
+            onOpenCountries={handleOpenCountries}
           />
         )}
 
@@ -103,31 +123,57 @@ export function App() {
             busyAction={game.busyAction}
             activeSlotId={game.activeSlotId}
             notice={game.notice}
-            onBackHome={() => game.navigateTo('home')}
+            onBackHome={handleGoHome}
             onRefreshSlots={game.refreshSlots}
-            onNewChampionship={game.startNewChampionship}
+            onNewChampionship={game.beginNewChampionshipDraw}
             onLoadSlot={game.loadExistingSlot}
             onDeleteSlot={game.deleteUserSlot}
             onClearNotice={game.clearNotice}
           />
         )}
 
-        {game.currentView === 'season_ready' && game.activeSeason && game.activeSlotId && (
-          <ActiveSeasonSummary
-            slotId={game.activeSlotId}
-            seasonName={game.activeSeasonName ?? 'Championship'}
-            season={game.activeSeason}
-            isBusy={game.busySlotId !== null}
-            onSaveProgress={game.saveActiveSeason}
-            onBackToSlots={() => game.navigateTo('slots')}
+        {game.currentView === 'group_draw' && game.pendingDraw && (
+          <GroupDrawPage
+            slotId={game.pendingDraw.slotId}
+            seasonName={game.pendingDraw.seasonName}
+            drawResult={game.pendingDraw.drawResult}
+            isSaving={game.busySlotId !== null}
+            notice={game.notice}
+            onRunDraw={game.runPendingGroupDraw}
+            onConfirmAndSave={game.confirmPendingDrawAndSave}
+            onCancel={game.cancelPendingDraw}
+            onClearNotice={game.clearNotice}
           />
         )}
+
+        {game.currentView === 'championship_hub' &&
+          game.activeSeason &&
+          game.activeSlotId && (
+            <ChampionshipHubPage
+              user={game.user}
+              slotId={game.activeSlotId}
+              seasonName={game.activeSeasonName ?? 'Championship'}
+              season={game.activeSeason}
+              runningRaceId={game.runningRaceId}
+              saveSyncStatus={game.saveSyncStatus}
+              saveSyncError={game.saveSyncError}
+              lastRaceSummary={game.lastRaceSummary}
+              pendingUnsavedRace={game.pendingUnsavedRace}
+              notice={game.notice}
+              onSimulateNextRace={game.simulateNextRace}
+              onSaveProgress={game.saveActiveSeason}
+              onRetryPendingRaceSave={game.retryPendingRaceSave}
+              onDiscardPendingRaceSave={game.discardPendingRaceSave}
+              onBackToSlots={handleBackToSlots}
+              onClearNotice={game.clearNotice}
+            />
+          )}
 
         {game.currentView === 'countries' && (
           <div className="space-y-6">
             <button
               type="button"
-              onClick={() => game.navigateTo('home')}
+              onClick={handleGoHome}
               className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-zinc-200/80 bg-white px-4 text-sm font-medium text-zinc-800 hover:bg-zinc-50"
             >
               <ArrowLeft className="h-4 w-4" aria-hidden="true" />
@@ -170,16 +216,13 @@ export function App() {
         onClose={game.closeAuthModal}
         onSignInWithGoogle={game.signInWithGoogle}
         onSignOut={game.signOutUser}
-        onProceedToSlots={() => {
-          game.closeAuthModal();
-          game.navigateTo('slots');
-        }}
+        onProceedToSlots={handleProceedToSlots}
         onClearError={game.clearAuthError}
       />
 
       <footer className="border-t border-zinc-200/80 bg-white py-5">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 text-xs text-zinc-500 sm:px-6 lg:px-8">
-          <span>Marble Race Championship — Sprint 3</span>
+          <span>Marble Race Championship — Sprint 4</span>
           <span className="tabular-nums">
             {COUNTRIES.length} Negara • {REGIONS.length} Region Kualifikasi
           </span>

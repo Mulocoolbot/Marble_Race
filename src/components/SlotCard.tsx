@@ -9,7 +9,7 @@ export interface SlotCardProps {
   readonly isBusy: boolean;
   readonly busyAction: SlotBusyAction;
   readonly isAnySlotBusy: boolean;
-  readonly onNewChampionship: (slotId: SaveSlotId, seasonName: string) => Promise<void>;
+  readonly onNewChampionship: (slotId: SaveSlotId, seasonName: string) => void | Promise<void>;
   readonly onLoadSlot: (slotId: SaveSlotId) => Promise<void>;
   readonly onDeleteSlot: (slotId: SaveSlotId) => Promise<void>;
 }

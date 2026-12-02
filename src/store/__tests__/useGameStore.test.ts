@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { COUNTRIES } from '../../data/countries';
 import { createSeededRng, generateRegionalGroupDraw } from '../../engine/draw';
+import { createMockRaceAdapter } from '../../engine/mockRaceSimulator';
 import { createInitialSeason } from '../../engine/seasonManager';
 import type { AuthUser } from '../../services/authService';
 import { createEmptySaveSlots, type SaveSlotMetadata, type SaveSlotSummary } from '../../types/saveSlot';
@@ -85,6 +86,7 @@ function createTestHarness() {
     loadSlot,
     saveSlot,
     deleteSlot,
+    raceAdapter: createMockRaceAdapter({ seed: 'store-test-seed' }),
   });
 
   return {
@@ -131,7 +133,7 @@ describe('useGameStore Steps 1-3 workflow', () => {
     await store.getState().startNewChampionship('slot_1', 'Musim Nusantara');
     expect(saveSlot).toHaveBeenCalledTimes(1);
     expect(store.getState().activeSlotId).toBe('slot_1');
-    expect(store.getState().currentView).toBe('season_ready');
+    expect(store.getState().currentView).toBe('championship_hub');
     expect(store.getState().slots[0]?.status).toBe('occupied');
 
     await store.getState().loadExistingSlot('slot_2');
@@ -147,6 +149,44 @@ describe('useGameStore Steps 1-3 workflow', () => {
     await store.getState().signOutUser();
     expect(store.getState().user).toBeNull();
     expect(store.getState().currentView).toBe('home');
+    unsub();
+  });
+
+  it('supports Random Draw draft -> confirm & save -> simulateNextRace (normal & half-points) with Firestore sync', async () => {
+    const { store, emitAuth, saveSlot } = createTestHarness();
+    const unsub = store.getState().initAuth();
+
+    emitAuth(createFakeUser());
+    await vi.waitFor(() => {
+      expect(store.getState().slotsLoading).toBe(false);
+    });
+
+    store.getState().beginNewChampionshipDraw('slot_3', 'Musim Sprint 4');
+    expect(store.getState().currentView).toBe('group_draw');
+    expect(saveSlot).not.toHaveBeenCalled();
+
+    store.getState().runPendingGroupDraw();
+    expect(store.getState().pendingDraw?.drawResult).not.toBeNull();
+
+    await store.getState().confirmPendingDrawAndSave();
+    expect(saveSlot).toHaveBeenCalledTimes(1);
+    expect(saveSlot).toHaveBeenLastCalledWith(
+      'uid-google-1',
+      'slot_3',
+      expect.objectContaining({ completedRacesCount: 0 }),
+      'Musim Sprint 4',
+    );
+    expect(store.getState().currentView).toBe('championship_hub');
+
+    await store.getState().simulateNextRace('normal');
+    expect(saveSlot).toHaveBeenCalledTimes(2);
+    expect(store.getState().activeSeason?.completedRacesCount).toBe(1);
+    expect(store.getState().saveSyncStatus).toBe('saved');
+
+    await store.getState().simulateNextRace('red_flag_under_half');
+    expect(saveSlot).toHaveBeenCalledTimes(3);
+    expect(store.getState().activeSeason?.completedRacesCount).toBe(2);
+    expect(store.getState().lastRaceSummary?.race.pointScale).toBe('half');
     unsub();
   });
 });

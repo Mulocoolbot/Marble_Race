@@ -43,3 +43,15 @@ export {
   type CreateInitialSeasonOptions,
   type RecordRaceResultOptions,
 } from './seasonManager';
+
+export {
+  type RaceEngineAdapter,
+  type RaceExecutionRequest,
+  type RaceScenario,
+} from './raceAdapter';
+
+export {
+  createMockRaceAdapter,
+  simulateMockRace,
+  type MockRaceSimulatorOptions,
+} from './mockRaceSimulator';

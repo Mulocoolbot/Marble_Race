@@ -1,12 +1,17 @@
-import { useId } from 'react';
+import { memo, useId } from 'react';
 import type { FlagColors } from '../types/tournament';
 
 export interface MarbleSwatchProps {
   readonly colors: FlagColors;
   readonly label: string;
+  readonly size?: number;
 }
 
-export function MarbleSwatch({ colors, label }: MarbleSwatchProps) {
+export const MarbleSwatch = memo(function MarbleSwatch({
+  colors,
+  label,
+  size = 36,
+}: MarbleSwatchProps) {
   const rawId = useId().replace(/:/g, '');
   const clipId = `swatch-clip-${rawId}`;
   const shadeId = `swatch-shade-${rawId}`;
@@ -17,8 +22,8 @@ export function MarbleSwatch({ colors, label }: MarbleSwatchProps) {
 
   return (
     <svg
-      width={36}
-      height={36}
+      width={size}
+      height={size}
       viewBox="0 0 48 48"
       role="img"
       aria-label={`Kelereng ${label}`}
@@ -66,4 +71,4 @@ export function MarbleSwatch({ colors, label }: MarbleSwatchProps) {
       </g>
     </svg>
   );
-}
+});

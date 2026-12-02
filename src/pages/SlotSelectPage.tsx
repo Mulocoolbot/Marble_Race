@@ -15,7 +15,7 @@ export interface SlotSelectPageProps {
   readonly notice: GameNotice | null;
   readonly onBackHome: () => void;
   readonly onRefreshSlots: () => Promise<void>;
-  readonly onNewChampionship: (slotId: SaveSlotId, seasonName: string) => Promise<void>;
+  readonly onNewChampionship: (slotId: SaveSlotId, seasonName: string) => void | Promise<void>;
   readonly onLoadSlot: (slotId: SaveSlotId) => Promise<void>;
   readonly onDeleteSlot: (slotId: SaveSlotId) => Promise<void>;
   readonly onClearNotice: () => void;
