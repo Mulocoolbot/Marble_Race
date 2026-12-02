@@ -1,0 +1,89 @@
+import { createElement } from 'react';
+import { render, screen } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import { App } from '../../App';
+import { CountrySchema, RegionConfigSchema } from '../../types/tournament';
+import { COUNTRIES, getCountriesByRegion, getCountryCountsByRegion } from '../countries';
+import { REGIONS, getRegionQualifierCount } from '../regions';
+
+describe('Marble Race Championship — 195 Countries Database', () => {
+  it('contains exactly 195 sovereign countries', () => {
+    expect(COUNTRIES).toHaveLength(195);
+  });
+
+  it('has exact per-region counts (54, 49, 48, 44)', () => {
+    const counts = getCountryCountsByRegion(COUNTRIES);
+    expect(counts).toEqual({
+      africa: 54,
+      americas_oceania: 49,
+      asia: 48,
+      europe: 44,
+    });
+
+    for (const region of REGIONS) {
+      expect(getCountriesByRegion(region.id)).toHaveLength(region.expectedCount);
+    }
+  });
+
+  it('places transcontinental and UN observer states in their designated regions without duplicates', () => {
+    const byCode = new Map(COUNTRIES.map((country) => [country.code, country]));
+
+    for (const code of ['TUR', 'KAZ', 'ARM', 'AZE', 'GEO', 'CYP', 'PSE']) {
+      expect(byCode.get(code)?.region).toBe('asia');
+    }
+
+    for (const code of ['RUS', 'VAT']) {
+      expect(byCode.get(code)?.region).toBe('europe');
+    }
+
+    expect(byCode.get('EGY')?.region).toBe('africa');
+  });
+
+  it('guarantees unique ISO codes, unique names, and valid hex flagColors for all 195 countries', () => {
+    const codes = new Set<string>();
+    const names = new Set<string>();
+    const hexRegex = /^#[0-9A-F]{6}$/;
+
+    for (const country of COUNTRIES) {
+      expect(CountrySchema.safeParse(country).success).toBe(true);
+      codes.add(country.code);
+      names.add(country.name);
+      expect(country.flagColors.length).toBeGreaterThanOrEqual(2);
+      for (const hex of country.flagColors) {
+        expect(hex).toMatch(hexRegex);
+      }
+    }
+
+    expect(codes.size).toBe(195);
+    expect(names.size).toBe(195);
+  });
+
+  it('validates all 4 RegionConfig entries and rejects inconsistent group sums', () => {
+    expect(REGIONS).toHaveLength(4);
+    const totalExpected = REGIONS.reduce((sum, region) => sum + region.expectedCount, 0);
+    expect(totalExpected).toBe(195);
+
+    for (const region of REGIONS) {
+      expect(RegionConfigSchema.safeParse(region).success).toBe(true);
+      const groupSum = region.groupSizes.reduce((sum, size) => sum + size, 0);
+      expect(groupSum).toBe(region.expectedCount);
+      expect(getRegionQualifierCount(region)).toBe(22);
+    }
+
+    const invalidRegion = {
+      ...REGIONS[0],
+      groupSizes: [18, 18, 17],
+    };
+    expect(RegionConfigSchema.safeParse(invalidRegion).success).toBe(false);
+  });
+
+  it('renders Marble Race Championship heading and per-region counts in App', () => {
+    render(createElement(App));
+    expect(screen.getByRole('heading', { name: 'Marble Race Championship' })).toBeInTheDocument();
+    expect(screen.getByText('195')).toBeInTheDocument();
+    expect(screen.getByText('54')).toBeInTheDocument();
+    expect(screen.getByText('49')).toBeInTheDocument();
+    expect(screen.getByText('48')).toBeInTheDocument();
+    expect(screen.getByText('44')).toBeInTheDocument();
+  });
+});
