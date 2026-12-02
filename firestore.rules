@@ -1,0 +1,171 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following data structures:
+//
+// Collection: users/{userId}/saveSlots
+// Document ID: 'slot_1' | 'slot_2' | 'slot_3'
+// Fields (all required, strict schema via hasOnly + hasAll):
+//   - slotNumber: int (1 | 2 | 3; must match expectedSlotNumber(slotId))
+//   - seasonName: string (1..80 chars)
+//   - seasonId: string (1..128 chars)
+//   - currentStage: string ('group_stage' | 'regional_finals' | 'playoff' | 'world_championship' | 'completed')
+//   - completedRaces: int (0..70)
+//   - totalRaces: int (70)
+//   - champion: string | null (null or matches '^[A-Z]{3}$')
+//   - schemaVersion: int (1)
+//   - updatedAt: timestamp (must equal request.time / serverTimestamp())
+//
+// Subcollection: users/{userId}/saveSlots/{slotId}/payload
+// Document ID: 'state'
+// Fields (all required, strict schema via hasOnly + hasAll):
+//   - schemaVersion: int (1)
+//   - seasonState: map (must contain totalPlannedRaces == 70, completedRacesCount int 0..70, valid currentStage)
+//   - updatedAt: timestamp (must equal request.time / serverTimestamp())
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isValidSlotId(slotId) {
+      return slotId in ['slot_1', 'slot_2', 'slot_3'];
+    }
+
+    function expectedSlotNumber(slotId) {
+      return slotId == 'slot_1' ? 1 : (slotId == 'slot_2' ? 2 : 3);
+    }
+
+    function isValidStage(stage) {
+      return stage in [
+        'group_stage',
+        'regional_finals',
+        'playoff',
+        'world_championship',
+        'completed'
+      ];
+    }
+
+    // ===============================================================
+    // Domain Validators (used in BOTH create and update)
+    // ===============================================================
+
+    function isValidSlotMetadata(slotId, data) {
+      return data.keys().hasOnly([
+               'slotNumber',
+               'seasonName',
+               'seasonId',
+               'currentStage',
+               'completedRaces',
+               'totalRaces',
+               'champion',
+               'schemaVersion',
+               'updatedAt'
+             ])
+          && data.keys().hasAll([
+               'slotNumber',
+               'seasonName',
+               'seasonId',
+               'currentStage',
+               'completedRaces',
+               'totalRaces',
+               'champion',
+               'schemaVersion',
+               'updatedAt'
+             ])
+          && data.slotNumber is int
+          && data.slotNumber == expectedSlotNumber(slotId)
+          && data.seasonName is string
+          && data.seasonName.size() >= 1
+          && data.seasonName.size() <= 80
+          && data.seasonId is string
+          && data.seasonId.size() >= 1
+          && data.seasonId.size() <= 128
+          && isValidStage(data.currentStage)
+          && data.completedRaces is int
+          && data.completedRaces >= 0
+          && data.completedRaces <= 70
+          && data.totalRaces is int
+          && data.totalRaces == 70
+          && (data.champion == null || (data.champion is string && data.champion.matches('^[A-Z]{3}$')))
+          && data.schemaVersion is int
+          && data.schemaVersion == 1
+          && data.updatedAt is timestamp
+          && data.updatedAt == request.time;
+    }
+
+    function isValidSlotPayload(data) {
+      return data.keys().hasOnly([
+               'schemaVersion',
+               'seasonState',
+               'updatedAt'
+             ])
+          && data.keys().hasAll([
+               'schemaVersion',
+               'seasonState',
+               'updatedAt'
+             ])
+          && data.schemaVersion is int
+          && data.schemaVersion == 1
+          && data.seasonState is map
+          && data.seasonState.keys().hasAll([
+               'totalPlannedRaces',
+               'completedRacesCount',
+               'currentStage'
+             ])
+          && data.seasonState.totalPlannedRaces is int
+          && data.seasonState.totalPlannedRaces == 70
+          && data.seasonState.completedRacesCount is int
+          && data.seasonState.completedRacesCount >= 0
+          && data.seasonState.completedRacesCount <= 70
+          && isValidStage(data.seasonState.currentStage)
+          && data.updatedAt is timestamp
+          && data.updatedAt == request.time;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{userId}/saveSlots/{slotId} {
+      allow get: if isOwner(userId) && isValidSlotId(slotId);
+      // Do not check isValidSlotId(slotId) on list: Firestore rules are not filters
+      // and collection queries on saveSlots would otherwise fail with PERMISSION_DENIED.
+      allow list: if isOwner(userId);
+      allow create, update: if isOwner(userId)
+                            && isValidSlotId(slotId)
+                            && isValidSlotMetadata(slotId, request.resource.data);
+      allow delete: if isOwner(userId) && isValidSlotId(slotId);
+
+      match /payload/{payloadId} {
+        allow get: if isOwner(userId) && isValidSlotId(slotId) && payloadId == 'state';
+        allow list: if false;
+        allow create, update: if isOwner(userId)
+                              && isValidSlotId(slotId)
+                              && payloadId == 'state'
+                              && isValidSlotPayload(request.resource.data);
+        allow delete: if isOwner(userId) && isValidSlotId(slotId) && payloadId == 'state';
+      }
+    }
+
+    // Default deny-all fallback
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
