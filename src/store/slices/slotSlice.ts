@@ -1,4 +1,5 @@
 import { mapFirestoreErrorMessage } from '../../services/saveSlotService';
+import type { HallOfFameData } from '../../types/career';
 import { createEmptySaveSlots, SLOT_ID_TO_NUMBER } from '../../types/saveSlot';
 import {
   clearSingleSlot,
@@ -69,6 +70,23 @@ export function createSlotSlice(
           return;
         }
 
+        let updatedHallOfFame: HallOfFameData | null = null;
+        if (loaded.seasonState.status === 'completed') {
+          try {
+            const careerRes = await deps.persistCompletedSeason(
+              expectedUid,
+              loaded.seasonState,
+              loaded.metadata.seasonName,
+            );
+            updatedHallOfFame = careerRes.hallOfFame;
+          } catch {
+            // Career persistence must never block loading a completed save slot.
+          }
+          if (get().user?.uid !== expectedUid) {
+            return;
+          }
+        }
+
         set((state) => ({
           busySlotId: null,
           busyAction: null,
@@ -83,6 +101,7 @@ export function createSlotSlice(
           lastRaceSummary: null,
           saveSyncStatus: 'saved',
           saveSyncError: null,
+          ...(updatedHallOfFame !== null ? { hallOfFame: updatedHallOfFame } : {}),
           currentView: 'championship_hub',
           notice: {
             kind: 'success',

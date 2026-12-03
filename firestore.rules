@@ -26,6 +26,15 @@ rules_version = '2';
 //   - seasonState: map (must contain totalPlannedRaces == 70, completedRacesCount int 0..70, valid currentStage)
 //   - updatedAt: timestamp (must equal request.time / serverTimestamp())
 //
+// Collection: users/{userId}/career
+// Document ID: 'hallOfFame'
+// Fields (all required, strict schema via hasOnly + hasAll):
+//   - schemaVersion: int (1)
+//   - champions: list (completed season champion podium records)
+//   - medalTally: map (countryCode -> medal counts & totalTitles)
+//   - trackRecords: map (trackId -> fastest lap record)
+//   - updatedAt: timestamp (must equal request.time / serverTimestamp())
+//
 // ===============================================================
 
 service cloud.firestore {
@@ -138,6 +147,33 @@ service cloud.firestore {
           && data.updatedAt == request.time;
     }
 
+    function isValidHallOfFame(data) {
+      return data.keys().hasOnly([
+               'schemaVersion',
+               'champions',
+               'medalTally',
+               'trackRecords',
+               'updatedAt'
+             ])
+          && data.keys().hasAll([
+               'schemaVersion',
+               'champions',
+               'medalTally',
+               'trackRecords',
+               'updatedAt'
+             ])
+          && data.schemaVersion is int
+          && data.schemaVersion == 1
+          && data.champions is list
+          && data.champions.size() <= 500
+          && data.medalTally is map
+          && data.medalTally.size() <= 195
+          && data.trackRecords is map
+          && data.trackRecords.size() <= 70
+          && data.updatedAt is timestamp
+          && data.updatedAt == request.time;
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -161,6 +197,15 @@ service cloud.firestore {
                               && isValidSlotPayload(request.resource.data);
         allow delete: if isOwner(userId) && isValidSlotId(slotId) && payloadId == 'state';
       }
+    }
+
+    match /users/{userId}/career/{docId} {
+      allow get: if isOwner(userId) && docId == 'hallOfFame';
+      allow list: if false;
+      allow create, update: if isOwner(userId)
+                            && docId == 'hallOfFame'
+                            && isValidHallOfFame(request.resource.data);
+      allow delete: if isOwner(userId) && docId == 'hallOfFame';
     }
 
     // Default deny-all fallback

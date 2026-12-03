@@ -22,17 +22,21 @@ import { REGIONS } from './data/regions';
 import type { RaceScenario } from './engine';
 import { ChampionshipHubPage } from './pages/ChampionshipHubPage';
 import { GroupDrawPage } from './pages/GroupDrawPage';
+import { HallOfFamePage } from './pages/HallOfFamePage';
 import { HomePage } from './pages/HomePage';
 import { SlotSelectPage } from './pages/SlotSelectPage';
+import { getTrackForRace } from './racing3d/tracks';
 import type { LiveWeatherType } from './racing3d/weatherSystem';
 import type { GameView } from './store/types';
 import {
   useAuthSlice,
+  useCareerSlice,
   useGameStore,
   useSeasonSlice,
   useSlotSlice,
   useUiSlice,
 } from './store/useGameStore';
+import type { TrackRecordBreakResult } from './types/career';
 import { STAGE_LABELS, type SaveSlotId } from './types/saveSlot';
 import type { CountryCode, GroupStanding, RaceRecord, RegionId, StageId } from './types/tournament';
 
@@ -48,6 +52,7 @@ const VIEW_TRANSITION_LABELS: Readonly<Record<GameView, string>> = {
   championship_hub: 'CHAMPIONSHIP HUB',
   live_race: 'LIVE RACE BROADCAST',
   countries: '195-COUNTRY ROSTER',
+  hall_of_fame: 'HALL OF FAME — CAREER ARCHIVE',
 };
 
 type BroadcastRoundFlowState =
@@ -69,6 +74,7 @@ type BroadcastRoundFlowState =
       readonly quota: StandingQuotaConfig;
       readonly previousStage: StageId;
       readonly nextStage: StageId;
+      readonly trackRecordBreak?: TrackRecordBreakResult | null;
     };
 
 export function App() {
@@ -76,6 +82,7 @@ export function App() {
   const [query, setQuery] = useState('');
   const [isRevalidating, setIsRevalidating] = useState(false);
   const [trackSandboxOpen, setTrackSandboxOpen] = useState(false);
+  const [hallOfFameReturnView, setHallOfFameReturnView] = useState<'home' | 'championship_hub'>('home');
   const [pendingOpening, setPendingOpening] = useState<{
     readonly slotId: SaveSlotId;
     readonly seasonName: string;
@@ -89,6 +96,7 @@ export function App() {
   const ui = useUiSlice();
   const slot = useSlotSlice();
   const season = useSeasonSlice();
+  const career = useCareerSlice();
 
   useEffect(() => {
     const unsubscribe = useGameStore.getState().initAuth();
@@ -112,7 +120,8 @@ export function App() {
     ui.currentView === 'slots' ||
     ui.currentView === 'group_draw' ||
     ui.currentView === 'championship_hub' ||
-    ui.currentView === 'countries';
+    ui.currentView === 'countries' ||
+    ui.currentView === 'hall_of_fame';
 
   const shouldPlayMenuAnthem =
     isMenuView && !trackSandboxOpen && pendingOpening === null;
@@ -208,6 +217,14 @@ export function App() {
         storeState.pendingDraw
       ) {
         storeState.cancelPendingDraw();
+      } else if (storeState.currentView === 'hall_of_fame') {
+        const target =
+          hallOfFameReturnView === 'championship_hub' &&
+          storeState.activeSeason &&
+          storeState.activeSlotId
+            ? 'championship_hub'
+            : 'home';
+        storeState.navigateTo(target);
       } else if (
         storeState.currentView === 'slots' ||
         storeState.currentView === 'countries'
@@ -220,7 +237,7 @@ export function App() {
     return () => {
       window.removeEventListener('popstate', handlePopState);
     };
-  }, [anthemEngine, broadcastFlow.kind, pendingOpening, trackSandboxOpen]);
+  }, [anthemEngine, broadcastFlow.kind, hallOfFameReturnView, pendingOpening, trackSandboxOpen]);
 
   const prevHistoryOverlayRef = useRef<string>('home');
   useEffect(() => {
@@ -324,6 +341,29 @@ export function App() {
     navigateTo('countries');
   }, [navigateTo]);
 
+  const { loadUserHallOfFame } = career;
+  const handleOpenHallOfFame = useCallback(
+    (returnView: 'home' | 'championship_hub') => {
+      setHallOfFameReturnView(returnView);
+      navigateTo('hall_of_fame');
+      if (useGameStore.getState().user) {
+        void loadUserHallOfFame();
+      }
+    },
+    [loadUserHallOfFame, navigateTo],
+  );
+
+  const handleReturnFromHallOfFame = useCallback(() => {
+    const state = useGameStore.getState();
+    const target =
+      hallOfFameReturnView === 'championship_hub' &&
+      state.activeSeason &&
+      state.activeSlotId
+        ? 'championship_hub'
+        : 'home';
+    navigateTo(target);
+  }, [hallOfFameReturnView, navigateTo]);
+
   const handleProceedToSlots = useCallback(() => {
     closeAuthModal();
     navigateTo('slots');
@@ -422,6 +462,7 @@ export function App() {
           quota,
           previousStage: summary.previousStage,
           nextStage: summary.nextStage,
+          trackRecordBreak: summary.trackRecordBreak ?? null,
         });
       }
     }
@@ -480,6 +521,7 @@ export function App() {
             isLoggedIn={auth.user !== null}
             onStart={ui.handleStartClick}
             onOpenCountries={handleOpenCountries}
+            onOpenHallOfFame={() => handleOpenHallOfFame('home')}
             onOpenTrackPreview={() => setTrackSandboxOpen(true)}
           />
         )}
@@ -540,6 +582,7 @@ export function App() {
               previousStage={broadcastFlow.previousStage}
               nextStage={broadcastFlow.nextStage}
               racerRoster={season.activeSeason.racerRoster}
+              trackRecordBreak={broadcastFlow.trackRecordBreak ?? null}
               onFinish={() => setBroadcastFlow({ kind: 'idle' })}
             />
           ) : (
@@ -560,6 +603,7 @@ export function App() {
               onRetryPendingRaceSave={season.retryPendingRaceSave}
               onDiscardPendingRaceSave={season.discardPendingRaceSave}
               onBackToSlots={handleBackToSlots}
+              onOpenHallOfFame={() => handleOpenHallOfFame('championship_hub')}
               onClearNotice={ui.clearNotice}
             />
           ))}
@@ -581,12 +625,37 @@ export function App() {
                 slotId={season.activeSlotId}
                 request={season.activeLiveRaceRequest}
                 seasonStandings={season.activeSeason.standings}
+                existingTrackRecordMs={
+                  career.hallOfFame?.trackRecords[
+                    getTrackForRace(season.activeLiveRaceRequest.race).id
+                  ]?.fastestLapMs ?? null
+                }
                 isSaving={season.saveSyncStatus === 'saving'}
                 onSubmitResult={season.submitLiveRaceResult}
                 onCancel={season.cancelLiveRace}
               />
             </Suspense>
           )}
+
+        {ui.currentView === 'hall_of_fame' && (
+          <HallOfFamePage
+            user={auth.user}
+            hallOfFame={career.hallOfFame}
+            loading={career.hallOfFameLoading}
+            error={career.hallOfFameError}
+            returnLabel={
+              hallOfFameReturnView === 'championship_hub' &&
+              season.activeSeason &&
+              season.activeSlotId
+                ? 'Back to Championship Hub'
+                : 'Back to Home'
+            }
+            onBack={handleReturnFromHallOfFame}
+            onRefresh={career.loadUserHallOfFame}
+            onOpenAuthModal={auth.openAuthModal}
+            onGoToChampionships={ui.handleStartClick}
+          />
+        )}
 
         {ui.currentView === 'countries' && (
           <div className="space-y-6">

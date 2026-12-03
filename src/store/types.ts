@@ -7,6 +7,12 @@ import type {
 } from '../engine/raceAdapter';
 import type { AuthUser } from '../services/authService';
 import type { LoadedSaveSlot } from '../services/saveSlotService';
+import type {
+  HallOfFameData,
+  RecordCompletedSeasonResult,
+  TrackRecordBreakResult,
+  TrackRecordCandidate,
+} from '../types/career';
 import {
   createEmptySaveSlots,
   SLOT_ID_TO_NUMBER,
@@ -24,7 +30,14 @@ import type {
   StageId,
 } from '../types/tournament';
 
-export type GameView = 'home' | 'slots' | 'group_draw' | 'championship_hub' | 'live_race' | 'countries';
+export type GameView =
+  | 'home'
+  | 'slots'
+  | 'group_draw'
+  | 'championship_hub'
+  | 'live_race'
+  | 'countries'
+  | 'hall_of_fame';
 export type SlotBusyAction = 'create' | 'load' | 'save' | 'delete' | null;
 export type SaveSyncStatus = 'idle' | 'saving' | 'saved' | 'unsaved' | 'error';
 
@@ -44,6 +57,7 @@ export interface LastRaceSummary {
   readonly previousStage: StageId;
   readonly nextStage: StageId;
   readonly savedSlotNumber: SaveSlotNumber;
+  readonly trackRecordBreak?: TrackRecordBreakResult | null;
 }
 
 export interface PendingUnsavedRace {
@@ -116,7 +130,14 @@ export interface SeasonSlice {
   saveActiveSeason(): Promise<void>;
 }
 
-export type GameStoreState = AuthSlice & UiSlice & SlotSlice & SeasonSlice;
+export interface CareerSlice {
+  readonly hallOfFame: HallOfFameData | null;
+  readonly hallOfFameLoading: boolean;
+  readonly hallOfFameError: string | null;
+  loadUserHallOfFame(): Promise<void>;
+}
+
+export type GameStoreState = AuthSlice & UiSlice & SlotSlice & SeasonSlice & CareerSlice;
 
 export interface GameStoreDeps {
   readonly isFirebaseConfigured?: boolean;
@@ -134,6 +155,18 @@ export interface GameStoreDeps {
     seasonName?: string,
   ) => Promise<SaveSlotMetadata>;
   readonly deleteSlot?: (uid: string, slotId: SaveSlotId) => Promise<void>;
+  readonly loadHallOfFame?: (uid: string) => Promise<HallOfFameData>;
+  readonly recordTrackFastestLapIfBroken?: (
+    uid: string,
+    trackId: string,
+    candidate: TrackRecordCandidate,
+  ) => Promise<TrackRecordBreakResult>;
+  readonly recordCompletedSeason?: (
+    uid: string,
+    seasonState: SeasonState,
+    seasonName?: string,
+    completedAt?: string,
+  ) => Promise<RecordCompletedSeasonResult>;
   readonly raceAdapter?: RaceEngineAdapter;
   readonly live3DBridge?: Live3DRaceBridge;
 }
@@ -154,6 +187,18 @@ export interface ResolvedGameStoreDeps {
     seasonName?: string,
   ) => Promise<SaveSlotMetadata>;
   readonly removeSlot: (uid: string, slotId: SaveSlotId) => Promise<void>;
+  readonly fetchHallOfFame: (uid: string) => Promise<HallOfFameData>;
+  readonly persistTrackRecordIfBroken: (
+    uid: string,
+    trackId: string,
+    candidate: TrackRecordCandidate,
+  ) => Promise<TrackRecordBreakResult>;
+  readonly persistCompletedSeason: (
+    uid: string,
+    seasonState: SeasonState,
+    seasonName?: string,
+    completedAt?: string,
+  ) => Promise<RecordCompletedSeasonResult>;
   readonly raceAdapter: RaceEngineAdapter;
   readonly live3DBridge?: Live3DRaceBridge;
 }
@@ -161,6 +206,7 @@ export interface ResolvedGameStoreDeps {
 export interface StoreRuntimeContext {
   activeUnsubscribe: (() => void) | null;
   slotsRequestCounter: number;
+  hallOfFameRequestCounter: number;
   live3DBridge: Live3DRaceBridge | null;
 }
 
@@ -228,5 +274,8 @@ export function createResetSessionFields() {
     saveSyncStatus: 'idle' as const,
     saveSyncError: null,
     lastRaceSummary: null,
+    hallOfFame: null,
+    hallOfFameLoading: false,
+    hallOfFameError: null,
   };
 }

@@ -2,7 +2,8 @@ import { COUNTRY_BY_CODE } from '../data/countries';
 import type { CameraFocusContext, CameraPovMode } from '../racing3d/cameraManager';
 import type { RacePhase, RaceTelemetrySnapshot } from '../racing3d/raceController';
 import type { LiveWeatherType } from '../racing3d/weatherSystem';
-import type { CountryCode } from '../types/tournament';
+import { formatTrackRecordTimeMs } from '../types/career';
+import type { CountryCode, RaceWeather } from '../types/tournament';
 import type { KokoroVoiceId, NeuralTtsBackend } from './neuralTtsEngine';
 
 export type CommentaryPriority = 1 | 2 | 3;
@@ -19,6 +20,7 @@ export type CommentaryEventKind =
   | 'yellow_flag_emergency'
   | 'dnf'
   | 'fastest_lap'
+  | 'track_record_broken'
   | 'camera_racer_focus'
   | 'camera_incident_replay'
   | 'camera_sector_battle'
@@ -176,11 +178,22 @@ export interface EnqueueCommentaryInput {
   readonly racerCooldownKey?: CountryCode | null;
 }
 
+export interface TrackRecordAnnouncementInput {
+  readonly trackName: string;
+  readonly racerCode: CountryCode;
+  readonly racerName?: string;
+  readonly newMs: number;
+  readonly previousMs: number | null;
+  readonly weather?: RaceWeather;
+  readonly pov?: CameraPovMode;
+}
+
 export interface CommentatorEngineOptions {
   readonly trackName: string;
   readonly hostLocation: string;
   readonly racerRoster?: Readonly<Record<CountryCode, string>>;
   readonly seasonStatsByCode?: Readonly<Record<CountryCode, RacerSeasonStats>>;
+  readonly existingTrackRecordMs?: number | null;
   readonly now?: () => number;
   readonly speechSink?: CommentatorSpeechSink;
   readonly getVolume?: () => number;
@@ -191,6 +204,7 @@ export interface CommentatorEngineOptions {
 export interface CommentatorEngine {
   ingestTelemetry(snapshot: RaceTelemetrySnapshot, focus: CameraFocusContext): void;
   enqueue(input: EnqueueCommentaryInput): boolean;
+  announceTrackRecord(params: TrackRecordAnnouncementInput): void;
   tick(nowMs?: number): void;
   setTtsEnabled(enabled: boolean): void;
   setPaused(paused: boolean): void;
@@ -223,6 +237,7 @@ const KIND_COOLDOWN_MS: Readonly<Record<CommentaryEventKind, number>> = {
   yellow_flag_emergency: 6000,
   dnf: 2500,
   fastest_lap: 4500,
+  track_record_broken: 0,
   camera_racer_focus: 7500,
   camera_incident_replay: 6500,
   camera_sector_battle: 7500,
@@ -252,6 +267,7 @@ export function resolveDefaultSpeakerForKind(kind: CommentaryEventKind): Comment
     case 'final_lap':
     case 'race_winner':
     case 'fastest_lap':
+    case 'track_record_broken':
     case 'camera_sector_battle':
     case 'camera_pov_flavor':
       return 'alex';
@@ -263,6 +279,7 @@ export function resolveDefaultEmotionForKind(kind: CommentaryEventKind): Comment
     case 'lights_out':
     case 'final_lap':
     case 'race_winner':
+    case 'track_record_broken':
       return 'explosive';
     case 'red_flag':
     case 'yellow_flag_emergency':
@@ -528,6 +545,68 @@ function formatWeatherBriefing(weather: LiveWeatherType): string {
   }
 }
 
+function formatTrackWeatherLabel(weather: RaceWeather | undefined): string {
+  switch (weather) {
+    case 'heavy_rain':
+      return 'heavy rain';
+    case 'rain':
+      return 'rain';
+    case 'storm':
+      return 'storm conditions';
+    case 'windy':
+      return 'gusty crosswinds';
+    case 'cloudy':
+      return 'cloudy skies';
+    case 'clear':
+    default:
+      return 'clear dry conditions';
+  }
+}
+
+export function buildTrackRecordCommentaryLines(
+  params: TrackRecordAnnouncementInput,
+): readonly [EnqueueCommentaryInput, EnqueueCommentaryInput] {
+  const countryName = COUNTRY_BY_CODE[params.racerCode]?.name ?? params.racerCode;
+  const racerLabel = params.racerName
+    ? `${params.racerName} (${params.racerCode})`
+    : `${countryName} (${params.racerCode})`;
+  const formattedNewTime =
+    formatTrackRecordTimeMs(params.newMs) ?? `${(params.newMs / 1000).toFixed(3)}s`;
+  const pov = params.pov ?? 'follow_leader';
+
+  const deltaClause =
+    params.previousMs !== null && params.previousMs > params.newMs
+      ? ` — smashing the previous all-time benchmark by ${((params.previousMs - params.newMs) / 1000).toFixed(3)} seconds!`
+      : ' — setting the inaugural all-time benchmark for this circuit!';
+
+  const alexLine: EnqueueCommentaryInput = {
+    text: `ALL-TIME TRACK RECORD! ${racerLabel} stops the clock at ${formattedNewTime} around ${params.trackName}${deltaClause}`,
+    priority: 1,
+    kind: 'track_record_broken',
+    pov,
+    focusedRacerCode: params.racerCode,
+    speaker: 'alex',
+    emotion: 'explosive',
+    ttlMs: 12_000,
+    dedupeKey: `track-record:alex:${params.trackName}:${params.newMs}`,
+  };
+
+  const weatherLabel = formatTrackWeatherLabel(params.weather);
+  const elenaLine: EnqueueCommentaryInput = {
+    text: `Remarkable precision from ${racerLabel} in ${weatherLabel}. That ${formattedNewTime} lap goes straight into the official Marble GP Hall of Fame.`,
+    priority: 1,
+    kind: 'track_record_broken',
+    pov,
+    focusedRacerCode: params.racerCode,
+    speaker: 'elena',
+    emotion: 'excited',
+    ttlMs: 14_000,
+    dedupeKey: `track-record:elena:${params.trackName}:${params.newMs}`,
+  };
+
+  return [alexLine, elenaLine];
+}
+
 export function createCommentatorEngine(options: CommentatorEngineOptions): CommentatorEngine {
   const nowFn = options.now ?? (() => Date.now());
   const speechSink = options.speechSink ?? createBrowserSpeechSink();
@@ -554,6 +633,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
   let prevPhase: RacePhase | null = null;
   let prevLeaderCode: CountryCode | null = null;
   let prevFastestMs: number | null = null;
+  let knownTrackRecordMs: number | null = options.existingTrackRecordMs ?? null;
   let prevYellowActive = false;
   let prevEmergencyTarget: CountryCode | null = null;
   let prevDnfCodes = new Set<CountryCode>();
@@ -1054,23 +1134,39 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
         });
       }
 
-      // Priority 2: New Fastest Lap (Alex Mercer — Excited)
+      // Priority 1/2: New Fastest Lap or All-Time Track Record
       if (
         snapshot.phase === 'RACING_10_LAPS' &&
         snapshot.fastestLapCode &&
         snapshot.fastestLapMs !== null &&
         snapshot.fastestLapMs !== prevFastestMs
       ) {
-        enqueue({
-          text: `Purple sector! ${resolveRacerLabel(snapshot.fastestLapCode)} sets a new fastest lap at ${(snapshot.fastestLapMs / 1000).toFixed(3)} seconds!`,
-          priority: 2,
-          kind: 'fastest_lap',
-          pov: focus.activePov,
-          focusedRacerCode: snapshot.fastestLapCode,
-          speaker: 'alex',
-          emotion: 'excited',
-          dedupeKey: `fl:${snapshot.fastestLapCode}:${snapshot.fastestLapMs}`,
-        });
+        if (knownTrackRecordMs !== null && snapshot.fastestLapMs < knownTrackRecordMs) {
+          const previousRecordMs = knownTrackRecordMs;
+          knownTrackRecordMs = snapshot.fastestLapMs;
+          const [alexLine, elenaLine] = buildTrackRecordCommentaryLines({
+            trackName: options.trackName,
+            racerCode: snapshot.fastestLapCode,
+            racerName: options.racerRoster?.[snapshot.fastestLapCode],
+            newMs: snapshot.fastestLapMs,
+            previousMs: previousRecordMs,
+            weather: snapshot.weatherState.weather,
+            pov: focus.activePov,
+          });
+          enqueue(alexLine);
+          enqueue(elenaLine);
+        } else {
+          enqueue({
+            text: `Purple sector! ${resolveRacerLabel(snapshot.fastestLapCode)} sets a new fastest lap at ${(snapshot.fastestLapMs / 1000).toFixed(3)} seconds!`,
+            priority: 2,
+            kind: 'fastest_lap',
+            pov: focus.activePov,
+            focusedRacerCode: snapshot.fastestLapCode,
+            speaker: 'alex',
+            emotion: 'excited',
+            dedupeKey: `fl:${snapshot.fastestLapCode}:${snapshot.fastestLapMs}`,
+          });
+        }
       }
 
       // Priority 2: Lead Change (Alex Mercer — Excited)
@@ -1125,6 +1221,16 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     },
 
     enqueue,
+
+    announceTrackRecord(params) {
+      if (disposed) return;
+      if (knownTrackRecordMs === null || params.newMs < knownTrackRecordMs) {
+        knownTrackRecordMs = params.newMs;
+      }
+      const [alexLine, elenaLine] = buildTrackRecordCommentaryLines(params);
+      enqueue(alexLine);
+      enqueue(elenaLine);
+    },
 
     tick(nowOverrideMs) {
       if (disposed || paused) return;

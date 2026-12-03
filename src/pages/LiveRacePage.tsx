@@ -33,6 +33,7 @@ export interface LiveRacePageProps {
   readonly slotId: SaveSlotId;
   readonly request: RaceExecutionRequest;
   readonly seasonStandings?: SeasonStandings;
+  readonly existingTrackRecordMs?: number | null;
   readonly isSaving: boolean;
   readonly onSubmitResult: (result: RaceResultInput) => void;
   readonly onCancel: () => void;
@@ -87,6 +88,7 @@ export default function LiveRacePage({
   slotId,
   request,
   seasonStandings,
+  existingTrackRecordMs = null,
   isSaving,
   onSubmitResult,
   onCancel,
@@ -141,6 +143,7 @@ export default function LiveRacePage({
       seed: request.seed,
       racerRoster: request.racerRoster,
       seasonStatsByCode,
+      existingTrackRecordMs,
       signal: abortController.signal,
       onLoadingProgress: (progress) => {
         if (!abortController.signal.aborted) {
@@ -229,7 +232,7 @@ export default function LiveRacePage({
       engineRef.current = null;
       cancelGlobalSpeechSynthesis();
     };
-  }, [liveWeather, onSubmitResult, request, seasonStatsByCode, track]);
+  }, [existingTrackRecordMs, liveWeather, onSubmitResult, request, seasonStatsByCode, track]);
 
   const handleToggleMute = useCallback(() => {
     ensureAudioUnlocked();

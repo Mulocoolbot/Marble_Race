@@ -1,7 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
-import { ArrowRight, CheckCircle2, Flag, ShieldAlert, Zap } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ArrowRight, CheckCircle2, Flag, Mic, ShieldAlert, Trophy, Zap } from 'lucide-react';
+import {
+  buildTrackRecordCommentaryLines,
+  COMMENTATOR_PERSONAS,
+  createCommentatorEngine,
+} from '../../audio/commentatorEngine';
 import { COUNTRY_BY_CODE } from '../../data/countries';
 import { getTrackForRace } from '../../racing3d/tracks';
+import { formatTrackRecordTimeMs, type TrackRecordBreakResult } from '../../types/career';
 import type {
   CountryCode,
   FlagColors,
@@ -29,6 +35,7 @@ export interface PostRaceResultFlowProps {
   readonly previousStage: StageId;
   readonly nextStage: StageId;
   readonly racerRoster?: Readonly<Record<CountryCode, string>>;
+  readonly trackRecordBreak?: TrackRecordBreakResult | null;
   readonly autoAdvanceMs?: number | null;
   readonly onFinish: () => void;
 }
@@ -58,6 +65,7 @@ export function PostRaceResultFlow({
   previousStage,
   nextStage,
   racerRoster,
+  trackRecordBreak = null,
   autoAdvanceMs = 10_000,
   onFinish,
 }: PostRaceResultFlowProps) {
@@ -72,6 +80,45 @@ export function PostRaceResultFlow({
   const fastestLapCode = result?.fastestLapCode ?? null;
   const fastestLapTime = formatLapTimeMs(result?.fastestLapMs ?? race.fastestLapMs);
   const pointScaleMeta = race.pointScale ? POINT_SCALE_BADGES[race.pointScale] : null;
+  const isAllTimeTrackRecord = Boolean(trackRecordBreak?.isNewRecord);
+
+  const trackRecordCommentary = useMemo(() => {
+    if (!trackRecordBreak?.isNewRecord) return null;
+    return buildTrackRecordCommentaryLines({
+      trackName: trackRecordBreak.trackName || track.name,
+      racerCode: trackRecordBreak.countryCode,
+      racerName: trackRecordBreak.racerName,
+      newMs: trackRecordBreak.newMs,
+      previousMs: trackRecordBreak.previousMs,
+      weather: trackRecordBreak.weather,
+    });
+  }, [track.name, trackRecordBreak]);
+
+  useEffect(() => {
+    if (!trackRecordBreak?.isNewRecord) {
+      return undefined;
+    }
+    const engine = createCommentatorEngine({
+      trackName: trackRecordBreak.trackName || track.name,
+      hostLocation: track.hostLocation,
+      racerRoster,
+    });
+    engine.announceTrackRecord({
+      trackName: trackRecordBreak.trackName || track.name,
+      racerCode: trackRecordBreak.countryCode,
+      racerName: trackRecordBreak.racerName,
+      newMs: trackRecordBreak.newMs,
+      previousMs: trackRecordBreak.previousMs,
+      weather: trackRecordBreak.weather,
+    });
+    const tickTimer = window.setInterval(() => {
+      engine.tick();
+    }, 250);
+    return () => {
+      window.clearInterval(tickTimer);
+      engine.dispose();
+    };
+  }, [racerRoster, track.hostLocation, track.name, trackRecordBreak]);
 
   const advanceToStandings = useCallback(() => {
     if (step === 'updated_standings') return;
@@ -164,41 +211,95 @@ export function PostRaceResultFlow({
           {fastestLapCode && (
             <div
               data-testid="fastest-lap-spotlight"
-              className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-violet-500/60 bg-violet-950/55 px-5 py-4 shadow-[0_8px_24px_rgba(109,40,217,0.2)]"
+              className={`space-y-3 rounded-2xl border px-5 py-4 ${
+                isAllTimeTrackRecord
+                  ? 'border-[#E10600]/80 bg-gradient-to-r from-[#2A0A0D] via-[#1B1224] to-[#11141B] shadow-[0_8px_28px_rgba(225,6,0,0.24)]'
+                  : 'border-violet-500/60 bg-violet-950/55 shadow-[0_8px_24px_rgba(109,40,217,0.2)]'
+              }`}
             >
-              <div className="flex items-center gap-3">
-                <span className="mgp-skew-pill inline-flex bg-violet-600 px-3 py-1.5 text-xs font-extrabold uppercase tracking-wider text-white">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Zap className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Fastest Lap</span>
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="mgp-skew-pill inline-flex bg-violet-600 px-3 py-1.5 text-xs font-extrabold uppercase tracking-wider text-white">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Fastest Lap</span>
+                    </span>
                   </span>
-                </span>
-                <MarbleSwatch
-                  colors={fastestLapCountry?.flagColors ?? FALLBACK_COLORS}
-                  label={fastestLapCountry?.name ?? fastestLapCode}
-                  code={fastestLapCode}
-                  pattern={fastestLapCountry?.marblePattern}
-                  size={28}
-                />
-                <div>
-                  <p className="text-sm font-extrabold text-white">
-                    {fastestLapRacer}{' '}
-                    <span className="font-mono text-xs text-violet-200">({fastestLapCode})</span>
+                  {isAllTimeTrackRecord && (
+                    <span
+                      data-testid="all-time-track-record-badge"
+                      className="mgp-skew-pill inline-flex bg-[#E10600] px-3 py-1.5 text-xs font-extrabold uppercase tracking-wider text-white"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>ALL-TIME TRACK RECORD</span>
+                      </span>
+                    </span>
+                  )}
+                  <MarbleSwatch
+                    colors={fastestLapCountry?.flagColors ?? FALLBACK_COLORS}
+                    label={fastestLapCountry?.name ?? fastestLapCode}
+                    code={fastestLapCode}
+                    pattern={fastestLapCountry?.marblePattern}
+                    size={28}
+                  />
+                  <div>
+                    <p className="text-sm font-extrabold text-white">
+                      {fastestLapRacer}{' '}
+                      <span className="font-mono text-xs text-violet-200">({fastestLapCode})</span>
+                    </p>
+                    <p className="text-xs text-violet-200/90">
+                      {isAllTimeTrackRecord && trackRecordBreak
+                        ? trackRecordBreak.previousMs !== null
+                          ? `${fastestLapCountry?.name ?? fastestLapCode} — Beat previous benchmark (${formatTrackRecordTimeMs(trackRecordBreak.previousMs)}) by ${((trackRecordBreak.previousMs - trackRecordBreak.newMs) / 1000).toFixed(3)}s`
+                          : `${fastestLapCountry?.name ?? fastestLapCode} — Inaugural Circuit Benchmark`
+                        : `${fastestLapCountry?.name ?? fastestLapCode} — Purple Sector Pace Leader`}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="text-right">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-violet-200">
+                    {isAllTimeTrackRecord ? 'New Circuit Record' : 'Best Lap Time'}
                   </p>
-                  <p className="text-xs text-violet-200/90">
-                    {fastestLapCountry?.name ?? fastestLapCode} — Purple Sector Pace Leader
+                  <p className="tabular-nums font-mono text-lg font-extrabold text-white">
+                    {(isAllTimeTrackRecord && trackRecordBreak
+                      ? formatTrackRecordTimeMs(trackRecordBreak.newMs)
+                      : fastestLapTime) ?? 'Recorded'}
                   </p>
                 </div>
               </div>
 
-              <div className="text-right">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-violet-200">
-                  Best Lap Time
-                </p>
-                <p className="tabular-nums font-mono text-lg font-extrabold text-white">
-                  {fastestLapTime ?? 'Recorded'}
-                </p>
-              </div>
+              {trackRecordCommentary && (
+                <div
+                  data-testid="track-record-commentary"
+                  className="grid grid-cols-1 gap-2 border-t border-white/10 pt-3 md:grid-cols-2"
+                >
+                  {trackRecordCommentary.map((line) => {
+                    const speakerId = line.speaker ?? 'alex';
+                    const persona = COMMENTATOR_PERSONAS[speakerId];
+                    return (
+                      <div
+                        key={line.dedupeKey ?? line.text}
+                        className="rounded-xl border border-[#242A36] bg-[#0D1016]/90 px-3.5 py-2.5 text-xs"
+                      >
+                        <div className="flex items-center gap-1.5 font-bold uppercase tracking-wider">
+                          <Mic
+                            className="h-3.5 w-3.5"
+                            style={{ color: persona.accentColor }}
+                            aria-hidden="true"
+                          />
+                          <span style={{ color: persona.accentColor }}>{persona.name}</span>
+                          <span className="text-[10px] font-semibold text-[#6E788B]">
+                            • {persona.role}
+                          </span>
+                        </div>
+                        <p className="mt-1 leading-relaxed text-[#F4F6FA]">{line.text}</p>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 

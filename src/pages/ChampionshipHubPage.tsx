@@ -6,6 +6,7 @@ import {
   Lock,
   Save,
   Sparkles,
+  Trophy,
   X,
 } from 'lucide-react';
 import { NextRacePanel } from '../components/NextRacePanel';
@@ -60,6 +61,7 @@ export interface ChampionshipHubPageProps {
   readonly onRetryPendingRaceSave: () => Promise<void>;
   readonly onDiscardPendingRaceSave: () => void;
   readonly onBackToSlots: () => void;
+  readonly onOpenHallOfFame?: () => void;
   readonly onClearNotice: () => void;
 }
 
@@ -155,6 +157,7 @@ export function ChampionshipHubPage({
   onRetryPendingRaceSave,
   onDiscardPendingRaceSave,
   onBackToSlots,
+  onOpenHallOfFame,
   onClearNotice,
 }: ChampionshipHubPageProps) {
   const slotNumber = SLOT_ID_TO_NUMBER[slotId];
@@ -282,6 +285,18 @@ export function ChampionshipHubPage({
               <Save className="h-4 w-4 text-[#9BA5B7]" aria-hidden="true" />
               <span>{saveSyncStatus === 'saving' ? 'Saving...' : 'Save to Cloud'}</span>
             </button>
+
+            {onOpenHallOfFame && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={onOpenHallOfFame}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:border-[#E10600]/60 hover:bg-[#1E2430] active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
+              >
+                <Trophy className="h-4 w-4 text-[#E10600]" aria-hidden="true" />
+                <span>Hall of Fame</span>
+              </button>
+            )}
 
             <button
               type="button"

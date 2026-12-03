@@ -10,6 +10,7 @@ export interface HomePageProps {
   readonly isLoggedIn: boolean;
   readonly onStart: () => void;
   readonly onOpenCountries: () => void;
+  readonly onOpenHallOfFame?: () => void;
   readonly onOpenTrackPreview?: () => void;
 }
 
@@ -20,6 +21,7 @@ export function HomePage({
   isLoggedIn,
   onStart,
   onOpenCountries,
+  onOpenHallOfFame,
   onOpenTrackPreview,
 }: HomePageProps) {
   return (
@@ -70,6 +72,17 @@ export function HomePage({
               <Globe2 className="h-4 w-4 text-[#9BA5B7]" aria-hidden="true" />
               <span>Country Directory</span>
             </button>
+
+            {onOpenHallOfFame && (
+              <button
+                type="button"
+                onClick={onOpenHallOfFame}
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:border-[#E10600]/60 hover:bg-[#1E2430] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
+              >
+                <Trophy className="h-4 w-4 text-[#E10600]" aria-hidden="true" />
+                <span>Hall of Fame</span>
+              </button>
+            )}
 
             {onOpenTrackPreview && (
               <button

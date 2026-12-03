@@ -81,6 +81,7 @@ export interface LiveRaceEngineOptions {
   readonly trackIntroDurationSec?: number;
   readonly racerRoster?: Readonly<Record<CountryCode, string>>;
   readonly seasonStatsByCode?: Readonly<Record<CountryCode, RacerSeasonStats>>;
+  readonly existingTrackRecordMs?: number | null;
   readonly signal?: AbortSignal;
   readonly onLoadingProgress?: (progress: NeuralTtsLoadProgress) => void;
   readonly onTelemetry?: (snapshot: RaceTelemetrySnapshot) => void;
@@ -287,6 +288,7 @@ export async function createLiveRaceEngine(
     hostLocation: blueprint.hostLocation,
     racerRoster: options.racerRoster,
     seasonStatsByCode: options.seasonStatsByCode,
+    existingTrackRecordMs: options.existingTrackRecordMs,
     speechSink: neuralTts.asSpeechSink(),
     getVolume: () => audioEngine.getEffectiveCommentatorVolume(),
     onSpeakingChange: (speaking) => {
@@ -318,6 +320,7 @@ export async function createLiveRaceEngine(
   let prevCountdownWhole = 99;
   let prevYellow = false;
   let prevFastestMs: number | null = null;
+  let knownTrackRecordMs: number | null = options.existingTrackRecordMs ?? null;
   let prevDnfCodes = new Set<CountryCode>();
   let prevLeaderCode: CountryCode | null = null;
   let weatherAlertShown = false;
@@ -614,18 +617,23 @@ export async function createLiveRaceEngine(
       }
     }
 
-    // Fastest Lap
+    // Fastest Lap / All-Time Track Record
     if (
       snapshot.phase === 'RACING_10_LAPS' &&
       snapshot.fastestLapCode &&
       snapshot.fastestLapMs !== null &&
       snapshot.fastestLapMs !== prevFastestMs
     ) {
+      const isAllTimeRecord =
+        knownTrackRecordMs !== null && snapshot.fastestLapMs < knownTrackRecordMs;
+      if (isAllTimeRecord) {
+        knownTrackRecordMs = snapshot.fastestLapMs;
+      }
       pushBanner(
         'fastest_lap',
-        'NEW FASTEST LAP',
+        isAllTimeRecord ? 'ALL-TIME TRACK RECORD' : 'NEW FASTEST LAP',
         `${resolveRacerDisplay(snapshot.fastestLapCode)} • ${(snapshot.fastestLapMs / 1000).toFixed(3)}s`,
-        4200,
+        isAllTimeRecord ? 5200 : 4200,
       );
       audioEngine.triggerBroadcastChime('fastest_lap');
       prevFastestMs = snapshot.fastestLapMs;

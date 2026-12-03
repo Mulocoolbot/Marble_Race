@@ -16,17 +16,24 @@ import {
   isE2eMockModeEnabled,
 } from '../services/e2eMockProvider';
 import {
+  loadHallOfFame as defaultLoadHallOfFame,
+  recordCompletedSeason as defaultRecordCompletedSeason,
+  recordTrackFastestLapIfBroken as defaultRecordTrackFastestLapIfBroken,
+} from '../services/careerService';
+import {
   deleteSlot as defaultDeleteSlot,
   listUserSlots as defaultListUserSlots,
   loadSlot as defaultLoadSlot,
   saveSlot as defaultSaveSlot,
 } from '../services/saveSlotService';
 import { createAuthSlice } from './slices/authSlice';
+import { createCareerSlice } from './slices/careerSlice';
 import { createSeasonSlice } from './slices/seasonSlice';
 import { createSlotSlice } from './slices/slotSlice';
 import { createUiSlice } from './slices/uiSlice';
 import type {
   AuthSlice,
+  CareerSlice,
   GameStoreDeps,
   GameStoreState,
   ResolvedGameStoreDeps,
@@ -56,6 +63,15 @@ function resolveStoreDeps(deps: GameStoreDeps): ResolvedGameStoreDeps {
     fetchSlotPayload: deps.loadSlot ?? mockDefaults.loadSlot ?? defaultLoadSlot,
     persistSlot: deps.saveSlot ?? mockDefaults.saveSlot ?? defaultSaveSlot,
     removeSlot: deps.deleteSlot ?? mockDefaults.deleteSlot ?? defaultDeleteSlot,
+    fetchHallOfFame: deps.loadHallOfFame ?? mockDefaults.loadHallOfFame ?? defaultLoadHallOfFame,
+    persistTrackRecordIfBroken:
+      deps.recordTrackFastestLapIfBroken ??
+      mockDefaults.recordTrackFastestLapIfBroken ??
+      defaultRecordTrackFastestLapIfBroken,
+    persistCompletedSeason:
+      deps.recordCompletedSeason ??
+      mockDefaults.recordCompletedSeason ??
+      defaultRecordCompletedSeason,
     raceAdapter: deps.raceAdapter ?? createMockRaceAdapter(),
   };
 }
@@ -65,6 +81,7 @@ export function createGameStore(deps: GameStoreDeps = {}) {
   const runtime: StoreRuntimeContext = {
     activeUnsubscribe: null,
     slotsRequestCounter: 0,
+    hallOfFameRequestCounter: 0,
     live3DBridge: deps.live3DBridge ?? null,
   };
 
@@ -73,6 +90,7 @@ export function createGameStore(deps: GameStoreDeps = {}) {
     ...createUiSlice()(set, get, api),
     ...createSlotSlice(resolved, runtime)(set, get, api),
     ...createSeasonSlice(resolved, runtime)(set, get, api),
+    ...createCareerSlice(resolved, runtime)(set, get, api),
   }));
 }
 
@@ -153,6 +171,17 @@ export function useSeasonSlice(): SeasonSlice {
       submitLiveRaceResult: state.submitLiveRaceResult,
       cancelLiveRace: state.cancelLiveRace,
       saveActiveSeason: state.saveActiveSeason,
+    })),
+  );
+}
+
+export function useCareerSlice(): CareerSlice {
+  return useGameStore(
+    useShallow((state) => ({
+      hallOfFame: state.hallOfFame,
+      hallOfFameLoading: state.hallOfFameLoading,
+      hallOfFameError: state.hallOfFameError,
+      loadUserHallOfFame: state.loadUserHallOfFame,
     })),
   );
 }

@@ -1,5 +1,10 @@
 import type { GameStoreDeps } from '../store/types';
 import {
+  createEmptyHallOfFame,
+  HallOfFameDataSchema,
+  type HallOfFameData,
+} from '../types/career';
+import {
   extractSaveSlotMetadata,
   SAVE_SLOT_IDS,
   SaveSlotMetadataSchema,
@@ -11,10 +16,15 @@ import {
 import { SeasonStateSchema } from '../types/schemas';
 import type { SeasonState } from '../types/tournament';
 import type { AuthUser } from './authService';
+import {
+  applyCompletedSeasonToHallOfFame,
+  applyTrackRecordToHallOfFame,
+} from './careerService';
 import { assertValidSlotId, type LoadedSaveSlot } from './saveSlotService';
 
 export const E2E_USER_STORAGE_KEY = 'mgp_e2e_user';
 const E2E_SLOTS_STORAGE_PREFIX = 'mgp_e2e_slots_';
+const E2E_CAREER_STORAGE_PREFIX = 'mgp_e2e_career_';
 
 const DEFAULT_MOCK_USER: AuthUser = {
   uid: 'e2e-driver-01',
@@ -87,6 +97,27 @@ function writeStoredSlots(
     return;
   }
   window.localStorage.setItem(`${E2E_SLOTS_STORAGE_PREFIX}${uid}`, JSON.stringify(slots));
+}
+
+function readStoredHallOfFame(uid: string): HallOfFameData {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return createEmptyHallOfFame();
+  }
+  try {
+    const raw = window.localStorage.getItem(`${E2E_CAREER_STORAGE_PREFIX}${uid}`);
+    if (!raw) return createEmptyHallOfFame();
+    const parsed = HallOfFameDataSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : createEmptyHallOfFame();
+  } catch {
+    return createEmptyHallOfFame();
+  }
+}
+
+function writeStoredHallOfFame(uid: string, data: HallOfFameData): void {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return;
+  }
+  window.localStorage.setItem(`${E2E_CAREER_STORAGE_PREFIX}${uid}`, JSON.stringify(data));
 }
 
 export function createE2eMockStoreDeps(): Partial<GameStoreDeps> {
@@ -191,6 +222,33 @@ export function createE2eMockStoreDeps(): Partial<GameStoreDeps> {
       const stored = readStoredSlots(uid);
       delete stored[validSlotId];
       writeStoredSlots(uid, stored);
+    },
+
+    async loadHallOfFame(uid) {
+      return readStoredHallOfFame(uid);
+    },
+
+    async recordTrackFastestLapIfBroken(uid, trackId, candidate) {
+      const current = readStoredHallOfFame(uid);
+      const applied = applyTrackRecordToHallOfFame(current, trackId, candidate);
+      if (applied.changed) {
+        writeStoredHallOfFame(uid, applied.nextHof);
+      }
+      return applied.result;
+    },
+
+    async recordCompletedSeason(uid, seasonState, seasonName, completedAt) {
+      const current = readStoredHallOfFame(uid);
+      const applied = applyCompletedSeasonToHallOfFame(
+        current,
+        seasonState,
+        seasonName,
+        completedAt,
+      );
+      if (applied.recorded) {
+        writeStoredHallOfFame(uid, applied.hallOfFame);
+      }
+      return applied;
     },
   };
 }

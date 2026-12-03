@@ -46,6 +46,7 @@ export function createAuthSlice(
           return;
         }
         runtime.slotsRequestCounter += 1;
+        runtime.hallOfFameRequestCounter += 1;
 
         if (!nextUser) {
           set((state) => ({
@@ -69,12 +70,14 @@ export function createAuthSlice(
         }));
 
         void get().refreshSlots();
+        void get().loadUserHallOfFame();
       });
 
       runtime.activeUnsubscribe = unsub;
       return () => {
         disposed = true;
         runtime.slotsRequestCounter += 1;
+        runtime.hallOfFameRequestCounter += 1;
         unsub();
         if (runtime.activeUnsubscribe === unsub) {
           runtime.activeUnsubscribe = null;
@@ -121,6 +124,7 @@ export function createAuthSlice(
       try {
         await deps.logout();
         runtime.slotsRequestCounter += 1;
+        runtime.hallOfFameRequestCounter += 1;
         set({
           authBusy: false,
           authModalOpen: false,

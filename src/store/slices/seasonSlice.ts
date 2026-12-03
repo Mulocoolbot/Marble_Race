@@ -1,8 +1,10 @@
-import { COUNTRIES } from '../../data/countries';
+import { COUNTRIES, COUNTRY_BY_CODE } from '../../data/countries';
 import { generateRegionalGroupDraw } from '../../engine/draw';
 import { createLive3DRaceAdapter } from '../../engine/raceAdapter';
 import { createInitialSeason, recordRaceResult } from '../../engine/seasonManager';
+import { getTrackForRace } from '../../racing3d/tracks';
 import { mapFirestoreErrorMessage } from '../../services/saveSlotService';
+import type { HallOfFameData, TrackRecordBreakResult } from '../../types/career';
 import { RaceResultInputSchema } from '../../types/schemas';
 import { SLOT_ID_TO_NUMBER } from '../../types/saveSlot';
 import type { SeasonState } from '../../types/tournament';
@@ -293,6 +295,54 @@ export function createSeasonSlice(
           return;
         }
 
+        let trackRecordBreak: TrackRecordBreakResult | null = null;
+        let updatedHallOfFame: HallOfFameData | null = null;
+
+        const flCode = completedRace.result?.fastestLapCode ?? null;
+        const flMs = completedRace.fastestLapMs ?? completedRace.result?.fastestLapMs ?? null;
+        if (flCode !== null && typeof flMs === 'number' && flMs > 0) {
+          try {
+            const track = getTrackForRace(completedRace);
+            const racerName =
+              nextSeason.racerRoster?.[flCode] ?? COUNTRY_BY_CODE[flCode]?.name ?? flCode;
+            const weather = completedRace.weather ?? completedRace.result?.weather ?? 'clear';
+            const breakResult = await deps.persistTrackRecordIfBroken(expectedUid, track.id, {
+              trackName: track.name,
+              region: track.regionId ?? track.stadiumTheme,
+              fastestLapMs: flMs,
+              racerName,
+              countryCode: flCode,
+              weather,
+              recordedAt: completedRace.completedAt ?? new Date().toISOString(),
+            });
+            if (breakResult.hallOfFame) {
+              updatedHallOfFame = breakResult.hallOfFame;
+            }
+            if (breakResult.isNewRecord) {
+              trackRecordBreak = breakResult;
+            }
+          } catch {
+            // Career persistence must never block save slot completion.
+          }
+        }
+
+        if (nextSeason.status === 'completed') {
+          try {
+            const seasonCareerResult = await deps.persistCompletedSeason(
+              expectedUid,
+              nextSeason,
+              metadata.seasonName,
+            );
+            updatedHallOfFame = seasonCareerResult.hallOfFame;
+          } catch {
+            // Career persistence must never block save slot completion.
+          }
+        }
+
+        if (get().user?.uid !== expectedUid || get().activeSlotId !== targetSlotId) {
+          return;
+        }
+
         set((state) => ({
           busySlotId: null,
           busyAction: null,
@@ -302,11 +352,13 @@ export function createSeasonSlice(
           pendingUnsavedRace: null,
           saveSyncStatus: 'saved',
           saveSyncError: null,
+          ...(updatedHallOfFame !== null ? { hallOfFame: updatedHallOfFame } : {}),
           lastRaceSummary: {
             race: completedRace,
             previousStage,
             nextStage: nextSeason.currentStage,
             savedSlotNumber: slotNumber,
+            trackRecordBreak,
           },
           notice: {
             kind: 'success',
