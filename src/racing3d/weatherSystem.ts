@@ -1,6 +1,7 @@
 import type RAPIER_NS from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import type { RaceWeather } from '../types/tournament';
+import { getWeatherFriction, WEATHER_PHYSICS_TUNING } from './physicsTuning';
 import type { StadiumThemeConfig } from './stadiumThemes';
 import type { BuiltTrackPhysics } from './trackBuilder';
 import type { SampledTrackData, TrackBounds, Vec3Tuple } from './trackTypes';
@@ -54,13 +55,6 @@ export interface WeatherVisualController {
   dispose(): void;
 }
 
-const FRICTION_BY_WEATHER: Readonly<Record<LiveWeatherType, number>> = {
-  clear: 0.03,
-  rain: 0.012,
-  windy: 0.03,
-  storm: 0.01,
-};
-
 export function normalizeLiveWeather(weather?: RaceWeather): LiveWeatherType {
   if (!weather || weather === 'cloudy') {
     return 'clear';
@@ -95,10 +89,15 @@ export function createWeatherPhysicsController(
   options: WeatherControllerOptions = {},
 ): WeatherPhysicsController {
   const seedPhase = hashSeedPhase(options.seed ?? weather);
-  const stormRedFlagThreshold = options.stormRedFlagThreshold ?? 0.9;
-  const stormRedFlagDurationSec = options.stormRedFlagDurationSec ?? 8.0;
-  const stormRampDurationSec = Math.max(4, options.stormRampDurationSec ?? 48.0);
-  const trackFriction = FRICTION_BY_WEATHER[weather];
+  const stormRedFlagThreshold =
+    options.stormRedFlagThreshold ?? WEATHER_PHYSICS_TUNING.stormRedFlagThreshold;
+  const stormRedFlagDurationSec =
+    options.stormRedFlagDurationSec ?? WEATHER_PHYSICS_TUNING.stormRedFlagDurationSec;
+  const stormRampDurationSec = Math.max(
+    4,
+    options.stormRampDurationSec ?? WEATHER_PHYSICS_TUNING.stormRampDurationSec,
+  );
+  const trackFriction = getWeatherFriction(weather);
 
   let frictionApplied = false;
   let extremeStormDurationSec = 0;
@@ -130,17 +129,22 @@ export function createWeatherPhysicsController(
         const wave = Math.sin(simTimeSec * 0.85 + seedPhase);
         const pulse = Math.max(0, Math.sin(simTimeSec * 0.42 + seedPhase * 0.5));
         gustIntensity = Number((0.35 + 0.65 * pulse).toFixed(4));
-        const baseAccel = 3.2 * gustIntensity;
+        const baseAccel = WEATHER_PHYSICS_TUNING.windyBaseAccel * gustIntensity;
         windAccelX = baseAccel * wave;
-        windAccelZ = baseAccel * 0.35 * Math.cos(simTimeSec * 0.6 + seedPhase);
+        windAccelZ =
+          baseAccel * WEATHER_PHYSICS_TUNING.windyZRatio * Math.cos(simTimeSec * 0.6 + seedPhase);
       } else if (weather === 'storm') {
         const progress = Math.min(1, simTimeSec / stormRampDurationSec);
         const squall = 0.08 * Math.sin(simTimeSec * 0.9 + seedPhase);
         stormSeverity = Math.max(0.35, Math.min(1, 0.35 + 0.65 * progress + squall));
         gustIntensity = Number((0.55 + 0.45 * stormSeverity).toFixed(4));
-        const windAmp = (2.8 + 4.4 * stormSeverity) * gustIntensity;
+        const windAmp =
+          (WEATHER_PHYSICS_TUNING.stormWindMinAmp +
+            WEATHER_PHYSICS_TUNING.stormWindScaleAmp * stormSeverity) *
+          gustIntensity;
         windAccelX = windAmp * Math.sin(simTimeSec * 1.15 + seedPhase);
-        windAccelZ = windAmp * 0.45 * Math.cos(simTimeSec * 0.78 + seedPhase);
+        windAccelZ =
+          windAmp * WEATHER_PHYSICS_TUNING.stormZRatio * Math.cos(simTimeSec * 0.78 + seedPhase);
 
         if (stormSeverity >= stormRedFlagThreshold) {
           extremeStormDurationSec += dt;
@@ -164,7 +168,7 @@ export function createWeatherPhysicsController(
           let fz = windAccelZ * dt * mass;
           if (weather === 'storm') {
             const v = body.linvel();
-            const drag = 0.08 * stormSeverity * dt * mass;
+            const drag = WEATHER_PHYSICS_TUNING.stormDragCoeff * stormSeverity * dt * mass;
             fx -= v.x * drag;
             fz -= v.z * drag;
           }

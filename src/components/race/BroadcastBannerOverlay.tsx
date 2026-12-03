@@ -63,20 +63,22 @@ export function BroadcastBannerOverlay({ banner }: BroadcastBannerOverlayProps) 
     <div
       role="status"
       aria-live="polite"
-      className={`pointer-events-none mx-auto flex max-w-md items-center gap-3 rounded-xl border border-[#2C3342] bg-[#0A0C10]/95 px-3.5 py-2 text-[#F4F6FA] shadow-[0_8px_24px_rgba(0,0,0,0.55)] ${styles.accent}`}
+      className={`pointer-events-none mx-auto flex w-full max-w-[calc(100%-0.25rem)] items-center gap-2.5 rounded-xl border border-[#2C3342] bg-[#0A0C10]/95 px-3 py-1.5 text-[#F4F6FA] shadow-[0_8px_24px_rgba(0,0,0,0.55)] sm:max-w-md sm:gap-3 sm:px-3.5 sm:py-2 ${styles.accent}`}
     >
       <span
-        className={`mgp-skew-pill inline-flex h-7 w-7 shrink-0 items-center justify-center ${styles.badge}`}
+        className={`mgp-skew-pill inline-flex h-6 w-6 shrink-0 items-center justify-center sm:h-7 sm:w-7 ${styles.badge}`}
       >
         <span>
           <BannerIcon kind={banner.kind} />
         </span>
       </span>
-      <div className="min-w-0">
-        <p className="truncate text-[11px] font-extrabold uppercase tracking-[0.14em] text-[#F4F6FA]">
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-[10px] font-extrabold uppercase tracking-[0.12em] text-[#F4F6FA] sm:text-[11px] sm:tracking-[0.14em]">
           {banner.title}
         </p>
-        <p className="truncate text-xs text-[#9BA5B7]">{banner.subtitle}</p>
+        <p className="line-clamp-2 text-[11px] text-[#9BA5B7] sm:truncate sm:text-xs">
+          {banner.subtitle}
+        </p>
       </div>
     </div>
   );

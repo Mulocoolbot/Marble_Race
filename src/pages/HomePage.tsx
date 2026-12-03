@@ -25,17 +25,17 @@ export function HomePage({
   onOpenTrackPreview,
 }: HomePageProps) {
   return (
-    <div className="space-y-8">
-      <section className="relative grid grid-cols-1 gap-6 overflow-hidden rounded-2xl border border-[#242A36] bg-[#11141B] p-6 shadow-[0_8px_32px_rgba(0,0,0,0.45)] sm:p-8 lg:grid-cols-12">
+    <div className="space-y-6 sm:space-y-8">
+      <section className="relative grid grid-cols-1 gap-6 overflow-hidden rounded-2xl border border-[#242A36] bg-[#11141B] p-4 shadow-[0_8px_32px_rgba(0,0,0,0.45)] sm:p-8 lg:grid-cols-12">
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-y-0 left-0 w-1.5 bg-[#E10600]"
         />
 
-        <div className="flex flex-col justify-between space-y-6 lg:col-span-7">
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="mgp-skew-pill inline-flex items-center bg-[#E10600] px-3.5 py-1 text-xs font-extrabold uppercase tracking-wider text-white">
+        <div className="flex min-w-0 flex-col justify-between space-y-5 sm:space-y-6 lg:col-span-7">
+          <div className="space-y-3 sm:space-y-4">
+            <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
+              <div className="mgp-skew-pill inline-flex items-center bg-[#E10600] px-3 py-1 text-[11px] font-extrabold uppercase tracking-wider text-white sm:px-3.5 sm:text-xs">
                 <span className="inline-flex items-center gap-1.5">
                   <Flag className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Active Mode: Championship</span>
@@ -48,17 +48,17 @@ export function HomePage({
               Official International Marble GP League
             </h2>
 
-            <p className="max-w-[65ch] text-base leading-relaxed text-[#9BA5B7]">
+            <p className="max-w-[65ch] text-sm leading-relaxed text-[#9BA5B7] sm:text-base">
               Lead a full 70-race season across the 4-region Group Stage, Regional Finals,
               elimination Play-off, and the World Championship title decider.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
             <button
               type="button"
               onClick={onStart}
-              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#E10600] px-6 text-sm font-bold uppercase tracking-wide text-white transition-all duration-150 ease-out hover:bg-[#FF1E17] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] focus-visible:ring-offset-2 focus-visible:ring-offset-[#11141B]"
+              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#E10600] px-6 text-sm font-bold uppercase tracking-wide text-white transition-all duration-150 ease-out hover:bg-[#FF1E17] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] focus-visible:ring-offset-2 focus-visible:ring-offset-[#11141B] sm:w-auto"
             >
               <span>Start</span>
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -67,7 +67,7 @@ export function HomePage({
             <button
               type="button"
               onClick={onOpenCountries}
-              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:border-[#3E475B] hover:bg-[#1E2430] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
+              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:border-[#3E475B] hover:bg-[#1E2430] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] sm:w-auto"
             >
               <Globe2 className="h-4 w-4 text-[#9BA5B7]" aria-hidden="true" />
               <span>Country Directory</span>
@@ -77,7 +77,7 @@ export function HomePage({
               <button
                 type="button"
                 onClick={onOpenHallOfFame}
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:border-[#E10600]/60 hover:bg-[#1E2430] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:border-[#E10600]/60 hover:bg-[#1E2430] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] sm:w-auto"
               >
                 <Trophy className="h-4 w-4 text-[#E10600]" aria-hidden="true" />
                 <span>Hall of Fame</span>
@@ -88,14 +88,14 @@ export function HomePage({
               <button
                 type="button"
                 onClick={onOpenTrackPreview}
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:border-[#E10600]/60 hover:bg-[#1E2430] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:border-[#E10600]/60 hover:bg-[#1E2430] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] sm:w-auto"
               >
                 <Box className="h-4 w-4 text-[#E10600]" aria-hidden="true" />
                 <span>3D Track Sandbox</span>
               </button>
             )}
 
-            <span className="text-xs text-[#9BA5B7]">
+            <span className="w-full text-xs text-[#9BA5B7]">
               {isLoggedIn
                 ? 'Google account active — ready to select from 3 Save Slots.'
                 : 'Requires Google sign-in to sync 3 cloud Save Slots.'}
@@ -133,7 +133,7 @@ export function HomePage({
       </section>
 
       <section aria-label="4-region participant distribution" className="space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
           <h3 className="text-xs font-bold uppercase tracking-[0.16em] text-[#9BA5B7]">
             Official Entries by Qualification Region
           </h3>

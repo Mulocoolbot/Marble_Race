@@ -1,5 +1,6 @@
 import type RAPIER_NS from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
+import { CONVEYOR_PHYSICS_TUNING } from './physicsTuning';
 import { buildOrthonormalFrame } from './trackSpline';
 import { MARBLE_RADIUS, type SampledTrackData, type TrackBlueprint, type Vec3Tuple } from './trackTypes';
 
@@ -204,6 +205,8 @@ export function createConveyorAndObstacleController(
   const beltQuat = new THREE.Quaternion(...summary.beltQuaternion);
   const beltLength = summary.beltLength;
   const beltWidth = blueprint.conveyor.width;
+  const effectiveBeltSpeed =
+    blueprint.conveyor.beltSpeed * CONVEYOR_PHYSICS_TUNING.beltSpeedMultiplier;
 
   const trackLastSample = sampled.samples[sampled.samples.length - 1]!;
   const trackFirstSample = sampled.samples[0]!;
@@ -214,8 +217,8 @@ export function createConveyorAndObstacleController(
   const funnelWidth = beltWidth;
   const funnelDir = new THREE.Vector3().subVectors(entry, funnelStart).normalize();
   addStaticBridgePlate(RAPIER, world, funnelStart, entry, funnelWidth, 1.25, {
-    friction: 0.03,
-    wallFriction: 0.01,
+    friction: CONVEYOR_PHYSICS_TUNING.funnelFriction,
+    wallFriction: CONVEYOR_PHYSICS_TUNING.wallFriction,
     overlapStart: 0.55,
     overlapEnd: 0.05,
   });
@@ -224,8 +227,8 @@ export function createConveyorAndObstacleController(
   const bevelStart = entry.clone().addScaledVector(funnelDir, -0.35);
   const bevelEnd = entry.clone().addScaledVector(beltDir, 0.35);
   addStaticBridgePlate(RAPIER, world, bevelStart, bevelEnd, beltWidth, 0.5, {
-    friction: 0.03,
-    wallFriction: 0.01,
+    friction: CONVEYOR_PHYSICS_TUNING.funnelFriction,
+    wallFriction: CONVEYOR_PHYSICS_TUNING.wallFriction,
     includeWalls: false,
     overlapStart: 0.05,
     overlapEnd: 0.05,
@@ -233,8 +236,8 @@ export function createConveyorAndObstacleController(
 
   // Main inclined conveyor bed + side walls + containment ceiling (terminates cleanly at exit)
   addStaticBridgePlate(RAPIER, world, entry, exit, beltWidth, blueprint.conveyor.sideWallHeight, {
-    friction: 0.05,
-    wallFriction: 0.01,
+    friction: CONVEYOR_PHYSICS_TUNING.beltFriction,
+    wallFriction: CONVEYOR_PHYSICS_TUNING.wallFriction,
     addCeiling: true,
     overlapStart: 0.05,
     overlapEnd: 0.0,
@@ -243,8 +246,8 @@ export function createConveyorAndObstacleController(
   // Covered downward exit drop ramp from conveyor exit -> track start (prevents crest bounce/launch)
   const exitRampWidth = Math.max(beltWidth, 2.8);
   addStaticBridgePlate(RAPIER, world, exit, exitEnd, exitRampWidth, 1.15, {
-    friction: 0.04,
-    wallFriction: 0.01,
+    friction: CONVEYOR_PHYSICS_TUNING.exitRampFriction,
+    wallFriction: CONVEYOR_PHYSICS_TUNING.wallFriction,
     addCeiling: true,
     overlapStart: 0.0,
     overlapEnd: 0.5,
@@ -311,7 +314,7 @@ export function createConveyorAndObstacleController(
       cleatHeight * 0.5,
       cleatDepth * 0.5,
     )
-      .setFriction(0.55)
+      .setFriction(CONVEYOR_PHYSICS_TUNING.cleatFriction)
       .setRestitution(0.0)
       .setEnabled(initialPose.active);
     const collider = world.createCollider(colliderDesc, body);
@@ -322,7 +325,7 @@ export function createConveyorAndObstacleController(
   let stopped = false;
   let lastSyncState: ConveyorVisualSyncState = {
     phase: 0,
-    beltSpeed: blueprint.conveyor.beltSpeed,
+    beltSpeed: effectiveBeltSpeed,
     stopped: false,
     cleatTransforms: cleats.map((_, idx) => {
       const pose = computeCleatPose(idx / cleatCount);
@@ -436,7 +439,7 @@ export function createConveyorAndObstacleController(
       return lastSyncState;
     }
 
-    phase = (phase + (blueprint.conveyor.beltSpeed * dt) / loopDistance) % 1;
+    phase = (phase + (effectiveBeltSpeed * dt) / loopDistance) % 1;
 
     const cleatTransforms: CleatTransform[] = [];
     for (let i = 0; i < cleats.length; i += 1) {
@@ -486,8 +489,10 @@ export function createConveyorAndObstacleController(
         const latFunnel = Math.abs(tempRel.dot(beltLateral));
         if (latFunnel <= funnelWidth * 0.56 && Math.abs(p.y - entry.y) < 1.8) {
           const forwardSpeed = tempVel.dot(funnelDir);
-          if (forwardSpeed < 4.8) {
-            const boost = (4.8 - forwardSpeed) * 0.25;
+          if (forwardSpeed < CONVEYOR_PHYSICS_TUNING.funnelMinSpeed) {
+            const boost =
+              (CONVEYOR_PHYSICS_TUNING.funnelMinSpeed - forwardSpeed) *
+              CONVEYOR_PHYSICS_TUNING.funnelBoostGain;
             marble.setLinvel(
               {
                 x: v.x + funnelDir.x * boost,
@@ -514,9 +519,11 @@ export function createConveyorAndObstacleController(
         normBelt <= blueprint.conveyor.sideWallHeight + 0.2
       ) {
         const currentParallel = tempVel.dot(beltDir);
-        const targetSpeed = blueprint.conveyor.beltSpeed;
-        const speedDelta = (targetSpeed - currentParallel) * Math.min(1, dt * 8.5);
-        const pressDown = normBelt > MARBLE_RADIUS + 0.14 ? -1.4 * dt : 0;
+        const targetSpeed = effectiveBeltSpeed;
+        const speedDelta =
+          (targetSpeed - currentParallel) * Math.min(1, dt * CONVEYOR_PHYSICS_TUNING.beltTrackingGain);
+        const pressDown =
+          normBelt > MARBLE_RADIUS + 0.14 ? -CONVEYOR_PHYSICS_TUNING.beltPressDownRate * dt : 0;
 
         marble.setLinvel(
           {
@@ -535,8 +542,10 @@ export function createConveyorAndObstacleController(
       if (sExit >= -0.35 && sExit <= exitRampLen * 0.65 && latExit <= beltWidth * 0.65) {
         if (Math.abs(p.y - exit.y) < 2.2) {
           const exitSpeed = tempVel.dot(exitRampDir);
-          if (exitSpeed < 5.5) {
-            const nudge = (5.5 - exitSpeed) * 0.3;
+          if (exitSpeed < CONVEYOR_PHYSICS_TUNING.exitMinSpeed) {
+            const nudge =
+              (CONVEYOR_PHYSICS_TUNING.exitMinSpeed - exitSpeed) *
+              CONVEYOR_PHYSICS_TUNING.exitBoostGain;
             marble.setLinvel(
               {
                 x: v.x + exitRampDir.x * nudge,
@@ -575,7 +584,7 @@ export function createConveyorAndObstacleController(
 
     lastSyncState = {
       phase,
-      beltSpeed: blueprint.conveyor.beltSpeed,
+      beltSpeed: effectiveBeltSpeed,
       stopped: false,
       cleatTransforms,
       sweeperTransforms,
@@ -597,7 +606,7 @@ export function createConveyorAndObstacleController(
       } else {
         lastSyncState = {
           ...lastSyncState,
-          beltSpeed: blueprint.conveyor.beltSpeed,
+          beltSpeed: effectiveBeltSpeed,
           stopped: false,
         };
       }
@@ -655,7 +664,7 @@ export function createConveyorAndObstacleController(
       }
       lastSyncState = {
         phase: 0,
-        beltSpeed: blueprint.conveyor.beltSpeed,
+        beltSpeed: effectiveBeltSpeed,
         stopped: false,
         cleatTransforms,
         sweeperTransforms,

@@ -93,7 +93,7 @@ export function TrackRecordsTab({ trackRecords }: TrackRecordsTabProps) {
     <div className="space-y-4">
       <div className="space-y-4 rounded-2xl border border-[#242A36] bg-[#11141B] p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap gap-2" role="group" aria-label="Filter by Stage">
+          <div className="flex flex-wrap gap-1.5 sm:gap-2" role="group" aria-label="Filter by Stage">
             {STAGE_FILTERS.map((item) => {
               const active = stageFilter === item.id;
               return (
@@ -101,7 +101,7 @@ export function TrackRecordsTab({ trackRecords }: TrackRecordsTabProps) {
                   key={item.id}
                   type="button"
                   onClick={() => setStageFilter(item.id)}
-                  className={`inline-flex min-h-[40px] items-center rounded-xl border px-3.5 text-xs font-bold uppercase tracking-wider transition-all duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] ${
+                  className={`inline-flex min-h-[40px] items-center rounded-xl border px-2.5 text-[11px] font-bold uppercase tracking-wider transition-all duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] sm:px-3.5 sm:text-xs ${
                     active
                       ? 'border-[#E10600] bg-[#E10600] text-white'
                       : 'border-[#2C3342] bg-[#171B24] text-[#F4F6FA] hover:bg-[#1E2430]'
@@ -189,25 +189,25 @@ export function TrackRecordsTab({ trackRecords }: TrackRecordsTabProps) {
       ) : (
         <article className="overflow-hidden rounded-2xl border border-[#242A36] bg-[#11141B]">
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-sm">
+            <table className="w-full border-collapse text-left text-xs sm:text-sm">
               <thead>
-                <tr className="border-b border-[#242A36] bg-[#0D1016] text-xs font-bold uppercase tracking-wider text-[#9BA5B7]">
-                  <th scope="col" className="px-4 py-3">
+                <tr className="border-b border-[#242A36] bg-[#0D1016] text-[11px] font-bold uppercase tracking-wider text-[#9BA5B7] sm:text-xs">
+                  <th scope="col" className="px-2.5 py-2.5 sm:px-4 sm:py-3">
                     Rnd
                   </th>
-                  <th scope="col" className="px-4 py-3">
+                  <th scope="col" className="px-2.5 py-2.5 sm:px-4 sm:py-3">
                     Circuit &amp; Host
                   </th>
-                  <th scope="col" className="px-4 py-3">
+                  <th scope="col" className="hidden px-2.5 py-2.5 md:table-cell md:px-4 md:py-3">
                     Stage / Region
                   </th>
-                  <th scope="col" className="px-4 py-3">
+                  <th scope="col" className="px-2.5 py-2.5 sm:px-4 sm:py-3">
                     Record Holder
                   </th>
-                  <th scope="col" className="px-4 py-3 text-right">
+                  <th scope="col" className="px-2.5 py-2.5 text-right sm:px-4 sm:py-3">
                     Fastest Lap
                   </th>
-                  <th scope="col" className="px-4 py-3 text-right">
+                  <th scope="col" className="hidden px-2.5 py-2.5 text-right md:table-cell md:px-4 md:py-3">
                     Weather
                   </th>
                 </tr>
@@ -226,14 +226,14 @@ export function TrackRecordsTab({ trackRecords }: TrackRecordsTabProps) {
                       data-testid={`track-record-row-${track.id}`}
                       className={record ? 'bg-[#171B24]/35' : 'bg-[#11141B]'}
                     >
-                      <td className="tabular-nums px-4 py-3 font-mono text-xs font-bold text-[#9BA5B7]">
+                      <td className="tabular-nums px-2.5 py-2.5 font-mono text-xs font-bold text-[#9BA5B7] sm:px-4 sm:py-3">
                         R{String(track.globalRound).padStart(2, '0')}
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="px-2.5 py-2.5 sm:px-4 sm:py-3">
                         <p className="font-semibold text-[#F4F6FA]">{track.name}</p>
                         <p className="text-xs text-[#9BA5B7]">{track.hostLocation}</p>
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="hidden px-2.5 py-2.5 md:table-cell md:px-4 md:py-3">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="rounded-md border border-[#2C3342] bg-[#171B24] px-2 py-0.5 text-[11px] font-semibold text-[#F4F6FA]">
                             {STAGE_LABELS[track.stage]}
@@ -243,9 +243,9 @@ export function TrackRecordsTab({ trackRecords }: TrackRecordsTabProps) {
                           </span>
                         </div>
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="px-2.5 py-2.5 sm:px-4 sm:py-3">
                         {record ? (
-                          <div className="flex items-center gap-2.5">
+                          <div className="flex items-center gap-2 sm:gap-2.5">
                             <MarbleSwatch
                               colors={holderCountry?.flagColors ?? FALLBACK_COLORS}
                               label={holderCountry?.name ?? record.countryCode}
@@ -253,9 +253,9 @@ export function TrackRecordsTab({ trackRecords }: TrackRecordsTabProps) {
                               pattern={holderCountry?.marblePattern}
                               size={24}
                             />
-                            <div>
-                              <p className="font-semibold text-[#F4F6FA]">{record.racerName}</p>
-                              <p className="font-mono text-[11px] text-[#9BA5B7]">
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold text-[#F4F6FA]">{record.racerName}</p>
+                              <p className="truncate font-mono text-[11px] text-[#9BA5B7]">
                                 {holderCountry?.name ?? record.countryCode} ({record.countryCode})
                               </p>
                             </div>
@@ -264,18 +264,18 @@ export function TrackRecordsTab({ trackRecords }: TrackRecordsTabProps) {
                           <span className="text-xs text-[#6E788B]">No benchmark yet</span>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-right">
+                      <td className="px-2.5 py-2.5 text-right sm:px-4 sm:py-3">
                         {formattedTime ? (
-                          <span className="tabular-nums rounded-lg border border-violet-500/40 bg-violet-950/50 px-2.5 py-1 font-mono text-xs font-extrabold text-violet-200">
+                          <span className="tabular-nums whitespace-nowrap rounded-lg border border-violet-500/40 bg-violet-950/50 px-2 py-1 font-mono text-xs font-extrabold text-violet-200 sm:px-2.5">
                             {formattedTime}
                           </span>
                         ) : (
-                          <span className="inline-flex rounded-lg border border-[#2C3342] bg-[#0D1016] px-2.5 py-1 text-xs font-semibold text-[#6E788B]">
+                          <span className="inline-flex rounded-lg border border-[#2C3342] bg-[#0D1016] px-2 py-1 text-xs font-semibold text-[#6E788B] sm:px-2.5">
                             Unset
                           </span>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-right">
+                      <td className="hidden px-2.5 py-2.5 text-right md:table-cell md:px-4 md:py-3">
                         {record ? (
                           <WeatherBadge weather={record.weather} />
                         ) : (

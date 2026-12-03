@@ -1,8 +1,9 @@
 import type { ActiveStageId, RegionId } from '../types/tournament';
+import { WORLD_PHYSICS_TUNING } from './physicsTuning';
 
-export const MARBLE_RADIUS = 0.22;
-export const PHYSICS_GRAVITY_Y = -16.0;
-export const PHYSICS_DT = 1 / 60;
+export const MARBLE_RADIUS: number = WORLD_PHYSICS_TUNING.marbleRadius;
+export const PHYSICS_GRAVITY_Y: number = WORLD_PHYSICS_TUNING.gravityY;
+export const PHYSICS_DT: number = WORLD_PHYSICS_TUNING.fixedDt;
 
 export type Vec3Tuple = readonly [number, number, number];
 

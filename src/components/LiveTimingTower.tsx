@@ -49,28 +49,28 @@ export const LiveTimingTower = memo(function LiveTimingTower({
       aria-label="Live Timing Tower"
       className="mgp-broadcast-bar flex flex-col overflow-hidden rounded-2xl border border-[#242A36] bg-[#0D1016]"
     >
-      <div className="flex items-center justify-between border-b border-[#242A36] bg-[#11141B] px-4 py-3">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#242A36] bg-[#11141B] px-3 py-2.5 sm:px-4 sm:py-3">
+        <div className="flex min-w-0 items-center gap-2">
           <MarbleGpLogo variant="mark" size="sm" decorative />
-          <h3 className="text-xs font-extrabold uppercase tracking-[0.14em] text-[#F4F6FA]">
+          <h3 className="truncate text-xs font-extrabold uppercase tracking-[0.14em] text-[#F4F6FA]">
             Live Timing Tower
           </h3>
         </div>
         {fastestLapCode && fastestLapMs ? (
-          <span className="inline-flex items-center gap-1 rounded-md border border-violet-500/40 bg-violet-950/70 px-2 py-0.5 text-[11px] font-bold text-violet-200">
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-violet-500/40 bg-violet-950/70 px-2 py-0.5 text-[11px] font-bold text-violet-200">
             <Zap className="h-3 w-3 text-violet-300" aria-hidden="true" />
             <span className="font-mono">{fastestLapCode}</span>
             <span className="tabular-nums">{(fastestLapMs / 1000).toFixed(3)}s</span>
           </span>
         ) : (
-          <span className="text-[11px] font-medium text-[#6E788B]">No full lap yet</span>
+          <span className="shrink-0 text-[11px] font-medium text-[#6E788B]">No full lap yet</span>
         )}
       </div>
 
       {entries.length === 0 ? (
         <div className="p-4 text-xs text-[#9BA5B7]">Waiting for grid telemetry...</div>
       ) : (
-        <ul className="divide-y divide-[#1A202B] overflow-y-auto px-2 py-1 lg:max-h-[540px]">
+        <ul className="max-h-[340px] divide-y divide-[#1A202B] overflow-y-auto px-2 py-1 sm:max-h-[440px] lg:max-h-[540px]">
           {entries.map((entry, idx) => {
             const country = COUNTRY_BY_CODE[entry.code];
             const racerName = racerRoster?.[entry.code] ?? country?.name ?? entry.code;

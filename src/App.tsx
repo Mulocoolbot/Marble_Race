@@ -491,7 +491,7 @@ export function App() {
     : `MarbleGP_${ui.currentView}`;
 
   return (
-    <div className="mgp-carbon-canvas flex min-h-screen flex-col bg-[#0A0C10] text-[#F4F6FA]">
+    <div className="mgp-carbon-canvas flex min-h-screen flex-col overflow-x-hidden bg-[#0A0C10] text-[#F4F6FA]">
       <LogoWipeTransition
         triggerKey={globalTransitionKey}
         label={globalTransitionLabel}
@@ -512,7 +512,7 @@ export function App() {
         onSignOut={auth.signOutUser}
       />
 
-      <main className="mx-auto w-full max-w-7xl flex-1 space-y-8 px-4 py-8 sm:px-6 lg:px-8">
+      <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 px-3 py-5 sm:space-y-8 sm:px-6 sm:py-8 lg:px-8">
         {ui.currentView === 'home' && (
           <HomePage
             totalCountries={COUNTRIES.length}

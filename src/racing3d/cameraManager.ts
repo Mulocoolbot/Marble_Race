@@ -6,6 +6,7 @@ import {
   type CameraDirector,
   type DirectorShotReason,
 } from './cameraDirector';
+import { CAMERA_DIRECTOR_TUNING } from './physicsTuning';
 import type { MarbleTransformSnapshot, RaceTelemetrySnapshot } from './raceController';
 import {
   createReplayBuffer,
@@ -142,10 +143,10 @@ interface SectorMount {
   readonly triggerT?: readonly [number, number];
 }
 
-const REPLAY_PLAYBACK_SPEED = 0.6;
-const AUTO_REPLAY_COOLDOWN_SEC = 12.0;
-const TRACKSIDE_MIN_DWELL_SEC = 2.2;
-const SPECTATOR_MIN_DWELL_SEC = 4.0;
+const REPLAY_PLAYBACK_SPEED = CAMERA_DIRECTOR_TUNING.replayPlaybackSpeed;
+const AUTO_REPLAY_COOLDOWN_SEC = CAMERA_DIRECTOR_TUNING.autoReplayCooldownSec;
+const TRACKSIDE_MIN_DWELL_SEC = CAMERA_DIRECTOR_TUNING.tracksideMinDwellSec;
+const SPECTATOR_MIN_DWELL_SEC = CAMERA_DIRECTOR_TUNING.spectatorMinDwellSec;
 const FRUSTUM_CHECK_INTERVAL_MS = 200;
 
 function dampAlpha(lambda: number, dt: number): number {
@@ -482,10 +483,12 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
   };
 
   const computePipPixelRect = (): { x: number; y: number; w: number; h: number } => {
-    const margin = 12;
+    const margin = viewWidth < 480 ? 8 : 12;
     const maxW = Math.max(1, viewWidth - margin * 2);
-    const maxH = Math.max(1, Math.round(viewHeight * 0.34));
-    let pipW = Math.round(clamp(viewWidth * 0.28, 156, Math.min(320, maxW)));
+    const maxH = Math.max(1, Math.round(viewHeight * 0.32));
+    const minPipW = viewWidth < 480 ? 128 : 156;
+    const targetFrac = viewWidth < 480 ? 0.34 : 0.28;
+    let pipW = Math.round(clamp(viewWidth * targetFrac, minPipW, Math.min(320, maxW)));
     let pipH = Math.max(1, Math.round(pipW * (9 / 16)));
     if (pipH > maxH) {
       pipH = maxH;

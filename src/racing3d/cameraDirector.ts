@@ -1,5 +1,6 @@
 import type { CountryCode } from '../types/tournament';
 import type { ActiveIncidentInfo, CameraPovMode } from './cameraManager';
+import { CAMERA_DIRECTOR_TUNING } from './physicsTuning';
 import type { MarbleLeaderboardEntry, RacePhase } from './raceController';
 
 export type DirectorShotReason =
@@ -31,14 +32,14 @@ export interface CameraDirectorConfig {
 }
 
 export const DEFAULT_CAMERA_DIRECTOR_CONFIG: CameraDirectorConfig = {
-  minCutCooldownSec: 4.5,
-  maxShotHoldSec: 6.8,
-  duelHoldMinSec: 4.2,
-  duelHoldMaxSec: 5.8,
-  duelGapThresholdSec: 0.4,
-  cutawayIntervalSec: 11.5,
-  cutawayHoldSec: 4.8,
-  incidentReplayCooldownSec: 10.0,
+  minCutCooldownSec: CAMERA_DIRECTOR_TUNING.minCutCooldownSec,
+  maxShotHoldSec: CAMERA_DIRECTOR_TUNING.maxShotHoldSec,
+  duelHoldMinSec: CAMERA_DIRECTOR_TUNING.duelHoldMinSec,
+  duelHoldMaxSec: CAMERA_DIRECTOR_TUNING.duelHoldMaxSec,
+  duelGapThresholdSec: CAMERA_DIRECTOR_TUNING.duelGapThresholdSec,
+  cutawayIntervalSec: CAMERA_DIRECTOR_TUNING.cutawayIntervalSec,
+  cutawayHoldSec: CAMERA_DIRECTOR_TUNING.cutawayHoldSec,
+  incidentReplayCooldownSec: CAMERA_DIRECTOR_TUNING.incidentReplayCooldownSec,
 };
 
 export interface TightDuelPair {

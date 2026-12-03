@@ -102,7 +102,7 @@ export const NextRacePanel = memo(function NextRacePanel({
       aria-label="Next Race Panel"
       className="grid grid-cols-1 gap-4 lg:grid-cols-12"
     >
-      <div className="flex flex-col justify-between rounded-2xl border border-[#242A36] bg-[#11141B] p-5 sm:p-6 lg:col-span-7">
+      <div className="flex min-w-0 flex-col justify-between rounded-2xl border border-[#242A36] bg-[#11141B] p-4 sm:p-6 lg:col-span-7">
         {nextRace ? (
           <>
             <div className="space-y-4">
@@ -122,7 +122,7 @@ export const NextRacePanel = memo(function NextRacePanel({
                 <h3 className="text-lg font-extrabold italic tracking-tight text-[#F4F6FA]">
                   {formatRaceGroupLabel(nextRace)}
                 </h3>
-                <p className="mt-1 text-xs text-[#9BA5B7]">
+                <p className="mt-1 break-words text-xs text-[#9BA5B7]">
                   Grid {nextRace.gridSize} Points System:{' '}
                   <span className="tabular-nums font-mono font-semibold text-[#F4F6FA]">
                     {getPointTableForGrid(nextRace.gridSize).join('-')}
@@ -199,8 +199,8 @@ export const NextRacePanel = memo(function NextRacePanel({
               </div>
             )}
 
-            <div className="mt-6 flex flex-wrap items-end gap-3 border-t border-[#242A36] pt-4">
-              <div className="min-w-[180px] flex-1">
+            <div className="mt-6 grid grid-cols-1 gap-3 border-t border-[#242A36] pt-4 sm:flex sm:flex-wrap sm:items-end">
+              <div className="min-w-0 sm:min-w-[180px] sm:flex-1">
                 <label
                   htmlFor="race-scenario-select"
                   className="block text-xs font-semibold uppercase tracking-wider text-[#9BA5B7]"
@@ -223,7 +223,7 @@ export const NextRacePanel = memo(function NextRacePanel({
               </div>
 
               {onLaunchLiveRace && (
-                <div className="min-w-[120px]">
+                <div className="min-w-0 sm:min-w-[120px]">
                   <label
                     htmlFor="race-weather-select"
                     className="block text-xs font-semibold uppercase tracking-wider text-[#9BA5B7]"
@@ -254,7 +254,7 @@ export const NextRacePanel = memo(function NextRacePanel({
                     primeRaceAudioOnGesture();
                     void onLaunchLiveRace({ weather, scenario });
                   }}
-                  className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#E10600] px-5 text-sm font-bold text-white transition-all duration-150 ease-out hover:bg-[#FF1E17] active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#E10600] px-5 text-sm font-bold text-white transition-all duration-150 ease-out hover:bg-[#FF1E17] active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] sm:w-auto"
                 >
                   <Video className="h-4 w-4" aria-hidden="true" />
                   <span>Launch Live 3D Race</span>
@@ -265,7 +265,7 @@ export const NextRacePanel = memo(function NextRacePanel({
                 type="button"
                 disabled={simulationBlocked}
                 onClick={() => void onSimulateRace(scenario)}
-                className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-5 text-sm font-semibold transition-all duration-150 ease-out active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] ${
+                className={`inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-5 text-sm font-semibold transition-all duration-150 ease-out active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] sm:w-auto ${
                   onLaunchLiveRace
                     ? 'border border-[#2C3342] bg-[#171B24] text-[#F4F6FA] hover:bg-[#1E2430]'
                     : 'bg-[#E10600] text-white hover:bg-[#FF1E17]'
@@ -287,7 +287,7 @@ export const NextRacePanel = memo(function NextRacePanel({
 
       <aside
         aria-label="Last Race Summary"
-        className="flex flex-col justify-between rounded-2xl border border-[#242A36] bg-[#11141B] p-5 sm:p-6 lg:col-span-5"
+        className="flex min-w-0 flex-col justify-between rounded-2xl border border-[#242A36] bg-[#11141B] p-4 sm:p-6 lg:col-span-5"
       >
         {lastRaceSummary ? (
           <div className="space-y-4">
@@ -346,11 +346,11 @@ export const NextRacePanel = memo(function NextRacePanel({
                 return (
                   <div
                     key={code}
-                    className="flex items-center justify-between rounded-xl border border-[#242A36] bg-[#0D1016] px-3 py-2 text-xs"
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[#242A36] bg-[#0D1016] px-3 py-2 text-xs"
                   >
-                    <div className="flex items-center gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
                       <span
-                        className={`tabular-nums inline-flex h-5 w-6 items-center justify-center rounded font-bold ${
+                        className={`tabular-nums inline-flex h-5 w-6 shrink-0 items-center justify-center rounded font-bold ${
                           index === 0
                             ? 'bg-[#E10600] text-white'
                             : 'bg-[#171B24] text-[#F4F6FA]'
@@ -365,10 +365,10 @@ export const NextRacePanel = memo(function NextRacePanel({
                         pattern={country?.marblePattern}
                         size={22}
                       />
-                      <span className="font-semibold text-[#F4F6FA]">{name}</span>
-                      <span className="font-mono text-[#9BA5B7]">{code}</span>
+                      <span className="truncate font-semibold text-[#F4F6FA]">{name}</span>
+                      <span className="shrink-0 font-mono text-[#9BA5B7]">{code}</span>
                     </div>
-                    <span className="tabular-nums font-bold text-[#F4F6FA]">
+                    <span className="tabular-nums shrink-0 font-bold text-[#F4F6FA]">
                       +{formatAwardedPoints(pts)} pts
                     </span>
                   </div>

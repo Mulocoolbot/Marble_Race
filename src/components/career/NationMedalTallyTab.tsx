@@ -42,10 +42,10 @@ export function NationMedalTallyTab({
 
   return (
     <article className="overflow-hidden rounded-2xl border border-[#242A36] bg-[#11141B]">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#242A36] bg-[#0D1016] px-5 py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#242A36] bg-[#0D1016] px-4 py-3 sm:px-5 sm:py-3.5">
         <div className="flex items-center gap-2">
           <Medal className="h-4 w-4 text-[#E10600]" aria-hidden="true" />
-          <h3 className="text-sm font-extrabold uppercase tracking-[0.14em] text-[#F4F6FA]">
+          <h3 className="text-xs font-extrabold uppercase tracking-[0.14em] text-[#F4F6FA] sm:text-sm">
             All-Time Nation Medal Standings
           </h3>
         </div>
@@ -55,28 +55,28 @@ export function NationMedalTallyTab({
       </div>
 
       <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-left text-sm">
+        <table className="w-full border-collapse text-left text-xs sm:text-sm">
           <thead>
-            <tr className="border-b border-[#242A36] bg-[#0D1016] text-xs font-bold uppercase tracking-wider text-[#9BA5B7]">
-              <th scope="col" className="px-4 py-3">
+            <tr className="border-b border-[#242A36] bg-[#0D1016] text-[11px] font-bold uppercase tracking-wider text-[#9BA5B7] sm:text-xs">
+              <th scope="col" className="whitespace-nowrap px-2.5 py-2.5 sm:px-4 sm:py-3">
                 Rank
               </th>
-              <th scope="col" className="px-4 py-3">
+              <th scope="col" className="whitespace-nowrap px-2.5 py-2.5 sm:px-4 sm:py-3">
                 Nation
               </th>
-              <th scope="col" className="px-4 py-3 text-right text-amber-300">
+              <th scope="col" className="whitespace-nowrap px-2.5 py-2.5 text-right text-amber-300 sm:px-4 sm:py-3">
                 Gold
               </th>
-              <th scope="col" className="px-4 py-3 text-right text-slate-300">
+              <th scope="col" className="whitespace-nowrap px-2.5 py-2.5 text-right text-slate-300 sm:px-4 sm:py-3">
                 Silver
               </th>
-              <th scope="col" className="px-4 py-3 text-right text-orange-300">
+              <th scope="col" className="whitespace-nowrap px-2.5 py-2.5 text-right text-orange-300 sm:px-4 sm:py-3">
                 Bronze
               </th>
-              <th scope="col" className="px-4 py-3 text-right">
+              <th scope="col" className="whitespace-nowrap px-2.5 py-2.5 text-right sm:px-4 sm:py-3">
                 Total
               </th>
-              <th scope="col" className="px-4 py-3 text-right">
+              <th scope="col" className="whitespace-nowrap px-2.5 py-2.5 text-right sm:px-4 sm:py-3">
                 Titles
               </th>
             </tr>
@@ -92,11 +92,11 @@ export function NationMedalTallyTab({
                   key={entry.countryCode}
                   className={idx === 0 ? 'border-l-2 border-l-[#E10600] bg-[#171B24]/60' : 'bg-[#11141B]'}
                 >
-                  <td className="tabular-nums px-4 py-3 font-extrabold text-[#F4F6FA]">
+                  <td className="tabular-nums whitespace-nowrap px-2.5 py-2.5 font-extrabold text-[#F4F6FA] sm:px-4 sm:py-3">
                     #{idx + 1}
                   </td>
-                  <td className="px-4 py-3">
-                    <div className="flex items-center gap-3">
+                  <td className="px-2.5 py-2.5 sm:px-4 sm:py-3">
+                    <div className="flex items-center gap-2.5 sm:gap-3">
                       <MarbleSwatch
                         colors={country?.flagColors ?? FALLBACK_COLORS}
                         label={countryName}
@@ -104,25 +104,25 @@ export function NationMedalTallyTab({
                         pattern={country?.marblePattern}
                         size={28}
                       />
-                      <div>
-                        <p className="font-semibold text-[#F4F6FA]">{countryName}</p>
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold text-[#F4F6FA]">{countryName}</p>
                         <p className="font-mono text-xs text-[#9BA5B7]">{entry.countryCode}</p>
                       </div>
                     </div>
                   </td>
-                  <td className="tabular-nums px-4 py-3 text-right font-extrabold text-amber-300">
+                  <td className="tabular-nums whitespace-nowrap px-2.5 py-2.5 text-right font-extrabold text-amber-300 sm:px-4 sm:py-3">
                     {entry.gold}
                   </td>
-                  <td className="tabular-nums px-4 py-3 text-right font-bold text-slate-200">
+                  <td className="tabular-nums whitespace-nowrap px-2.5 py-2.5 text-right font-bold text-slate-200 sm:px-4 sm:py-3">
                     {entry.silver}
                   </td>
-                  <td className="tabular-nums px-4 py-3 text-right font-bold text-orange-300">
+                  <td className="tabular-nums whitespace-nowrap px-2.5 py-2.5 text-right font-bold text-orange-300 sm:px-4 sm:py-3">
                     {entry.bronze}
                   </td>
-                  <td className="tabular-nums px-4 py-3 text-right font-semibold text-[#F4F6FA]">
+                  <td className="tabular-nums whitespace-nowrap px-2.5 py-2.5 text-right font-semibold text-[#F4F6FA] sm:px-4 sm:py-3">
                     {totalMedals}
                   </td>
-                  <td className="tabular-nums px-4 py-3 text-right font-extrabold text-[#E10600]">
+                  <td className="tabular-nums whitespace-nowrap px-2.5 py-2.5 text-right font-extrabold text-[#E10600] sm:px-4 sm:py-3">
                     {entry.totalTitles}
                   </td>
                 </tr>

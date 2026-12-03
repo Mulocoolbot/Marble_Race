@@ -30,12 +30,12 @@ export function LiveSubtitleBar({ commentary, activePov, muted }: LiveSubtitleBa
     <div
       aria-label="Live Commentary Subtitle"
       aria-live="polite"
-      className="flex flex-col gap-2 rounded-2xl border border-[#242A36] border-l-4 border-l-[#E10600] bg-[#0D1016] px-4 py-3 text-[#F4F6FA]"
+      className="flex flex-col gap-2 rounded-2xl border border-[#242A36] border-l-4 border-l-[#E10600] bg-[#0D1016] px-3.5 py-2.5 text-[#F4F6FA] sm:px-4 sm:py-3"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
           <span
-            className={`mgp-skew-pill inline-flex shrink-0 items-center px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider ${
+            className={`mgp-skew-pill inline-flex shrink-0 items-center px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider sm:px-2.5 ${
               commentary.isSpeaking && !muted
                 ? 'bg-[#E10600] text-white'
                 : 'bg-[#171B24] text-[#9BA5B7] ring-1 ring-[#2C3342]'
@@ -50,15 +50,15 @@ export function LiveSubtitleBar({ commentary, activePov, muted }: LiveSubtitleBa
           {speaker && (
             <span
               data-testid="commentator-identity-badge"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3342] bg-[#141821] px-2.5 py-0.5 text-[11px] font-bold text-[#F4F6FA]"
+              className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-[#2C3342] bg-[#141821] px-2 py-0.5 text-[10px] font-bold text-[#F4F6FA] sm:px-2.5 sm:text-[11px]"
             >
               <span
                 aria-hidden="true"
                 style={{ backgroundColor: speaker.accentColor }}
-                className="h-2 w-2 rounded-full"
+                className="h-2 w-2 shrink-0 rounded-full"
               />
-              <Mic className="h-3 w-3 text-[#9BA5B7]" aria-hidden="true" />
-              <span>{speaker.name}</span>
+              <Mic className="h-3 w-3 shrink-0 text-[#9BA5B7]" aria-hidden="true" />
+              <span className="truncate">{speaker.name}</span>
               <span className="text-[10px] font-medium uppercase tracking-wide text-[#9BA5B7]">
                 • {speaker.role}
               </span>
@@ -71,7 +71,7 @@ export function LiveSubtitleBar({ commentary, activePov, muted }: LiveSubtitleBa
         </span>
       </div>
 
-      <p className="line-clamp-2 text-xs leading-relaxed font-medium text-[#F4F6FA] sm:text-sm">
+      <p className="line-clamp-3 text-xs leading-relaxed font-medium text-[#F4F6FA] sm:line-clamp-2 sm:text-sm">
         {line
           ? line.text
           : 'Commentary booth standing by — Alex Mercer & Elena Vance live at the circuit.'}

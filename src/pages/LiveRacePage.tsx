@@ -293,13 +293,13 @@ export default function LiveRacePage({
       onKeyDown={ensureAudioUnlocked}
       className="space-y-4"
     >
-      <header className="relative flex flex-wrap items-center justify-between gap-3 overflow-hidden rounded-2xl border border-[#242A36] bg-[#11141B] p-4">
+      <header className="relative flex flex-wrap items-center justify-between gap-3 overflow-hidden rounded-2xl border border-[#242A36] bg-[#11141B] p-3.5 sm:p-4">
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-y-0 left-0 w-1.5 bg-[#E10600]"
         />
-        <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="min-w-0 space-y-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <span className="mgp-skew-pill inline-flex bg-[#E10600] px-2.5 py-1 text-xs font-extrabold text-white">
               <span className="tabular-nums">
                 Round {request.race.globalRound}/70 • Slot {SLOT_ID_TO_NUMBER[slotId]}
@@ -323,9 +323,9 @@ export default function LiveRacePage({
               {snapshot?.conveyorStopped ? 'Conveyor Stopped' : 'Conveyor Active'}
             </span>
           </div>
-          <h2 className="text-lg font-extrabold italic tracking-tight text-[#F4F6FA]">
+          <h2 className="break-words text-base font-extrabold italic tracking-tight text-[#F4F6FA] sm:text-lg">
             {track.name}{' '}
-            <span className="text-sm font-medium not-italic text-[#9BA5B7]">
+            <span className="text-xs font-medium not-italic text-[#9BA5B7] sm:text-sm">
               • {track.hostLocation}
             </span>
           </h2>

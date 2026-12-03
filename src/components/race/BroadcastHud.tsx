@@ -102,8 +102,8 @@ export function BroadcastHud({
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-      <div className="space-y-3 lg:col-span-8">
-        <div className="relative h-[420px] w-full overflow-hidden rounded-2xl border border-[#2C3342] bg-[#0A0C10] shadow-[0_12px_36px_rgba(0,0,0,0.5)] sm:h-[520px]">
+      <div className="min-w-0 space-y-3 lg:col-span-8">
+        <div className="relative h-[320px] w-full overflow-hidden rounded-2xl border border-[#2C3342] bg-[#0A0C10] shadow-[0_12px_36px_rgba(0,0,0,0.5)] sm:h-[460px] lg:h-[520px]">
           <div ref={viewportRef} className="h-full w-full" />
 
           <LogoWipeTransition
@@ -147,14 +147,14 @@ export function BroadcastHud({
           )}
 
           {snapshot && (
-            <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-col gap-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="mgp-skew-pill inline-flex border border-[#E10600]/70 bg-[#0A0C10]/90 px-3 py-1.5 text-xs font-extrabold uppercase tracking-wider text-[#F4F6FA]">
+            <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex flex-col gap-1.5 sm:inset-x-3 sm:top-3 sm:gap-2">
+              <div className="flex flex-wrap items-start justify-between gap-1.5 sm:items-center sm:gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                  <span className="mgp-skew-pill inline-flex border border-[#E10600]/70 bg-[#0A0C10]/90 px-2 py-1 text-[10px] font-extrabold uppercase tracking-wider text-[#F4F6FA] sm:px-3 sm:py-1.5 sm:text-xs">
                     <span>{PHASE_LABELS[snapshot.phase]}</span>
                   </span>
                   {snapshot.phase === 'RACING_10_LAPS' && (
-                    <span className="mgp-skew-pill inline-flex border border-[#343D4E] bg-[#11141B]/95 px-3 py-1.5 text-xs font-extrabold text-[#F4F6FA]">
+                    <span className="mgp-skew-pill inline-flex border border-[#343D4E] bg-[#11141B]/95 px-2 py-1 text-[10px] font-extrabold text-[#F4F6FA] sm:px-3 sm:py-1.5 sm:text-xs">
                       <span className="tabular-nums">
                         LAP {Math.min(snapshot.totalLaps, snapshot.leaderCompletedLaps + 1)} /{' '}
                         {snapshot.totalLaps}
@@ -162,14 +162,14 @@ export function BroadcastHud({
                     </span>
                   )}
                   {snapshot.phase === 'GRID_READY' && (
-                    <span className="mgp-skew-pill inline-flex bg-[#E10600] px-3 py-1.5 text-xs font-extrabold text-white">
+                    <span className="mgp-skew-pill inline-flex bg-[#E10600] px-2 py-1 text-[10px] font-extrabold text-white sm:px-3 sm:py-1.5 sm:text-xs">
                       <span className="tabular-nums">
                         Lights Out in {snapshot.countdownSec.toFixed(1)}s
                       </span>
                     </span>
                   )}
                   {snapshot.emergencyMarble.active && (
-                    <span className="mgp-skew-pill inline-flex bg-amber-400 px-3 py-1.5 text-xs font-extrabold text-[#0A0C10]">
+                    <span className="mgp-skew-pill inline-flex bg-amber-400 px-2 py-1 text-[10px] font-extrabold text-[#0A0C10] sm:px-3 sm:py-1.5 sm:text-xs">
                       <span>
                         Emergency Marble ({snapshot.emergencyMarble.targetCode ?? 'Track'})
                       </span>
@@ -177,25 +177,25 @@ export function BroadcastHud({
                   )}
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
                   {focus?.isReplayActive && (
-                    <span className="mgp-skew-pill inline-flex bg-[#E10600] px-3 py-1.5 text-xs font-extrabold uppercase tracking-wider text-white">
+                    <span className="mgp-skew-pill inline-flex bg-[#E10600] px-2 py-1 text-[10px] font-extrabold uppercase tracking-wider text-white sm:px-3 sm:py-1.5 sm:text-xs">
                       <span className="tabular-nums">Instant Replay 0.6x</span>
                     </span>
                   )}
                   <span
                     data-testid="active-pov-badge"
                     aria-label={`Active Camera: ${povBadge}`}
-                    className="mgp-skew-pill inline-flex items-center border border-[#343D4E] bg-[#0A0C10]/92 px-3 py-1.5 text-xs font-extrabold uppercase tracking-wider text-[#F4F6FA]"
+                    className="mgp-skew-pill inline-flex items-center border border-[#343D4E] bg-[#0A0C10]/92 px-2 py-1 text-[10px] font-extrabold uppercase tracking-wider text-[#F4F6FA] sm:px-3 sm:py-1.5 sm:text-xs"
                   >
-                    <span className="inline-flex items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 sm:gap-1.5">
                       <span
                         aria-hidden="true"
                         className={`h-2 w-2 rounded-full ${
                           focus?.isReplayActive ? 'bg-amber-400' : 'bg-[#E10600]'
                         }`}
                       />
-                      <Camera className="h-3.5 w-3.5 text-[#9BA5B7]" aria-hidden="true" />
+                      <Camera className="h-3 w-3 text-[#9BA5B7] sm:h-3.5 sm:w-3.5" aria-hidden="true" />
                       <span>{povBadge}</span>
                       {activePov === 'racer_3rd_person' && focus?.focusedRacerCode && (
                         <span className="font-mono text-[#FF7B76]">{focus.focusedRacerCode}</span>
@@ -223,14 +223,14 @@ export function BroadcastHud({
           {snapshot?.phase === 'TRACK_INTRO' && track && (
             <div
               data-testid="track-intro-card"
-              className="pointer-events-none absolute inset-x-4 bottom-4 z-20 flex flex-wrap items-end justify-between gap-3 rounded-2xl border border-[#343D4E] bg-[#0A0C10]/90 p-4 shadow-[0_12px_32px_rgba(0,0,0,0.65)] backdrop-blur-sm"
+              className="pointer-events-none absolute inset-x-2.5 bottom-2.5 z-20 flex flex-wrap items-end justify-between gap-2 rounded-2xl border border-[#343D4E] bg-[#0A0C10]/90 p-3 shadow-[0_12px_32px_rgba(0,0,0,0.65)] backdrop-blur-sm sm:inset-x-4 sm:bottom-4 sm:gap-3 sm:p-4"
             >
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="mgp-skew-pill inline-flex bg-[#E10600] px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-[0.16em] text-white">
+              <div className="min-w-0 space-y-1 sm:space-y-1.5">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                  <span className="mgp-skew-pill inline-flex bg-[#E10600] px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-[0.16em] text-white sm:px-2.5">
                     <span>Circuit Flyover</span>
                   </span>
-                  <span className="inline-flex items-center gap-1 rounded-lg border border-[#2C3342] bg-[#11141B] px-2 py-0.5 text-[11px] font-semibold text-[#9BA5B7]">
+                  <span className="inline-flex items-center gap-1 rounded-lg border border-[#2C3342] bg-[#11141B] px-2 py-0.5 text-[10px] font-semibold text-[#9BA5B7] sm:text-[11px]">
                     <MapPin className="h-3 w-3 text-[#E10600]" aria-hidden="true" />
                     <span>
                       {track.regionId
@@ -240,27 +240,27 @@ export function BroadcastHud({
                           : 'World Championship'}
                     </span>
                   </span>
-                  <span className="inline-flex items-center gap-1 rounded-lg border border-[#2C3342] bg-[#11141B] px-2 py-0.5 text-[11px] font-semibold capitalize text-[#F4F6FA]">
+                  <span className="inline-flex items-center gap-1 rounded-lg border border-[#2C3342] bg-[#11141B] px-2 py-0.5 text-[10px] font-semibold capitalize text-[#F4F6FA] sm:text-[11px]">
                     <IntroWeatherIcon weather={weather} />
                     <span>{weather}</span>
                   </span>
-                  <span className="tabular-nums inline-flex items-center gap-1 rounded-lg border border-[#2C3342] bg-[#11141B] px-2 py-0.5 text-[11px] font-bold text-[#F4F6FA]">
+                  <span className="tabular-nums inline-flex items-center gap-1 rounded-lg border border-[#2C3342] bg-[#11141B] px-2 py-0.5 text-[10px] font-bold text-[#F4F6FA] sm:text-[11px]">
                     <Flag className="h-3 w-3 text-[#E10600]" aria-hidden="true" />
                     <span>{snapshot.totalLaps} Laps</span>
                   </span>
                 </div>
 
-                <h3 className="text-lg font-extrabold italic tracking-tight text-[#F4F6FA] sm:text-xl">
+                <h3 className="truncate text-base font-extrabold italic tracking-tight text-[#F4F6FA] sm:text-xl">
                   {track.name}
                 </h3>
-                <p className="text-xs text-[#9BA5B7]">
+                <p className="line-clamp-2 text-[11px] text-[#9BA5B7] sm:text-xs">
                   {track.hostLocation} • 1-Lap Qualifying + {snapshot.totalLaps}-Lap Main Race •
                   Conveyor Lift Active
                 </p>
               </div>
 
               <div className="flex items-center gap-3">
-                <span className="tabular-nums text-xs font-bold text-[#9BA5B7]">
+                <span className="tabular-nums text-[11px] font-bold text-[#9BA5B7] sm:text-xs">
                   Qualifying in {Math.max(0, snapshot.countdownSec).toFixed(1)}s
                 </span>
               </div>
@@ -278,8 +278,8 @@ export function BroadcastHud({
               }}
               className="pointer-events-none absolute z-20 rounded-lg border-2 border-[#F4F6FA]/90 shadow-lg"
             >
-              <div className="flex items-center justify-between px-1.5 py-1">
-                <span className="rounded bg-[#E10600] px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white">
+              <div className="flex items-center justify-between px-1 py-0.5 sm:px-1.5 sm:py-1">
+                <span className="rounded bg-[#E10600] px-1 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-white sm:px-1.5 sm:text-[10px]">
                   Live Race
                 </span>
               </div>

@@ -127,28 +127,28 @@ export function PreRoundStandingsView({
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-sm">
+          <table className="w-full border-collapse text-left text-xs sm:text-sm">
             <thead>
-              <tr className="border-b border-[#242A36] bg-[#0D1016] text-xs font-bold uppercase tracking-wider text-[#9BA5B7]">
-                <th scope="col" className="px-3 py-2.5">
+              <tr className="border-b border-[#242A36] bg-[#0D1016] text-[11px] font-bold uppercase tracking-wider text-[#9BA5B7] sm:text-xs">
+                <th scope="col" className="px-2 py-2 sm:px-3 sm:py-2.5">
                   #
                 </th>
-                <th scope="col" className="px-3 py-2.5">
+                <th scope="col" className="px-2 py-2 sm:px-3 sm:py-2.5">
                   Racer &amp; Country
                 </th>
-                <th scope="col" className="px-3 py-2.5 text-right">
+                <th scope="col" className="px-2 py-2 text-right sm:px-3 sm:py-2.5">
                   Pts
                 </th>
-                <th scope="col" className="px-3 py-2.5 text-right">
+                <th scope="col" className="hidden px-2 py-2 text-right sm:table-cell sm:px-3 sm:py-2.5">
                   Races
                 </th>
-                <th scope="col" className="px-3 py-2.5 text-right">
+                <th scope="col" className="hidden px-2 py-2 text-right sm:table-cell sm:px-3 sm:py-2.5">
                   Wins
                 </th>
-                <th scope="col" className="px-3 py-2.5 text-right">
+                <th scope="col" className="hidden px-2 py-2 text-right sm:table-cell sm:px-3 sm:py-2.5">
                   FL
                 </th>
-                <th scope="col" className="px-3 py-2.5 text-right">
+                <th scope="col" className="px-2 py-2 text-right sm:px-3 sm:py-2.5">
                   Zone
                 </th>
               </tr>
@@ -192,11 +192,11 @@ export function PreRoundStandingsView({
                           : 'bg-[#11141B]'
                     }
                   >
-                    <td className="tabular-nums px-3 py-2.5 font-bold text-[#F4F6FA]">
+                    <td className="tabular-nums px-2 py-2 font-bold text-[#F4F6FA] sm:px-3 sm:py-2.5">
                       {row.rank}
                     </td>
-                    <td className="px-3 py-2.5">
-                      <div className="flex items-center gap-2.5">
+                    <td className="px-2 py-2 sm:px-3 sm:py-2.5">
+                      <div className="flex items-center gap-2 sm:gap-2.5">
                         <MarbleSwatch
                           colors={colors}
                           label={countryName}
@@ -204,7 +204,7 @@ export function PreRoundStandingsView({
                           pattern={country?.marblePattern}
                           size={24}
                         />
-                        <div className="min-w-0">
+                        <div className="min-w-0 max-w-[140px] sm:max-w-none">
                           <div className="flex items-center gap-1.5">
                             <span className="truncate font-semibold text-[#F4F6FA]">
                               {racerName}
@@ -219,21 +219,21 @@ export function PreRoundStandingsView({
                         </div>
                       </div>
                     </td>
-                    <td className="tabular-nums px-3 py-2.5 text-right font-extrabold text-[#F4F6FA]">
+                    <td className="tabular-nums px-2 py-2 text-right font-extrabold text-[#F4F6FA] sm:px-3 sm:py-2.5">
                       {formatBroadcastPoints(row.points)}
                     </td>
-                    <td className="tabular-nums px-3 py-2.5 text-right text-[#9BA5B7]">
+                    <td className="tabular-nums hidden px-2 py-2 text-right text-[#9BA5B7] sm:table-cell sm:px-3 sm:py-2.5">
                       {row.racesCompleted}
                     </td>
-                    <td className="tabular-nums px-3 py-2.5 text-right text-[#9BA5B7]">
+                    <td className="tabular-nums hidden px-2 py-2 text-right text-[#9BA5B7] sm:table-cell sm:px-3 sm:py-2.5">
                       {row.wins}
                     </td>
-                    <td className="tabular-nums px-3 py-2.5 text-right text-[#9BA5B7]">
+                    <td className="tabular-nums hidden px-2 py-2 text-right text-[#9BA5B7] sm:table-cell sm:px-3 sm:py-2.5">
                       {row.fastestLaps}
                     </td>
-                    <td className="px-3 py-2.5 text-right">
+                    <td className="px-2 py-2 text-right sm:px-3 sm:py-2.5">
                       <span
-                        className={`inline-block whitespace-nowrap rounded-lg px-2 py-0.5 text-xs font-semibold ${zoneBadgeClass}`}
+                        className={`inline-block whitespace-nowrap rounded-lg px-2 py-0.5 text-[11px] font-semibold sm:text-xs ${zoneBadgeClass}`}
                       >
                         {zoneLabel}
                       </span>

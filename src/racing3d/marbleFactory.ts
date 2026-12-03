@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Country, MarblePattern } from '../types/tournament';
+import { EMERGENCY_MARBLE_TUNING } from './physicsTuning';
 import { MARBLE_RADIUS } from './trackTypes';
 
 export interface BuiltMarbleMesh {
@@ -168,7 +169,9 @@ export function createMarbleMesh(
 /**
  * Creates a high-visibility yellow/black hazard Emergency Marble mesh.
  */
-export function createEmergencyMarbleMesh(radius = MARBLE_RADIUS * 1.12): BuiltMarbleMesh {
+export function createEmergencyMarbleMesh(
+  radius = MARBLE_RADIUS * EMERGENCY_MARBLE_TUNING.radiusMultiplier,
+): BuiltMarbleMesh {
   const built = createMarbleMesh(
     {
       code: 'EMR',

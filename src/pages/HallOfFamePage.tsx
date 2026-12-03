@@ -52,13 +52,13 @@ export function HallOfFamePage({
 
   return (
     <section aria-label="Hall of Fame" className="space-y-6">
-      <header className="relative overflow-hidden rounded-2xl border border-[#242A36] bg-[#11141B] p-5 sm:p-6">
+      <header className="relative overflow-hidden rounded-2xl border border-[#242A36] bg-[#11141B] p-4 sm:p-6">
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-y-0 left-0 w-1.5 bg-[#E10600]"
         />
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-2">
+          <div className="min-w-0 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <span className="mgp-skew-pill inline-flex bg-[#E10600] px-3 py-1 text-xs font-extrabold uppercase tracking-wider text-white">
                 <span className="inline-flex items-center gap-1.5">
@@ -184,7 +184,7 @@ export function HallOfFamePage({
       <div
         role="tablist"
         aria-label="Hall of Fame Sections"
-        className="flex flex-wrap gap-2 rounded-2xl border border-[#242A36] bg-[#11141B] p-2"
+        className="grid grid-cols-1 gap-2 rounded-2xl border border-[#242A36] bg-[#11141B] p-2 sm:grid-cols-3"
       >
         {TABS.map((tab) => {
           const active = activeTab === tab.id;
@@ -195,7 +195,7 @@ export function HallOfFamePage({
               role="tab"
               aria-selected={active}
               onClick={() => setActiveTab(tab.id)}
-              className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition-all duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] ${
+              className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition-all duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] ${
                 active
                   ? 'bg-[#E10600] text-white shadow-[0_4px_14px_rgba(225,6,0,0.35)]'
                   : 'bg-[#171B24] text-[#9BA5B7] hover:bg-[#1E2430] hover:text-[#F4F6FA]'

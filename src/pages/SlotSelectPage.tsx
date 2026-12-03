@@ -39,16 +39,16 @@ export function SlotSelectPage({
 }: SlotSelectPageProps) {
   return (
     <section aria-label="Save Slot Selection" className="space-y-6">
-      <div className="relative flex flex-wrap items-center justify-between gap-4 overflow-hidden rounded-2xl border border-[#242A36] bg-[#11141B] p-5">
+      <div className="relative flex flex-wrap items-center justify-between gap-4 overflow-hidden rounded-2xl border border-[#242A36] bg-[#11141B] p-4 sm:p-5">
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-y-0 left-0 w-1 bg-[#E10600]"
         />
-        <div className="space-y-1">
+        <div className="min-w-0 space-y-1">
           <h2 className="text-lg font-extrabold italic tracking-tight text-[#F4F6FA]">
             Select Championship Save Slot
           </h2>
-          <p className="text-sm text-[#9BA5B7]">
+          <p className="break-words text-sm text-[#9BA5B7]">
             Signed in as{' '}
             <span className="font-semibold text-[#F4F6FA]">
               {user?.displayName ?? user?.email ?? 'Google Account'}
@@ -56,7 +56,7 @@ export function SlotSelectPage({
             {user?.displayName && user.email ? ` (${user.email})` : ''}
           </p>
           {user && (
-            <p className="font-mono text-xs text-[#6E788B]">
+            <p className="break-all font-mono text-xs text-[#6E788B]">
               UID: {user.uid}
             </p>
           )}
@@ -113,7 +113,7 @@ export function SlotSelectPage({
       )}
 
       {slotsLoading ? (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
           {[1, 2, 3].map((idx) => (
             <div
               key={idx}
@@ -143,7 +143,7 @@ export function SlotSelectPage({
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
           {slots.map((slot) => (
             <SlotCard
               key={slot.slotId}

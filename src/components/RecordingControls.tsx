@@ -65,7 +65,7 @@ export function RecordingControls({
           onClick={handleToggle}
           aria-pressed={isTargetRecording}
           aria-label={isTargetRecording ? 'Stop Race Recording' : 'Record Race (1-Click)'}
-          className={`mgp-skew-pill inline-flex min-h-[36px] items-center border px-3 py-1.5 text-xs font-extrabold uppercase tracking-wider transition-all duration-150 ease-out active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] ${
+          className={`mgp-skew-pill inline-flex min-h-[34px] items-center border px-2 py-1 text-[11px] font-extrabold uppercase tracking-wider transition-all duration-150 ease-out active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] sm:min-h-[36px] sm:px-3 sm:py-1.5 sm:text-xs ${
             isTargetRecording
               ? 'border-[#FF7B76] bg-[#E10600] text-white shadow-[0_0_16px_rgba(225,6,0,0.45)]'
               : 'border-[#343D4E] bg-[#0A0C10]/92 text-[#F4F6FA] hover:border-[#E10600]/80 hover:bg-[#171B24]'
@@ -113,7 +113,7 @@ export function RecordingControls({
         {state.errorMessage && (
           <div
             role="alert"
-            className="absolute right-0 top-11 z-40 flex w-72 items-start justify-between gap-2 rounded-xl border border-[#E10600]/60 bg-[#11141B] p-3 text-xs text-[#FFD4D2] shadow-2xl"
+            className="absolute right-0 top-11 z-40 flex w-[min(18rem,calc(100vw-2rem))] items-start justify-between gap-2 rounded-xl border border-[#E10600]/60 bg-[#11141B] p-3 text-xs text-[#FFD4D2] shadow-2xl"
           >
             <div className="flex items-start gap-2">
               <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#E10600]" aria-hidden="true" />
@@ -176,7 +176,7 @@ export function RecordingControls({
       {state.errorMessage && (
         <div
           role="alert"
-          className="absolute right-0 top-13 z-40 w-72 space-y-2 rounded-xl border border-[#E10600]/60 bg-[#11141B] p-3 text-xs text-[#FFD4D2] shadow-2xl"
+          className="absolute right-0 top-13 z-40 w-[min(18rem,calc(100vw-2rem))] space-y-2 rounded-xl border border-[#E10600]/60 bg-[#11141B] p-3 text-xs text-[#FFD4D2] shadow-2xl"
         >
           <div className="flex items-start gap-2">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#E10600]" aria-hidden="true" />

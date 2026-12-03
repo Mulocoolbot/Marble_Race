@@ -28,6 +28,7 @@ import {
   createMarbleMesh,
   type BuiltMarbleMesh,
 } from './marbleFactory';
+import { YELLOW_FLAG_TUNING } from './physicsTuning';
 import {
   createRaceSimulationController,
   type RacePhase,
@@ -38,6 +39,10 @@ import type { ReplayFrame, ReplayMarblePose } from './replayBuffer';
 import { buildStadiumBackdrop, STADIUM_THEMES } from './stadiumThemes';
 import { buildTrackVisuals } from './trackBuilder';
 import { PHYSICS_DT, type TrackBlueprint } from './trackTypes';
+import {
+  createRaceVisualEffects,
+  type VisualEffectsParticipantSpec,
+} from './visualEffects';
 import { createWeatherVisuals, normalizeLiveWeather } from './weatherSystem';
 
 export type LiveCameraMode = CameraPovMode;
@@ -236,14 +241,25 @@ export async function createLiveRaceEngine(
   );
   scene.add(gateMesh);
 
-  // Participant marble meshes
+  // Participant marble meshes + pooled 3D Visual FX (sparks & speed/FL trails)
   const marbleMeshes = new Map<CountryCode, BuiltMarbleMesh>();
+  const fxParticipants: VisualEffectsParticipantSpec[] = [];
+  const participantPrimaryColor = new Map<CountryCode, string>();
   for (const code of options.participantCodes) {
     const country = COUNTRY_BY_CODE[code] ?? buildFallbackCountry(code);
     const built = createMarbleMesh(country);
     marbleMeshes.set(code, built);
     scene.add(built.mesh);
+    fxParticipants.push({
+      code,
+      primaryColor: country.flagColors[0],
+      secondaryColor: country.flagColors[1],
+    });
+    participantPrimaryColor.set(code, country.flagColors[0]);
   }
+
+  const visualEffects = createRaceVisualEffects({ participants: fxParticipants });
+  scene.add(visualEffects.group);
 
   // Emergency Marble mesh (hidden until Yellow Flag activates)
   const emergencyVisual = createEmergencyMarbleMesh();
@@ -272,6 +288,7 @@ export async function createLiveRaceEngine(
     weatherVisuals.dispose();
     trackVisuals.dispose();
     stadiumBackdrop.dispose();
+    visualEffects.dispose();
     emergencyVisual.dispose();
     for (const built of marbleMeshes.values()) {
       built.dispose();
@@ -390,6 +407,7 @@ export async function createLiveRaceEngine(
   };
 
   const applyFrameToScene = (frame: ReplayFrame): void => {
+    visualEffects.group.visible = false;
     for (const [code, built] of marbleMeshes.entries()) {
       const pose = frame.marbles[code];
       if (pose && pose.visible) {
@@ -444,6 +462,7 @@ export async function createLiveRaceEngine(
     snapshot: RaceTelemetrySnapshot,
     transforms: readonly ReturnType<RaceSimulationController['getMarbleTransforms']>[number][],
   ): void => {
+    visualEffects.group.visible = true;
     activeLiveSet.clear();
     for (const tr of transforms) {
       activeLiveSet.add(tr.code);
@@ -531,6 +550,7 @@ export async function createLiveRaceEngine(
 
     // Qualifying -> Grid Ready Pole Position banner
     if (prevPhase === 'QUALIFYING_SPRINT' && snapshot.phase === 'GRID_READY') {
+      visualEffects.reset();
       const poleCode = snapshot.qualifyingGrid[0];
       pushBanner(
         'qualifying_pole',
@@ -551,6 +571,7 @@ export async function createLiveRaceEngine(
     }
 
     if (prevPhase === 'GRID_READY' && snapshot.phase === 'RACING_10_LAPS') {
+      visualEffects.reset();
       cameraManager.clearReplayBuffer();
       audioEngine.triggerBroadcastChime('lights_out');
       audioEngine.triggerCrowdReaction('roar');
@@ -755,7 +776,15 @@ export async function createLiveRaceEngine(
       const impacts = controller.consumeImpactEvents();
       for (const imp of impacts) {
         audioEngine.triggerMarbleCollision(imp.impulse);
-        if (imp.impulse >= 8.2 && phaseNow === 'RACING_10_LAPS') {
+        visualEffects.emitImpactSparks(
+          imp.position,
+          imp.impulse,
+          participantPrimaryColor.get(imp.code),
+        );
+        if (
+          imp.impulse >= YELLOW_FLAG_TUNING.incidentCollisionReplayDv &&
+          phaseNow === 'RACING_10_LAPS'
+        ) {
           cameraManager.notifyIncident({
             kind: 'collision',
             primaryCode: imp.code,
@@ -781,6 +810,12 @@ export async function createLiveRaceEngine(
     weatherVisuals.update(frameDt, snapshot.weatherState);
     updateAtmosphere(snapshot);
     syncLiveTransforms(snapshot, transforms);
+    visualEffects.update(
+      frameDt,
+      transforms,
+      snapshot.fastestLapCode,
+      snapshot.phase === 'RACING_10_LAPS' || snapshot.phase === 'QUALIFYING_SPRINT',
+    );
     processEventsAndBanners(snapshot, transforms, now);
 
     const focus = cameraManager.update({
@@ -887,6 +922,7 @@ export async function createLiveRaceEngine(
       weatherVisuals.dispose();
       trackVisuals.dispose();
       stadiumBackdrop.dispose();
+      visualEffects.dispose();
       emergencyVisual.dispose();
       for (const built of marbleMeshes.values()) {
         built.dispose();

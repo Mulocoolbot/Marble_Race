@@ -214,7 +214,7 @@ export function GroupDrawPage({
       <div
         role="tablist"
         aria-label="Group Draw Region Tabs"
-        className="grid grid-cols-2 gap-3 lg:grid-cols-4"
+        className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4 lg:gap-3"
       >
         {REGIONS.map((region) => {
           const isSelected = region.id === selectedRegion;
@@ -296,7 +296,7 @@ export function GroupDrawPage({
           </div>
 
           <div
-            className={`grid grid-cols-1 gap-4 ${
+            className={`grid grid-cols-1 gap-4 md:grid-cols-2 ${
               activeGroups.length === 2 ? 'lg:grid-cols-2' : 'lg:grid-cols-3'
             }`}
           >

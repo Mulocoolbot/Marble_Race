@@ -221,13 +221,13 @@ export function ChampionshipHubPage({
 
   return (
     <section aria-label="Championship Hub" className="space-y-6">
-      <header className="relative overflow-hidden rounded-2xl border border-[#242A36] bg-[#11141B] p-5 sm:p-6">
+      <header className="relative overflow-hidden rounded-2xl border border-[#242A36] bg-[#11141B] p-4 sm:p-6">
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-y-0 left-0 w-1.5 bg-[#E10600]"
         />
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-2">
+          <div className="min-w-0 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <span className="mgp-skew-pill inline-flex bg-[#E10600] px-2.5 py-1 text-xs font-bold text-white">
                 <span>Slot {slotNumber} Active</span>

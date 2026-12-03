@@ -9,6 +9,10 @@ import {
   type SpeedRumbleZone,
   type SweeperRuntime,
 } from './conveyorPhysics';
+import {
+  CONVEYOR_PHYSICS_TUNING,
+  WORLD_PHYSICS_TUNING,
+} from './physicsTuning';
 import type { StadiumThemeConfig } from './stadiumThemes';
 import { buildOrthonormalFrame, samplePointAtT } from './trackSpline';
 import {
@@ -25,7 +29,7 @@ import {
 export function createPhysicsWorld(RAPIER: RapierModule): RAPIER_NS.World {
   const world = new RAPIER.World({ x: 0, y: PHYSICS_GRAVITY_Y, z: 0 });
   world.timestep = PHYSICS_DT;
-  world.maxCcdSubsteps = 4;
+  world.maxCcdSubsteps = WORLD_PHYSICS_TUNING.maxCcdSubsteps;
   return world;
 }
 
@@ -43,15 +47,15 @@ export function createMarbleRigidBody(
   options: MarbleBodyOptions = {},
 ): RAPIER_NS.RigidBody {
   const radius = options.radius ?? MARBLE_RADIUS;
-  const mass = options.mass ?? 1.0;
-  const friction = options.friction ?? 0.06;
-  const restitution = options.restitution ?? 0.18;
+  const mass = options.mass ?? WORLD_PHYSICS_TUNING.marbleMass;
+  const friction = options.friction ?? WORLD_PHYSICS_TUNING.marbleFriction;
+  const restitution = options.restitution ?? WORLD_PHYSICS_TUNING.marbleRestitution;
 
   const body = world.createRigidBody(
     RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(position[0], position[1], position[2])
-      .setLinearDamping(0.008)
-      .setAngularDamping(0.01)
+      .setLinearDamping(WORLD_PHYSICS_TUNING.marbleLinearDamping)
+      .setAngularDamping(WORLD_PHYSICS_TUNING.marbleAngularDamping)
       .setCcdEnabled(true),
   );
   world.createCollider(
@@ -951,8 +955,8 @@ export function buildTrackPhysics(
   const { vertices, indices } = buildTrackSurfaceVerticesAndIndices(sampled.samples, 0.08);
   const trackBody = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
   const trackColliderDesc = RAPIER.ColliderDesc.trimesh(vertices, indices)
-    .setFriction(0.03)
-    .setRestitution(0.12);
+    .setFriction(WORLD_PHYSICS_TUNING.roadbedDefaultFriction)
+    .setRestitution(WORLD_PHYSICS_TUNING.roadbedRestitution);
   const trackCollider = world.createCollider(trackColliderDesc, trackBody);
 
   // 2. Guardrail solid cuboid segments (left & right)
@@ -992,8 +996,8 @@ export function buildTrackPhysics(
       )
         .setTranslation(railPos.x, railPos.y, railPos.z)
         .setRotation({ x: segQuat.x, y: segQuat.y, z: segQuat.z, w: segQuat.w })
-        .setFriction(0.03)
-        .setRestitution(0.28);
+        .setFriction(WORLD_PHYSICS_TUNING.guardrailFriction)
+        .setRestitution(WORLD_PHYSICS_TUNING.guardrailRestitution);
       world.createCollider(railCol, trackBody);
     }
   }
@@ -1068,7 +1072,7 @@ export function buildTrackPhysics(
         up: place.up,
         halfLength: (obs.length ?? 3.6) * 0.5,
         halfWidth: place.sample.width * 0.3,
-        boostAccel: obs.boostAccel ?? 10.5,
+        boostAccel: obs.boostAccel ?? CONVEYOR_PHYSICS_TUNING.defaultSpeedRumbleBoostAccel,
       });
     }
   }

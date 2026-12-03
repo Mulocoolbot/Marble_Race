@@ -1,0 +1,316 @@
+import type { LiveWeatherType } from './weatherSystem';
+
+/**
+ * Centralized Physics, Conveyor, Yellow Flag, Emergency Marble, Camera Director,
+ * and Visual FX Tuning constants for Marble GP.
+ *
+ * Keeping these critical parameters in one documented module allows deterministic
+ * pacing adjustments across all 70 tracks without hunting through engine files.
+ */
+
+export const WORLD_PHYSICS_TUNING = Object.freeze({
+  /** Downward gravitational acceleration (m/s^2) tuned for snappy 10-lap momentum without crest launches. */
+  gravityY: -16.0,
+  /** Fixed simulation step duration (seconds) — 60 Hz deterministic physics. */
+  fixedDt: 1 / 60,
+  /** Maximum continuous collision detection substeps to prevent high-speed tunneling. */
+  maxCcdSubsteps: 4,
+  /** Standard racing marble sphere radius (meters). */
+  marbleRadius: 0.22,
+  /** Standard racing marble mass (kg). */
+  marbleMass: 1.0,
+  /** Default marble surface friction against roadbed & guardrails. */
+  marbleFriction: 0.06,
+  /** Default marble bounciness on impact. */
+  marbleRestitution: 0.18,
+  /** Gentle linear damping so flat/gentle sectors carry momentum naturally. */
+  marbleLinearDamping: 0.008,
+  /** Gentle angular damping so rolling spin stays responsive. */
+  marbleAngularDamping: 0.01,
+  /** Default dry roadbed friction coefficient. */
+  roadbedDefaultFriction: 0.03,
+  /** Default roadbed restitution coefficient. */
+  roadbedRestitution: 0.12,
+  /** Guardrail friction coefficient to minimize wall-snagging. */
+  guardrailFriction: 0.03,
+  /** Guardrail restitution coefficient for crisp wall deflections. */
+  guardrailRestitution: 0.28,
+} as const);
+
+export const WEATHER_PHYSICS_TUNING = Object.freeze({
+  /** Track roadbed friction per normalized live weather condition. */
+  frictionByWeather: Object.freeze({
+    clear: 0.03,
+    rain: 0.012,
+    windy: 0.028,
+    storm: 0.01,
+  } as const satisfies Readonly<Record<LiveWeatherType, number>>),
+  /** Base lateral wind acceleration (m/s^2) during windy conditions. */
+  windyBaseAccel: 3.2,
+  /** Longitudinal Z-axis wind ratio during windy conditions. */
+  windyZRatio: 0.35,
+  /** Minimum storm crosswind amplitude (m/s^2). */
+  stormWindMinAmp: 2.8,
+  /** Additional storm crosswind scaling amplitude (m/s^2). */
+  stormWindScaleAmp: 4.4,
+  /** Longitudinal Z-axis wind ratio during storms. */
+  stormZRatio: 0.45,
+  /** Aerodynamic storm drag coefficient applied to marble velocity. */
+  stormDragCoeff: 0.08,
+  /** Storm severity threshold [0..1] that starts the Red Flag timer. */
+  stormRedFlagThreshold: 0.9,
+  /** Sustained extreme storm duration (seconds) before Red Flagging. */
+  stormRedFlagDurationSec: 8.0,
+  /** Ramp duration (seconds) for storm intensity escalation. */
+  stormRampDurationSec: 48.0,
+} as const);
+
+export const CONVEYOR_PHYSICS_TUNING = Object.freeze({
+  /** Global multiplier applied to per-track conveyor beltSpeed for brisk lap turnaround. */
+  beltSpeedMultiplier: 1.06,
+  /** Minimum entry-funnel forward speed (m/s) to feed marbles smoothly onto the belt. */
+  funnelMinSpeed: 5.2,
+  /** Proportional velocity assist gain inside the entry funnel. */
+  funnelBoostGain: 0.28,
+  /** Conveyor belt parallel speed tracking gain (1/s). */
+  beltTrackingGain: 9.0,
+  /** Light downward hold force rate (m/s^2) keeping lifted marbles seated on cleats. */
+  beltPressDownRate: 1.45,
+  /** Minimum exit-ramp release speed (m/s) toward the Start/Finish straight. */
+  exitMinSpeed: 5.8,
+  /** Proportional velocity assist gain on the exit drop ramp. */
+  exitBoostGain: 0.32,
+  /** Default acceleration (m/s^2) for speed_rumble boost strips. */
+  defaultSpeedRumbleBoostAccel: 10.5,
+  /** Pusher cleat surface friction. */
+  cleatFriction: 0.55,
+  /** Main inclined conveyor bed friction. */
+  beltFriction: 0.05,
+  /** Entry funnel plate friction. */
+  funnelFriction: 0.03,
+  /** Covered exit drop ramp friction. */
+  exitRampFriction: 0.04,
+  /** Conveyor side-wall friction. */
+  wallFriction: 0.01,
+} as const);
+
+export const YELLOW_FLAG_TUNING = Object.freeze({
+  /** Initial race launch grace period (seconds) before stuck detection activates. */
+  graceStartSec: 2.0,
+  /** Speed threshold (m/s) below which a marble is considered stalled. */
+  stuckSpeedThreshold: 0.35,
+  /** Continuous stall duration (seconds) required to confirm a Yellow Flag incident. */
+  stuckConfirmSec: 3.5,
+  /** Rolling progress observation window (seconds). */
+  progressWindowSec: 3.0,
+  /** Minimum distance gain (meters) over the window before marking stalled. */
+  progressWindowMinGainM: 0.4,
+  /** Minimum distance gain (meters) over the window to slide the observation anchor. */
+  progressWindowResetGainM: 0.45,
+  /** Distance gained (meters) after being stuck to clear Yellow Flag status. */
+  rescueDistanceM: 1.6,
+  /** Minimum speed (m/s) required alongside rescueDistanceM to clear Yellow Flag. */
+  rescueMinSpeed: 1.0,
+  /** Grace period (seconds) during 1-lap Qualifying before stuck DNF checks begin. */
+  qualifyingStuckGraceSec: 4.0,
+  /** Continuous stall duration (seconds) in Qualifying before marking qualifying DNF. */
+  qualifyingStuckConfirmSec: 8.0,
+  /** Simultaneous stuck marble count triggering a Mass Crash Red Flag. */
+  massCrashStuckThreshold: 4,
+  /** Minimum delta-V (m/s) to emit collision spark FX & impact telemetry. */
+  impactSparkThresholdDv: 3.8,
+  /** Minimum delta-V (m/s) to notify Camera Director of a heavy crash incident. */
+  incidentCollisionReplayDv: 8.2,
+} as const);
+
+export const EMERGENCY_MARBLE_TUNING = Object.freeze({
+  /** Size multiplier relative to standard racing MARBLE_RADIUS. */
+  radiusMultiplier: 1.12,
+  /** Heavier dynamic mass (kg) for decisive pure-physics rescue nudges. */
+  mass: 1.85,
+  /** Low rolling friction so the Emergency Marble maintains momentum. */
+  friction: 0.035,
+  /** Crisp restitution for effective momentum transfer on contact. */
+  restitution: 0.48,
+  /** Normalized spline offset upstream of the stalled marble. */
+  upstreamOffsetT: 0.045,
+  /** Minimum normalized spline t spawn coordinate. */
+  minSpawnT: 0.01,
+  /** Vertical clearance above track normal when spawning upstream. */
+  dropHeightOffset: 0.32,
+  /** Pure-physics forward launch speed (m/s) applied via tangential impulse at spawn. */
+  spawnForwardSpeed: 5.6,
+  /** Lateral jitter step (meters) across consecutive respawns to avoid identical misses. */
+  lateralJitterStep: 0.08,
+  /** Speed threshold (m/s) below which the Emergency Marble itself counts as stalled. */
+  stuckSpeedThreshold: 0.3,
+  /** Duration (seconds) before a stalled Emergency Marble safely respawns upstream. */
+  stuckRespawnSec: 3.5,
+  /** Minimum age (seconds) before checking if Emergency Marble overshot its target. */
+  passedTargetMinAgeSec: 3.0,
+  /** Vertical drop threshold (meters) indicating overshoot past the target. */
+  passedTargetDropY: 2.2,
+  /** Horizontal distance threshold (meters) indicating overshoot past the target. */
+  passedTargetDistXZ: 12.0,
+  /** Respawn cooldown (seconds) after Emergency Marble goes out-of-bounds. */
+  oobRespawnCooldownSec: 0.5,
+  /** Respawn cooldown (seconds) after Emergency Marble stalls or overshoots. */
+  stuckRespawnCooldownSec: 1.25,
+} as const);
+
+export const CAMERA_DIRECTOR_TUNING = Object.freeze({
+  /** Minimum hold time (seconds) before routine broadcast cuts. */
+  minCutCooldownSec: 4.5,
+  /** Maximum hold duration (seconds) for onboard/trackside shots before returning to base. */
+  maxShotHoldSec: 6.8,
+  /** Minimum hold duration (seconds) for tight top-5 duel coverage. */
+  duelHoldMinSec: 4.2,
+  /** Maximum hold duration (seconds) for tight top-5 duel coverage. */
+  duelHoldMaxSec: 5.8,
+  /** Gap threshold (seconds) among top 5 active racers to trigger duel coverage. */
+  duelGapThresholdSec: 0.4,
+  /** Interval (seconds) between periodic grandstand/drone cutaways. */
+  cutawayIntervalSec: 11.5,
+  /** Hold duration (seconds) for grandstand/drone cutaway shots. */
+  cutawayHoldSec: 4.8,
+  /** Cooldown (seconds) between automatic incident replay interruptions. */
+  incidentReplayCooldownSec: 10.0,
+  /** Cooldown (seconds) for direct CameraManager auto-replay fallback. */
+  autoReplayCooldownSec: 12.0,
+  /** Playback speed multiplier during Instant Replay. */
+  replayPlaybackSpeed: 0.6,
+  /** Minimum dwell time (seconds) on a trackside camera mount before switching. */
+  tracksideMinDwellSec: 2.2,
+  /** Minimum dwell time (seconds) on a grandstand spectator bay before switching. */
+  spectatorMinDwellSec: 4.0,
+} as const);
+
+export const VISUAL_FX_TUNING = Object.freeze({
+  /** Pre-allocated spark particle pool capacity (zero GC allocation per frame). */
+  sparkPoolSize: 160,
+  /** Minimum spark particles spawned for a threshold impact. */
+  sparksPerImpactMin: 6,
+  /** Maximum spark particles spawned for a high-energy impact. */
+  sparksPerImpactMax: 16,
+  /** Minimum impact delta-V (m/s) required to spawn collision sparks. */
+  sparkImpactDvMin: 3.8,
+  /** High-energy impact delta-V (m/s) mapping to maximum spark burst count. */
+  sparkImpactDvHigh: 10.5,
+  /** Spark particle lifetime (seconds). */
+  sparkLifetimeSec: 0.38,
+  /** Spark ballistic downward gravity (m/s^2). */
+  sparkGravityY: -14.0,
+  /** Spark velocity air drag factor (1/s). */
+  sparkDrag: 1.6,
+  /** Spark point sprite size (world units). */
+  sparkSize: 0.24,
+  /** Marble speed (m/s) above which high-speed steep-descent trails appear. */
+  trailSpeedThreshold: 11.5,
+  /** Minimum speed (m/s) for the Fastest Lap holder to display their purple-accented trail. */
+  trailFastestLapMinSpeed: 4.2,
+  /** Number of ribbon history segments pre-allocated per marble trail. */
+  trailSegments: 14,
+  /** Base ribbon half-width (meters) for high-speed trails. */
+  trailBaseWidth: 0.14,
+  /** Wider ribbon half-width (meters) for the Fastest Lap holder. */
+  trailFastestLapWidth: 0.19,
+  /** Sampling interval (seconds) between ribbon history points. */
+  trailSampleIntervalSec: 0.018,
+  /** Distance threshold (meters) triggering an instant trail reset (e.g., grid warp). */
+  trailTeleportResetDist: 4.0,
+  /** Peak trail opacity/intensity scalar. */
+  trailMaxOpacity: 0.55,
+} as const);
+
+export const RACE_PACING_TUNING = Object.freeze({
+  /** Default lap count for Championship main races. */
+  defaultTotalLaps: 10,
+  /** Default Track Intro flyover duration (seconds). */
+  trackIntroDurationSec: 9.0,
+  /** Default Lights-Out grid countdown duration (seconds). */
+  gridCountdownSec: 3.0,
+  /** Maximum qualifying sprint timeout (seconds). */
+  qualifyingTimeoutSec: 70.0,
+  /** Grace window (seconds) after first qualifier finishes 1 lap. */
+  qualifyingFinishGraceSec: 18.0,
+  /** Grace window (seconds) after race leader crosses the finish line. */
+  finishGraceSec: 20.0,
+  /** Distance bucket resolution (meters) for smooth leader timestamp gaps. */
+  timeBucketStepM: 2.0,
+  /** Distance margin (meters) for immediate leaderboard overtake swap. */
+  rankHysteresisMeters: 0.35,
+  /** Minimum lead hold duration (seconds) for marginal overtakes (< margin). */
+  rankHysteresisSec: 0.12,
+} as const);
+
+export const PHYSICS_TUNING = Object.freeze({
+  world: WORLD_PHYSICS_TUNING,
+  weather: WEATHER_PHYSICS_TUNING,
+  conveyor: CONVEYOR_PHYSICS_TUNING,
+  yellowFlag: YELLOW_FLAG_TUNING,
+  emergencyMarble: EMERGENCY_MARBLE_TUNING,
+  cameraDirector: CAMERA_DIRECTOR_TUNING,
+  visualFx: VISUAL_FX_TUNING,
+  racePacing: RACE_PACING_TUNING,
+} as const);
+
+/**
+ * Returns the configured roadbed friction for a live weather condition.
+ */
+export function getWeatherFriction(weather: LiveWeatherType): number {
+  return WEATHER_PHYSICS_TUNING.frictionByWeather[weather];
+}
+
+/**
+ * Computes the pure-physics tangential launch impulse (N*s) for the Emergency Marble.
+ */
+export function computeEmergencySpawnImpulse(mass: number = EMERGENCY_MARBLE_TUNING.mass): number {
+  return mass * EMERGENCY_MARBLE_TUNING.spawnForwardSpeed;
+}
+
+/**
+ * Verifies critical invariants across all tuning groups so regressions fail fast in unit tests.
+ */
+export function validatePhysicsTuning(): {
+  readonly valid: boolean;
+  readonly issues: readonly string[];
+} {
+  const issues: string[] = [];
+
+  if (!(WORLD_PHYSICS_TUNING.gravityY < 0)) {
+    issues.push('WORLD_PHYSICS_TUNING.gravityY must be negative.');
+  }
+  if (!(WORLD_PHYSICS_TUNING.fixedDt > 0)) {
+    issues.push('WORLD_PHYSICS_TUNING.fixedDt must be positive.');
+  }
+  if (WORLD_PHYSICS_TUNING.maxCcdSubsteps < 4) {
+    issues.push('WORLD_PHYSICS_TUNING.maxCcdSubsteps must be >= 4 to prevent tunneling.');
+  }
+  const { clear, rain, storm } = WEATHER_PHYSICS_TUNING.frictionByWeather;
+  if (!(storm <= rain && rain < clear)) {
+    issues.push('Weather friction ordering must satisfy storm <= rain < clear.');
+  }
+  if (CONVEYOR_PHYSICS_TUNING.beltSpeedMultiplier < 1.0) {
+    issues.push('CONVEYOR_PHYSICS_TUNING.beltSpeedMultiplier must be >= 1.0.');
+  }
+  if (!(EMERGENCY_MARBLE_TUNING.spawnForwardSpeed > 0)) {
+    issues.push('EMERGENCY_MARBLE_TUNING.spawnForwardSpeed must be positive.');
+  }
+  if (!(CAMERA_DIRECTOR_TUNING.minCutCooldownSec > 0)) {
+    issues.push('CAMERA_DIRECTOR_TUNING.minCutCooldownSec must be positive.');
+  }
+  if (!(CAMERA_DIRECTOR_TUNING.duelHoldMinSec < CAMERA_DIRECTOR_TUNING.duelHoldMaxSec)) {
+    issues.push('CAMERA_DIRECTOR_TUNING.duelHoldMinSec must be < duelHoldMaxSec.');
+  }
+  if (!(VISUAL_FX_TUNING.sparkPoolSize > 0)) {
+    issues.push('VISUAL_FX_TUNING.sparkPoolSize must be positive.');
+  }
+  if (VISUAL_FX_TUNING.trailSegments < 4) {
+    issues.push('VISUAL_FX_TUNING.trailSegments must be >= 4.');
+  }
+
+  return {
+    valid: issues.length === 0,
+    issues,
+  };
+}

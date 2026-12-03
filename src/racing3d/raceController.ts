@@ -17,6 +17,12 @@ import type {
   RedFlagReason,
 } from '../types/tournament';
 import {
+  computeEmergencySpawnImpulse,
+  EMERGENCY_MARBLE_TUNING,
+  RACE_PACING_TUNING,
+  YELLOW_FLAG_TUNING,
+} from './physicsTuning';
+import {
   buildTrackPhysics,
   createMarbleRigidBody,
   createPhysicsWorld,
@@ -232,10 +238,10 @@ interface LoopMetrics {
   readonly totalLoopLength: number;
 }
 
-const EMERGENCY_RADIUS = MARBLE_RADIUS * 1.12;
-const TIME_BUCKET_STEP_M = 2.0;
-const RANK_HYSTERESIS_METERS = 0.35;
-const RANK_HYSTERESIS_SEC = 0.12;
+const EMERGENCY_RADIUS = MARBLE_RADIUS * EMERGENCY_MARBLE_TUNING.radiusMultiplier;
+const TIME_BUCKET_STEP_M = RACE_PACING_TUNING.timeBucketStepM;
+const RANK_HYSTERESIS_METERS = RACE_PACING_TUNING.rankHysteresisMeters;
+const RANK_HYSTERESIS_SEC = RACE_PACING_TUNING.rankHysteresisSec;
 
 function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
@@ -485,14 +491,14 @@ export function createRaceSimulationController(
   }
 
   const gridSize = config.gridSize ?? participantCodes.length;
-  const totalLaps = config.totalLaps ?? 10;
+  const totalLaps = config.totalLaps ?? RACE_PACING_TUNING.defaultTotalLaps;
   const weather = normalizeLiveWeather(config.weather);
   const scenario: RaceScenario = config.scenario ?? 'normal';
-  const gridCountdownSec = config.gridCountdownSec ?? 3.0;
-  const qualifyingTimeoutSec = config.qualifyingTimeoutSec ?? 70.0;
-  const finishGraceSec = config.finishGraceSec ?? 20.0;
-  const stuckSpeedThreshold = config.stuckSpeedThreshold ?? 0.35;
-  const stuckConfirmSec = config.stuckConfirmSec ?? 3.5;
+  const gridCountdownSec = config.gridCountdownSec ?? RACE_PACING_TUNING.gridCountdownSec;
+  const qualifyingTimeoutSec = config.qualifyingTimeoutSec ?? RACE_PACING_TUNING.qualifyingTimeoutSec;
+  const finishGraceSec = config.finishGraceSec ?? RACE_PACING_TUNING.finishGraceSec;
+  const stuckSpeedThreshold = config.stuckSpeedThreshold ?? YELLOW_FLAG_TUNING.stuckSpeedThreshold;
+  const stuckConfirmSec = config.stuckConfirmSec ?? YELLOW_FLAG_TUNING.stuckConfirmSec;
   const massCrashDnfThreshold =
     config.massCrashDnfThreshold ??
     (participantCodes.length >= 12
@@ -514,7 +520,7 @@ export function createRaceSimulationController(
   let flagStatus: RaceFlagStatus = 'GREEN';
   let raceClockSec = 0;
   let phaseClockSec = 0;
-  let trackIntroDurationSec = 9.0;
+  let trackIntroDurationSec: number = RACE_PACING_TUNING.trackIntroDurationSec;
   let countdownSec = gridCountdownSec;
   let qualifyingGrid: CountryCode[] = [...participantCodes];
   let redFlagReason: RedFlagReason | null = null;
@@ -554,7 +560,7 @@ export function createRaceSimulationController(
       vel[2] - rt.prevVel[2],
     );
     rt.prevVel = vel;
-    if (dv >= 3.8 && pendingImpacts.length < 12 && !trackPhysics.isMarbleInConveyorZone(pos)) {
+    if (dv >= YELLOW_FLAG_TUNING.impactSparkThresholdDv && pendingImpacts.length < 12 && !trackPhysics.isMarbleInConveyorZone(pos)) {
       pendingImpacts.push({
         code: rt.code,
         position: pos,
@@ -973,7 +979,12 @@ export function createRaceSimulationController(
   const spawnEmergencyMarbleAboveIncident = (target: MarbleRuntime): void => {
     despawnEmergencyMarble();
     const spawnT =
-      target.stuckAtT < 0.03 ? 0.006 : Math.max(0.01, target.stuckAtT - 0.045);
+      target.stuckAtT < 0.03
+        ? 0.006
+        : Math.max(
+            EMERGENCY_MARBLE_TUNING.minSpawnT,
+            target.stuckAtT - EMERGENCY_MARBLE_TUNING.upstreamOffsetT,
+          );
     const sp = samplePointAtT(sampled, spawnT);
     const targetSample = samplePointAtT(sampled, target.stuckAtT);
     const targetPos = target.lastPos;
@@ -984,9 +995,9 @@ export function createRaceSimulationController(
       relX * targetSample.right[0] +
       relY * targetSample.right[1] +
       relZ * targetSample.right[2];
-    const jitter = ((emergencyRespawnCount % 3) - 1) * 0.08;
+    const jitter = ((emergencyRespawnCount % 3) - 1) * EMERGENCY_MARBLE_TUNING.lateralJitterStep;
     const clampedLat = clamp(targetLat + jitter, -sp.width * 0.34, sp.width * 0.34);
-    const dropHeight = EMERGENCY_RADIUS + 0.35;
+    const dropHeight = EMERGENCY_RADIUS + EMERGENCY_MARBLE_TUNING.dropHeightOffset;
 
     const spawnPos: Vec3Tuple = [
       sp.position[0] + sp.right[0] * clampedLat + sp.up[0] * dropHeight,
@@ -996,10 +1007,19 @@ export function createRaceSimulationController(
 
     emergencyBody = createMarbleRigidBody(RAPIER, world, spawnPos, {
       radius: EMERGENCY_RADIUS,
-      mass: 1.65,
-      friction: 0.04,
-      restitution: 0.42,
+      mass: EMERGENCY_MARBLE_TUNING.mass,
+      friction: EMERGENCY_MARBLE_TUNING.friction,
+      restitution: EMERGENCY_MARBLE_TUNING.restitution,
     });
+    const launchImpulse = computeEmergencySpawnImpulse(EMERGENCY_MARBLE_TUNING.mass);
+    emergencyBody.applyImpulse(
+      {
+        x: sp.tangent[0] * launchImpulse,
+        y: sp.tangent[1] * launchImpulse,
+        z: sp.tangent[2] * launchImpulse,
+      },
+      true,
+    );
     emergencyTargetCode = target.code;
     emergencyStuckTimerSec = 0;
     emergencySpawnTimeSec = raceClockSec;
@@ -1125,11 +1145,14 @@ export function createRaceSimulationController(
       recordImpactIfSignificant(rt, pos, velTuple, phaseClockSec);
 
       // Mark qualifying stuck DNF so qualifying never stalls indefinitely
-      if (phaseClockSec >= 4.0 && !trackPhysics.isMarbleInConveyorZone(pos)) {
+      if (
+        phaseClockSec >= YELLOW_FLAG_TUNING.qualifyingStuckGraceSec &&
+        !trackPhysics.isMarbleInConveyorZone(pos)
+      ) {
         const speed = Math.hypot(v.x, v.y, v.z);
         if (speed < stuckSpeedThreshold) {
           rt.stuckTimerSec += dt;
-          if (rt.stuckTimerSec >= 8.0) {
+          if (rt.stuckTimerSec >= YELLOW_FLAG_TUNING.qualifyingStuckConfirmSec) {
             rt.qualifyingDnf = true;
             rt.status = 'dnf';
             world.removeRigidBody(rt.body);
@@ -1149,13 +1172,13 @@ export function createRaceSimulationController(
     ).length;
 
     if (finishedCount > 0 && activeUnfinished.length > 0 && qualifyingGraceStartSec === null) {
-      // Wait for others up to 14s after the first finisher finishes 1 lap
+      // Wait for others up to qualifyingFinishGraceSec after the first finisher finishes 1 lap
       qualifyingGraceStartSec = phaseClockSec;
     }
 
     const graceExpired =
       qualifyingGraceStartSec !== null &&
-      phaseClockSec - qualifyingGraceStartSec >= 18.0 &&
+      phaseClockSec - qualifyingGraceStartSec >= RACE_PACING_TUNING.qualifyingFinishGraceSec &&
       finishedCount >= Math.max(1, Math.floor(participantCodes.length * 0.5));
 
     if (
@@ -1250,9 +1273,12 @@ export function createRaceSimulationController(
         }
         rt.progressWindowStartSec = raceClockSec;
         rt.progressWindowStartM = rt.progressM;
-      } else if (raceClockSec >= 2.0) {
+      } else if (raceClockSec >= YELLOW_FLAG_TUNING.graceStartSec) {
         if (rt.isStuck) {
-          if (rt.progressM - rt.stuckStartProgressM >= 1.6 && speed >= 1.0) {
+          if (
+            rt.progressM - rt.stuckStartProgressM >= YELLOW_FLAG_TUNING.rescueDistanceM &&
+            speed >= YELLOW_FLAG_TUNING.rescueMinSpeed
+          ) {
             rt.isStuck = false;
             rt.stuckTimerSec = 0;
             rt.referenceAheadCode = null;
@@ -1260,16 +1286,20 @@ export function createRaceSimulationController(
             rt.progressWindowStartM = rt.progressM;
           }
         } else {
-          if (raceClockSec - rt.progressWindowStartSec >= 3.0) {
+          if (raceClockSec - rt.progressWindowStartSec >= YELLOW_FLAG_TUNING.progressWindowSec) {
             const gained = rt.progressM - rt.progressWindowStartM;
-            if (gained >= 0.45 && speed >= stuckSpeedThreshold) {
+            if (
+              gained >= YELLOW_FLAG_TUNING.progressWindowResetGainM &&
+              speed >= stuckSpeedThreshold
+            ) {
               rt.progressWindowStartSec = raceClockSec;
               rt.progressWindowStartM = rt.progressM;
             }
           }
           const windowElapsed = raceClockSec - rt.progressWindowStartSec;
           const windowStalled =
-            windowElapsed >= 3.0 && rt.progressM - rt.progressWindowStartM < 0.4;
+            windowElapsed >= YELLOW_FLAG_TUNING.progressWindowSec &&
+            rt.progressM - rt.progressWindowStartM < YELLOW_FLAG_TUNING.progressWindowMinGainM;
           if (speed < stuckSpeedThreshold || windowStalled) {
             rt.stuckTimerSec += dt;
             if (rt.stuckTimerSec >= stuckConfirmSec) {
@@ -1329,29 +1359,35 @@ export function createRaceSimulationController(
         const emSpeed = Math.hypot(emV.x, emV.y, emV.z);
         const emOob = trackPhysics.isOutOfBounds(emPos);
 
-        if (emSpeed < 0.3 && !trackPhysics.isMarbleInConveyorZone(emPos)) {
+        if (
+          emSpeed < EMERGENCY_MARBLE_TUNING.stuckSpeedThreshold &&
+          !trackPhysics.isMarbleInConveyorZone(emPos)
+        ) {
           emergencyStuckTimerSec += dt;
         } else {
           emergencyStuckTimerSec = 0;
         }
 
         const passedTargetWithoutRescue =
-          raceClockSec - emergencySpawnTimeSec >= 3.0 &&
-          emPos[1] < primaryTarget.lastPos[1] - 2.2 &&
+          raceClockSec - emergencySpawnTimeSec >= EMERGENCY_MARBLE_TUNING.passedTargetMinAgeSec &&
+          emPos[1] < primaryTarget.lastPos[1] - EMERGENCY_MARBLE_TUNING.passedTargetDropY &&
           Math.hypot(
             emPos[0] - primaryTarget.lastPos[0],
             emPos[2] - primaryTarget.lastPos[2],
-          ) > 12.0;
+          ) > EMERGENCY_MARBLE_TUNING.passedTargetDistXZ;
 
         if (emOob) {
           // Immediate safe respawn upstream when Emergency Marble goes OOB during active Yellow Flag
           emergencyRespawnCount += 1;
-          emergencySpawnCooldownSec = 0.5;
+          emergencySpawnCooldownSec = EMERGENCY_MARBLE_TUNING.oobRespawnCooldownSec;
           spawnEmergencyMarbleAboveIncident(primaryTarget);
-        } else if (emergencyStuckTimerSec >= 3.5 || passedTargetWithoutRescue) {
+        } else if (
+          emergencyStuckTimerSec >= EMERGENCY_MARBLE_TUNING.stuckRespawnSec ||
+          passedTargetWithoutRescue
+        ) {
           if (emergencySpawnCooldownSec <= 0) {
             emergencyRespawnCount += 1;
-            emergencySpawnCooldownSec = 1.25;
+            emergencySpawnCooldownSec = EMERGENCY_MARBLE_TUNING.stuckRespawnCooldownSec;
             spawnEmergencyMarbleAboveIncident(primaryTarget);
           }
         }
@@ -1420,7 +1456,11 @@ export function createRaceSimulationController(
 
     const dnfCount = sortedNow.filter((r) => r.status === 'dnf').length;
     const onlyOneLeft = participantCodes.length > 1 && activeRacers.length <= 1;
-    if (dnfCount >= massCrashDnfThreshold || stuckList.length >= 4 || onlyOneLeft) {
+    if (
+      dnfCount >= massCrashDnfThreshold ||
+      stuckList.length >= YELLOW_FLAG_TUNING.massCrashStuckThreshold ||
+      onlyOneLeft
+    ) {
       triggerRedFlag('mass_crash');
       return syncState;
     }
@@ -1472,7 +1512,7 @@ export function createRaceSimulationController(
     loopLengthM: metrics.totalLoopLength,
     weather,
 
-    startTrackIntro(durationSec = 9.0) {
+    startTrackIntro(durationSec = RACE_PACING_TUNING.trackIntroDurationSec) {
       clearMarbleBodies();
       despawnEmergencyMarble();
       phase = 'TRACK_INTRO';

@@ -111,16 +111,16 @@ export const StandingsTable = memo(function StandingsTable({
       aria-label={`${displayLabel} Standings`}
       className="flex flex-col overflow-hidden rounded-2xl border border-[#242A36] bg-[#11141B]"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#242A36] bg-[#0D1016] px-5 py-4">
-        <div>
-          <h3 className="text-base font-extrabold italic tracking-tight text-[#F4F6FA]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#242A36] bg-[#0D1016] px-4 py-3 sm:px-5 sm:py-4">
+        <div className="min-w-0">
+          <h3 className="truncate text-base font-extrabold italic tracking-tight text-[#F4F6FA]">
             {displayLabel}
           </h3>
           <p className="text-xs text-[#9BA5B7]">
             {subtitle ?? `${standing.participantCodes.length} Entries`}
           </p>
         </div>
-        <span className="tabular-nums rounded-lg border border-[#2C3342] bg-[#171B24] px-2.5 py-1 text-xs font-bold text-[#F4F6FA]">
+        <span className="tabular-nums shrink-0 rounded-lg border border-[#2C3342] bg-[#171B24] px-2.5 py-1 text-xs font-bold text-[#F4F6FA]">
           {standing.completedRaces} / {standing.totalRaces} Races
         </span>
       </div>
@@ -131,31 +131,31 @@ export const StandingsTable = memo(function StandingsTable({
         </div>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-sm">
+          <table className="w-full border-collapse text-left text-xs sm:text-sm">
             <thead>
-              <tr className="border-b border-[#242A36] bg-[#0D1016] text-xs font-bold uppercase tracking-wider text-[#9BA5B7]">
-                <th scope="col" className="px-3 py-2.5">
+              <tr className="border-b border-[#242A36] bg-[#0D1016] text-[11px] font-bold uppercase tracking-wider text-[#9BA5B7] sm:text-xs">
+                <th scope="col" className="px-2 py-2 sm:px-3 sm:py-2.5">
                   #
                 </th>
-                <th scope="col" className="px-3 py-2.5">
+                <th scope="col" className="px-2 py-2 sm:px-3 sm:py-2.5">
                   Country
                 </th>
-                <th scope="col" className="px-3 py-2.5 text-right">
+                <th scope="col" className="px-2 py-2 text-right sm:px-3 sm:py-2.5">
                   Pts
                 </th>
-                <th scope="col" className="px-3 py-2.5 text-right">
+                <th scope="col" className="hidden px-2 py-2 text-right sm:table-cell sm:px-3 sm:py-2.5">
                   Races
                 </th>
-                <th scope="col" className="px-3 py-2.5 text-right">
+                <th scope="col" className="px-2 py-2 text-right sm:px-3 sm:py-2.5">
                   Wins
                 </th>
-                <th scope="col" className="px-3 py-2.5 text-right">
+                <th scope="col" className="px-2 py-2 text-right sm:px-3 sm:py-2.5">
                   FL
                 </th>
-                <th scope="col" className="px-3 py-2.5 text-right">
+                <th scope="col" className="hidden px-2 py-2 text-right sm:table-cell sm:px-3 sm:py-2.5">
                   DNF
                 </th>
-                <th scope="col" className="px-3 py-2.5 text-right">
+                <th scope="col" className="px-2 py-2 text-right sm:px-3 sm:py-2.5">
                   Zone
                 </th>
               </tr>
@@ -183,11 +183,11 @@ export const StandingsTable = memo(function StandingsTable({
 
                 return (
                   <tr key={row.countryCode} className={zoneMeta.rowClass}>
-                    <td className="tabular-nums px-3 py-2.5 font-bold text-[#F4F6FA]">
+                    <td className="tabular-nums px-2 py-2 font-bold text-[#F4F6FA] sm:px-3 sm:py-2.5">
                       {row.rank}
                     </td>
-                    <td className="px-3 py-2.5">
-                      <div className="flex items-center gap-2.5">
+                    <td className="px-2 py-2 sm:px-3 sm:py-2.5">
+                      <div className="flex items-center gap-2 sm:gap-2.5">
                         <MarbleSwatch
                           colors={colors}
                           label={countryName}
@@ -195,7 +195,7 @@ export const StandingsTable = memo(function StandingsTable({
                           pattern={country?.marblePattern}
                           size={24}
                         />
-                        <div className="min-w-0">
+                        <div className="min-w-0 max-w-[140px] sm:max-w-none">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="truncate font-semibold text-[#F4F6FA]">
                               {countryName}
@@ -215,24 +215,24 @@ export const StandingsTable = memo(function StandingsTable({
                         </div>
                       </div>
                     </td>
-                    <td className="tabular-nums px-3 py-2.5 text-right font-extrabold text-[#F4F6FA]">
+                    <td className="tabular-nums px-2 py-2 text-right font-extrabold text-[#F4F6FA] sm:px-3 sm:py-2.5">
                       {formatPoints(row.points)}
                     </td>
-                    <td className="tabular-nums px-3 py-2.5 text-right text-[#9BA5B7]">
+                    <td className="tabular-nums hidden px-2 py-2 text-right text-[#9BA5B7] sm:table-cell sm:px-3 sm:py-2.5">
                       {row.racesCompleted}
                     </td>
-                    <td className="tabular-nums px-3 py-2.5 text-right text-[#9BA5B7]">
+                    <td className="tabular-nums px-2 py-2 text-right text-[#9BA5B7] sm:px-3 sm:py-2.5">
                       {row.wins}
                     </td>
-                    <td className="tabular-nums px-3 py-2.5 text-right text-[#9BA5B7]">
+                    <td className="tabular-nums px-2 py-2 text-right text-[#9BA5B7] sm:px-3 sm:py-2.5">
                       {row.fastestLaps}
                     </td>
-                    <td className="tabular-nums px-3 py-2.5 text-right text-[#9BA5B7]">
+                    <td className="tabular-nums hidden px-2 py-2 text-right text-[#9BA5B7] sm:table-cell sm:px-3 sm:py-2.5">
                       {row.dnfCount}
                     </td>
-                    <td className="px-3 py-2.5 text-right">
+                    <td className="px-2 py-2 text-right sm:px-3 sm:py-2.5">
                       <span
-                        className={`inline-block whitespace-nowrap rounded-lg px-2 py-0.5 text-xs font-semibold ${zoneMeta.badgeClass}`}
+                        className={`inline-block whitespace-nowrap rounded-lg px-2 py-0.5 text-[11px] font-semibold sm:text-xs ${zoneMeta.badgeClass}`}
                       >
                         {zoneMeta.label}
                       </span>

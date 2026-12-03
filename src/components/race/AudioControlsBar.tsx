@@ -28,7 +28,7 @@ export function AudioControlsBar({
   const { volumes, muted } = audio;
 
   return (
-    <div className="relative flex items-center gap-1.5">
+    <div className="relative flex flex-wrap items-center gap-1.5">
       <button
         type="button"
         onClick={onToggleMute}
@@ -82,7 +82,7 @@ export function AudioControlsBar({
         <div
           role="dialog"
           aria-label="Broadcast Audio Mixer"
-          className="mgp-broadcast-bar absolute bottom-14 right-0 z-30 w-72 space-y-3 rounded-2xl border border-[#343D4E] bg-[#11141B] p-4 shadow-2xl"
+          className="mgp-broadcast-bar absolute bottom-14 left-0 z-30 w-[min(18rem,calc(100vw-2rem))] space-y-3 rounded-2xl border border-[#343D4E] bg-[#11141B] p-4 shadow-2xl sm:right-0 sm:left-auto"
         >
           <div className="flex items-center justify-between">
             <h4 className="text-xs font-extrabold uppercase tracking-[0.14em] text-[#F4F6FA]">
