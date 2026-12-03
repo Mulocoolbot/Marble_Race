@@ -3,6 +3,7 @@ import { generateRegionalGroupDraw } from '../../engine/draw';
 import { createLive3DRaceAdapter } from '../../engine/raceAdapter';
 import { createInitialSeason, recordRaceResult } from '../../engine/seasonManager';
 import { getTrackForRace } from '../../racing3d/tracks';
+import { pickWeightedRandomWeather } from '../../racing3d/weatherWeights';
 import { mapFirestoreErrorMessage } from '../../services/saveSlotService';
 import type { HallOfFameData, TrackRecordBreakResult } from '../../types/career';
 import { RaceResultInputSchema } from '../../types/schemas';
@@ -524,7 +525,7 @@ export function createSeasonSlice(
         totalLaps: 10,
         scenario: options.scenario ?? 'normal',
         ...(nextRace.trackId ? { trackId: nextRace.trackId } : {}),
-        weather: options.weather ?? nextRace.weather ?? 'clear',
+        weather: options.weather ?? nextRace.weather ?? pickWeightedRandomWeather(),
         racerRoster: activeSeason.racerRoster,
         seed: `${activeSeason.seasonId}:${nextRace.id}`,
       };

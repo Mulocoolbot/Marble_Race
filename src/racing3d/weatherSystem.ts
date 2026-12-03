@@ -1,13 +1,27 @@
 import type RAPIER_NS from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
-import type { RaceWeather } from '../types/tournament';
 import { getWeatherFriction, WEATHER_PHYSICS_TUNING } from './physicsTuning';
 import type { StadiumThemeConfig } from './stadiumThemes';
 import type { BuiltTrackPhysics } from './trackBuilder';
 import type { SampledTrackData, TrackBounds, Vec3Tuple } from './trackTypes';
 
-export const LIVE_WEATHERS = ['clear', 'rain', 'windy', 'storm'] as const;
-export type LiveWeatherType = (typeof LIVE_WEATHERS)[number];
+import {
+  LIVE_WEATHERS,
+  LIVE_WEATHER_WEIGHTS,
+  WEIGHTED_LIVE_WEATHERS,
+  normalizeLiveWeather,
+  pickWeightedRandomWeather,
+  type LiveWeatherType,
+} from './weatherWeights';
+
+export {
+  LIVE_WEATHERS,
+  LIVE_WEATHER_WEIGHTS,
+  WEIGHTED_LIVE_WEATHERS,
+  normalizeLiveWeather,
+  pickWeightedRandomWeather,
+  type LiveWeatherType,
+};
 
 export interface WeatherPhysicsState {
   readonly weather: LiveWeatherType;
@@ -53,16 +67,6 @@ export interface WeatherVisualController {
   update(dt: number, state: WeatherPhysicsState): void;
   getAtmosphereOverrides(state: WeatherPhysicsState): WeatherAtmosphereOverrides;
   dispose(): void;
-}
-
-export function normalizeLiveWeather(weather?: RaceWeather): LiveWeatherType {
-  if (!weather || weather === 'cloudy') {
-    return 'clear';
-  }
-  if (weather === 'heavy_rain') {
-    return 'rain';
-  }
-  return weather;
 }
 
 function hashSeedPhase(seed: string): number {

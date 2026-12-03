@@ -24,7 +24,11 @@ import { HomePage } from './pages/HomePage';
 import { MainMenuPage } from './pages/MainMenuPage';
 import { SlotSelectPage } from './pages/SlotSelectPage';
 import { getTrackForRace } from './racing3d/tracks';
-import type { LiveWeatherType } from './racing3d/weatherSystem';
+import {
+  normalizeLiveWeather,
+  pickWeightedRandomWeather,
+  type LiveWeatherType,
+} from './racing3d/weatherWeights';
 import type { GameView } from './store/types';
 import {
   useAuthSlice,
@@ -79,7 +83,6 @@ export function App() {
   const [selectedRegion, setSelectedRegion] = useState<'all' | RegionId>('all');
   const [query, setQuery] = useState('');
   const [isRevalidating, setIsRevalidating] = useState(false);
-  const [hallOfFameReturnView, setHallOfFameReturnView] = useState<'main_menu' | 'championship_hub'>('main_menu');
   const [pendingOpening, setPendingOpening] = useState<{
     readonly slotId: SaveSlotId;
     readonly seasonName: string;
@@ -210,13 +213,7 @@ export function App() {
       ) {
         storeState.cancelPendingDraw();
       } else if (storeState.currentView === 'hall_of_fame') {
-        const target =
-          hallOfFameReturnView === 'championship_hub' &&
-          storeState.activeSeason &&
-          storeState.activeSlotId
-            ? 'championship_hub'
-            : 'main_menu';
-        storeState.navigateTo(target);
+        storeState.navigateTo('main_menu');
       } else if (
         storeState.currentView === 'slots' ||
         storeState.currentView === 'countries'
@@ -231,7 +228,7 @@ export function App() {
     return () => {
       window.removeEventListener('popstate', handlePopState);
     };
-  }, [anthemEngine, broadcastFlow.kind, hallOfFameReturnView, pendingOpening]);
+  }, [anthemEngine, broadcastFlow.kind, pendingOpening]);
 
   const prevHistoryOverlayRef = useRef<string>('home');
   useEffect(() => {
@@ -337,27 +334,12 @@ export function App() {
   }, [navigateTo]);
 
   const { loadUserHallOfFame } = career;
-  const handleOpenHallOfFame = useCallback(
-    (returnView: 'main_menu' | 'championship_hub') => {
-      setHallOfFameReturnView(returnView);
-      navigateTo('hall_of_fame');
-      if (useGameStore.getState().user) {
-        void loadUserHallOfFame();
-      }
-    },
-    [loadUserHallOfFame, navigateTo],
-  );
-
-  const handleReturnFromHallOfFame = useCallback(() => {
-    const state = useGameStore.getState();
-    const target =
-      hallOfFameReturnView === 'championship_hub' &&
-      state.activeSeason &&
-      state.activeSlotId
-        ? 'championship_hub'
-        : 'main_menu';
-    navigateTo(target);
-  }, [hallOfFameReturnView, navigateTo]);
+  const handleOpenHallOfFame = useCallback(() => {
+    navigateTo('hall_of_fame');
+    if (useGameStore.getState().user) {
+      void loadUserHallOfFame();
+    }
+  }, [loadUserHallOfFame, navigateTo]);
 
   const handleProceedToSlots = useCallback(() => {
     closeAuthModal();
@@ -416,7 +398,11 @@ export function App() {
         standing,
         quota,
         preRoundRanks,
-        weather: options?.weather ?? 'clear',
+        weather:
+          options?.weather ??
+          (nextRace.weather
+            ? normalizeLiveWeather(nextRace.weather)
+            : pickWeightedRandomWeather()),
         scenario: options?.scenario ?? 'normal',
       });
     },
@@ -516,7 +502,7 @@ export function App() {
         {ui.currentView === 'main_menu' && (
           <MainMenuPage
             onBeginChampionship={ui.handleStartClick}
-            onOpenHallOfFame={() => handleOpenHallOfFame('main_menu')}
+            onOpenHallOfFame={handleOpenHallOfFame}
             onOpenCountries={handleOpenCountries}
             onBack={handleGoHome}
           />
@@ -588,7 +574,6 @@ export function App() {
               runningRaceId={season.runningRaceId}
               saveSyncStatus={season.saveSyncStatus}
               saveSyncError={season.saveSyncError}
-              lastRaceSummary={season.lastRaceSummary}
               pendingUnsavedRace={season.pendingUnsavedRace}
               notice={ui.notice}
               onSimulateNextRace={season.simulateNextRace}
@@ -597,7 +582,6 @@ export function App() {
               onRetryPendingRaceSave={season.retryPendingRaceSave}
               onDiscardPendingRaceSave={season.discardPendingRaceSave}
               onBackToSlots={handleBackToSlots}
-              onOpenHallOfFame={() => handleOpenHallOfFame('championship_hub')}
               onClearNotice={ui.clearNotice}
             />
           ))}
@@ -638,7 +622,7 @@ export function App() {
             loading={career.hallOfFameLoading}
             error={career.hallOfFameError}
             returnLabel="Back"
-            onBack={handleReturnFromHallOfFame}
+            onBack={handleGoMainMenu}
             onRefresh={career.loadUserHallOfFame}
             onOpenAuthModal={auth.openAuthModal}
             onGoToChampionships={ui.handleStartClick}

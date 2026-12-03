@@ -164,7 +164,6 @@ function createFlowHarness() {
           runningRaceId={game.runningRaceId}
           saveSyncStatus={game.saveSyncStatus}
           saveSyncError={game.saveSyncError}
-          lastRaceSummary={game.lastRaceSummary}
           pendingUnsavedRace={game.pendingUnsavedRace}
           notice={game.notice}
           onSimulateNextRace={game.simulateNextRace}
@@ -213,10 +212,10 @@ describe('Sprint 4 Championship Flow Integration', () => {
     const newButtons = screen.getAllByRole('button', { name: /Empty Slot/i });
     fireEvent.click(newButtons[0]!);
 
-    expect(screen.getByRole('heading', { name: /Random Group Draw/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Group Draw/i })).toBeInTheDocument();
     expect(harness.saveSlot).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getAllByRole('button', { name: 'Run Random Group Draw' })[0]!);
+    fireEvent.click(screen.getByRole('button', { name: 'Run Draw' }));
 
     // Verify all 4 region group sizes across tabs: 18/18/18, 17/16/16, 16/16/16, 22/22
     expect(screen.getAllByText('18 Countries • Top 7 Advance')).toHaveLength(3);
@@ -235,8 +234,8 @@ describe('Sprint 4 Championship Flow Integration', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Re-Draw' }));
     expect(harness.saveSlot).not.toHaveBeenCalled();
 
-    // Confirm & Save to Slot 1
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm & Save to Slot' }));
+    // Confirm & Enter Championship to Slot 1
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm & Enter Championship' }));
 
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: /Championship 2026 — Slot 1/i })).toBeInTheDocument();
@@ -251,8 +250,8 @@ describe('Sprint 4 Championship Flow Integration', () => {
     );
     expect(screen.getByText('0 / 70 Races')).toBeInTheDocument();
 
-    // Simulate Next Race (Skeleton Mode) -> 1 / 70 Races & Firestore updated
-    fireEvent.click(screen.getByRole('button', { name: /Simulate Next Race/i }));
+    // START RACE -> 1 / 70 Races & Firestore updated
+    fireEvent.click(screen.getByRole('button', { name: /START RACE/i }));
 
     await waitFor(() => {
       expect(screen.getByText('1 / 70 Races')).toBeInTheDocument();
@@ -265,7 +264,7 @@ describe('Sprint 4 Championship Flow Integration', () => {
       expect.objectContaining({ completedRacesCount: 1 }),
       'Championship 2026 — Slot 1',
     );
-    expect(screen.getAllByText('Saved to Slot 1').length).toBeGreaterThanOrEqual(1);
+    expect(harness.store.getState().saveSyncStatus).toBe('saved');
 
     const groupATable = screen.getByRole('article', { name: 'Group A Standings' });
     expect(within(groupATable).getByText('1 / 3 Races')).toBeInTheDocument();
@@ -279,23 +278,23 @@ describe('Sprint 4 Championship Flow Integration', () => {
     const unsub = await harness.bootIntoSlots();
 
     fireEvent.click(screen.getAllByRole('button', { name: /Empty Slot/i })[0]!);
-    fireEvent.click(screen.getAllByRole('button', { name: 'Run Random Group Draw' })[0]!);
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm & Save to Slot' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Run Draw' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm & Enter Championship' }));
 
     await waitFor(() => {
-      expect(screen.getByLabelText('Race Test Scenario')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /START RACE/i })).toBeInTheDocument();
     });
+    expect(screen.queryByLabelText('Race Test Scenario')).not.toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText('Race Test Scenario'), {
-      target: { value: 'red_flag_under_half' },
+    await act(async () => {
+      await harness.store.getState().simulateNextRace('red_flag_under_half');
     });
-    fireEvent.click(screen.getByRole('button', { name: /Simulate Next Race/i }));
 
     await waitFor(() => {
       expect(screen.getByText('1 / 70 Races')).toBeInTheDocument();
     });
 
-    expect(screen.getByText(/Half Points \(0\.5x\)/i)).toBeInTheDocument();
+    expect(harness.store.getState().activeSeason?.races[0]?.pointScale).toBe('half');
     const groupATable = screen.getByRole('article', { name: 'Group A Standings' });
     expect(within(groupATable).getByText('12.5')).toBeInTheDocument();
     expect(harness.saveSlot).toHaveBeenCalledTimes(2);
@@ -308,11 +307,11 @@ describe('Sprint 4 Championship Flow Integration', () => {
     const unsub = await harness.bootIntoSlots();
 
     fireEvent.click(screen.getAllByRole('button', { name: /Empty Slot/i })[0]!);
-    fireEvent.click(screen.getAllByRole('button', { name: 'Run Random Group Draw' })[0]!);
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm & Save to Slot' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Run Draw' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm & Enter Championship' }));
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Simulate Next Race/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /START RACE/i })).toBeInTheDocument();
     });
 
     // Simulate 69 races cleanly through store, then run race #70 via UI button
@@ -325,7 +324,7 @@ describe('Sprint 4 Championship Flow Integration', () => {
     expect(harness.store.getState().activeSeason?.completedRacesCount).toBe(69);
     expect(harness.store.getState().activeSeason?.currentStage).toBe('world_championship');
 
-    fireEvent.click(screen.getByRole('button', { name: /Simulate Next Race/i }));
+    fireEvent.click(screen.getByRole('button', { name: /START RACE/i }));
 
     await waitFor(() => {
       expect(screen.getByRole('region', { name: 'World Champion Podium' })).toBeInTheDocument();

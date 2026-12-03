@@ -1,7 +1,7 @@
+import { pickWeightedRandomWeather } from '../racing3d/weatherWeights';
 import { RaceResultInputSchema } from '../types/schemas';
 import {
   DNF_REASONS,
-  RACE_WEATHERS,
   type CountryCode,
   type DnfDetail,
   type RaceResultInput,
@@ -133,7 +133,7 @@ export function simulateMockRace(
   const { redFlagged, lapsCompleted } = resolveScenarioProgress(scenario, totalLaps);
 
   const trackId = options.trackId ?? pickFrom(DEFAULT_TRACK_IDS, rng);
-  const weather = options.weather ?? pickFrom(RACE_WEATHERS, rng);
+  const weather = options.weather ?? pickWeightedRandomWeather(rng);
   const qualifyingGrid = fisherYatesShuffle(participants, rng);
 
   const shuffled = fisherYatesShuffle(participants, rng);

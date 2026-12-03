@@ -89,6 +89,14 @@
   .mgp-rec-dot {
     animation: mgp-rec-blink 1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
   }
+
+  .mgp-draw-flash-red {
+    animation: mgp-draw-flash-red 360ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .mgp-draw-flash-gold {
+    animation: mgp-draw-flash-gold 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
 }
 
 @keyframes mgp-orbit {
@@ -161,6 +169,40 @@
   }
 }
 
+@keyframes mgp-draw-flash-red {
+  0% {
+    transform: scale(0.975);
+    box-shadow: 0 0 0 rgba(225, 6, 0, 0);
+    background-color: rgba(225, 6, 0, 0.34);
+  }
+  35% {
+    transform: scale(1.015);
+    box-shadow: 0 0 20px rgba(225, 6, 0, 0.45);
+    background-color: rgba(225, 6, 0, 0.22);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 12px rgba(225, 6, 0, 0.2);
+  }
+}
+
+@keyframes mgp-draw-flash-gold {
+  0% {
+    transform: scale(0.975);
+    box-shadow: 0 0 0 rgba(245, 158, 11, 0);
+    background-color: rgba(245, 158, 11, 0.34);
+  }
+  35% {
+    transform: scale(1.018);
+    box-shadow: 0 0 22px rgba(245, 158, 11, 0.45);
+    background-color: rgba(225, 6, 0, 0.16);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 12px rgba(245, 158, 11, 0.22);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mgp-orbit-ring,
   .mgp-logo-pulse,
@@ -168,7 +210,9 @@
   .mgp-bar-slide,
   .mgp-wipe-in,
   .mgp-wipe-out,
-  .mgp-rec-dot {
+  .mgp-rec-dot,
+  .mgp-draw-flash-red,
+  .mgp-draw-flash-gold {
     animation: none;
   }
 }

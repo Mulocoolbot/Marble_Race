@@ -196,7 +196,6 @@ describe('Sprint 16 — Fullscreen Game UI Overhaul & Recording-Safe Privacy', (
         runningRaceId={null}
         saveSyncStatus="saved"
         saveSyncError={null}
-        lastRaceSummary={null}
         pendingUnsavedRace={null}
         notice={null}
         onSimulateNextRace={vi.fn(async () => {})}

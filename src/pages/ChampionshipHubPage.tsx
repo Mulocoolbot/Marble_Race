@@ -3,12 +3,11 @@ import {
   AlertCircle,
   CheckCircle2,
   Lock,
-  Save,
   Sparkles,
-  Trophy,
   X,
 } from 'lucide-react';
 import { NextRacePanel } from '../components/NextRacePanel';
+import { RecordingControls } from '../components/RecordingControls';
 import {
   CHAMPIONSHIP_STAGES,
   isStageUnlocked,
@@ -24,10 +23,9 @@ import {
   type RaceScenario,
   type RegionalFastestLapCandidate,
 } from '../engine';
-import type { LiveWeatherType } from '../racing3d/weatherSystem';
+import type { LiveWeatherType } from '../racing3d/weatherWeights';
 import type {
   GameNotice,
-  LastRaceSummary,
   PendingUnsavedRace,
   SaveSyncStatus,
 } from '../store/useGameStore';
@@ -47,19 +45,17 @@ export interface ChampionshipHubPageProps {
   readonly runningRaceId: string | null;
   readonly saveSyncStatus: SaveSyncStatus;
   readonly saveSyncError: string | null;
-  readonly lastRaceSummary: LastRaceSummary | null;
   readonly pendingUnsavedRace: PendingUnsavedRace | null;
   readonly notice: GameNotice | null;
-  readonly onSimulateNextRace: (scenario: RaceScenario) => Promise<void>;
+  readonly onSimulateNextRace?: (scenario: RaceScenario) => Promise<void>;
   readonly onLaunchLiveRace?: (options?: {
     readonly weather?: LiveWeatherType;
     readonly scenario?: RaceScenario;
   }) => Promise<void>;
-  readonly onSaveProgress: () => Promise<void>;
+  readonly onSaveProgress?: () => Promise<void>;
   readonly onRetryPendingRaceSave: () => Promise<void>;
   readonly onDiscardPendingRaceSave: () => void;
   readonly onBackToSlots: () => void;
-  readonly onOpenHallOfFame?: () => void;
   readonly onClearNotice: () => void;
 }
 
@@ -145,7 +141,6 @@ export function ChampionshipHubPage({
   runningRaceId,
   saveSyncStatus,
   saveSyncError,
-  lastRaceSummary,
   pendingUnsavedRace,
   notice,
   onSimulateNextRace,
@@ -154,7 +149,6 @@ export function ChampionshipHubPage({
   onRetryPendingRaceSave,
   onDiscardPendingRaceSave,
   onBackToSlots,
-  onOpenHallOfFame,
   onClearNotice,
 }: ChampionshipHubPageProps) {
   const slotNumber = SLOT_ID_TO_NUMBER[slotId];
@@ -172,6 +166,7 @@ export function ChampionshipHubPage({
   const [selectedRegion, setSelectedRegion] = useState<RegionId>(
     () => nextRace?.regionId ?? 'africa',
   );
+  const [selectedGroupFilter, setSelectedGroupFilter] = useState<string>('all');
   const [trackedStageKey, setTrackedStageKey] = useState(
     `${season.seasonId}:${season.currentStage}`,
   );
@@ -181,6 +176,7 @@ export function ChampionshipHubPage({
   if (trackedStageKey !== currentStageKey) {
     setTrackedStageKey(currentStageKey);
     setSelectedStage(resolveInitialStage(season));
+    setSelectedGroupFilter('all');
   }
 
   const currentRaceId = nextRace?.id ?? null;
@@ -188,6 +184,7 @@ export function ChampionshipHubPage({
     setTrackedRaceId(currentRaceId);
     if (nextRace?.regionId) {
       setSelectedRegion(nextRace.regionId);
+      setSelectedGroupFilter('all');
     }
   }
 
@@ -201,6 +198,16 @@ export function ChampionshipHubPage({
     () => season.standings.groupStage.filter((standing) => standing.regionId === selectedRegion),
     [season.standings.groupStage, selectedRegion],
   );
+
+  const visibleGroupStageStandings = useMemo(() => {
+    if (selectedGroupFilter === 'all') {
+      return groupStageStandingsForRegion;
+    }
+    const matching = groupStageStandingsForRegion.filter(
+      (standing) => standing.groupId === selectedGroupFilter,
+    );
+    return matching.length > 0 ? matching : groupStageStandingsForRegion;
+  }, [groupStageStandingsForRegion, selectedGroupFilter]);
 
   const regionalFinalStandingForRegion = useMemo(
     () =>
@@ -216,34 +223,35 @@ export function ChampionshipHubPage({
 
   const activeRegionConfig = REGION_BY_ID[selectedRegion];
 
+  const handleSelectStage = (stage: ActiveStageId) => {
+    setSelectedStage(stage);
+    setSelectedGroupFilter('all');
+  };
+
+  const handleSelectRegion = (regionId: RegionId) => {
+    setSelectedRegion(regionId);
+    setSelectedGroupFilter('all');
+  };
+
   return (
-    <section aria-label="Championship Hub" className="space-y-6">
-      <header className="relative overflow-hidden rounded-2xl border border-[#242A36] bg-[#11141B] p-4 sm:p-6">
+    <section aria-label="Championship Hub" className="space-y-5">
+      <div className="relative overflow-hidden rounded-2xl border border-[#242A36] bg-[#11141B] p-4 sm:p-5">
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-y-0 left-0 w-1.5 bg-[#E10600]"
         />
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="min-w-0 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="mgp-skew-pill inline-flex bg-[#E10600] px-2.5 py-1 text-xs font-bold text-white">
-                <span>Slot {slotNumber} Active</span>
+                <span>Slot {slotNumber}</span>
               </span>
               <span className="rounded-lg border border-[#2C3342] bg-[#171B24] px-2.5 py-1 text-xs font-semibold text-[#F4F6FA]">
                 {STAGE_LABELS[season.currentStage]}
               </span>
-              {saveSyncStatus === 'saved' && (
-                <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold text-emerald-300">
-                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Saved to Slot {slotNumber}</span>
-                </span>
-              )}
-              {saveSyncStatus === 'error' && (
-                <span className="inline-flex items-center gap-1 rounded-lg border border-[#E10600]/60 bg-[#E10600]/15 px-2.5 py-1 text-xs font-semibold text-[#FF7B76]">
-                  <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Not Synced</span>
-                </span>
-              )}
+              <span className="tabular-nums text-xs font-bold text-[#9BA5B7]">
+                {season.completedRacesCount} / {season.totalPlannedRaces} Races
+              </span>
               {pendingUnsavedRace && (
                 <button
                   type="button"
@@ -259,51 +267,27 @@ export function ChampionshipHubPage({
             <h2 className="text-xl font-extrabold italic tracking-tight text-[#F4F6FA] sm:text-2xl">
               {seasonName}
             </h2>
-
-            <p className="text-xs text-[#9BA5B7]">
-              Season Progress:{' '}
-              <span className="tabular-nums font-bold text-[#F4F6FA]">
-                {season.completedRacesCount} / {season.totalPlannedRaces} Races
-              </span>
-            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
+            <RecordingControls
+              variant="header"
+              eventLabel={seasonName}
               disabled={isBusy}
-              onClick={() => void onSaveProgress()}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:bg-[#1E2430] active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
-            >
-              <Save className="h-4 w-4 text-[#9BA5B7]" aria-hidden="true" />
-              <span>{saveSyncStatus === 'saving' ? 'Saving...' : 'Save to Cloud'}</span>
-            </button>
-
-            {onOpenHallOfFame && (
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={onOpenHallOfFame}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:border-[#E10600]/60 hover:bg-[#1E2430] active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
-              >
-                <Trophy className="h-4 w-4 text-[#E10600]" aria-hidden="true" />
-                <span>Hall of Fame</span>
-              </button>
-            )}
-
+            />
             <TopRightBackButton label="Back" disabled={isBusy} onClick={onBackToSlots} />
           </div>
         </div>
 
-        <div className="mt-4">
-          <div className="h-2 w-full overflow-hidden rounded-full bg-[#1C212C]">
+        <div className="mt-3.5">
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#1C212C]">
             <div
               className="h-full rounded-full bg-[#E10600] transition-all duration-200"
               style={{ width: `${progressPct}%` }}
             />
           </div>
         </div>
-      </header>
+      </div>
 
       {notice && (
         <div
@@ -348,11 +332,14 @@ export function ChampionshipHubPage({
           isRunning={runningRaceId !== null}
           saveSyncStatus={saveSyncStatus}
           saveSyncError={saveSyncError}
-          lastRaceSummary={lastRaceSummary}
           pendingUnsavedRace={pendingUnsavedRace}
           onSimulateRace={onSimulateNextRace}
           onLaunchLiveRace={onLaunchLiveRace}
-          onRetrySave={pendingUnsavedRace ? onRetryPendingRaceSave : onSaveProgress}
+          onRetrySave={
+            pendingUnsavedRace
+              ? onRetryPendingRaceSave
+              : onSaveProgress ?? (async () => {})
+          }
           onDiscardPendingRace={onDiscardPendingRaceSave}
         />
       )}
@@ -361,7 +348,7 @@ export function ChampionshipHubPage({
         <StageNavigationTabs
           season={season}
           selectedStage={selectedStage}
-          onSelectStage={setSelectedStage}
+          onSelectStage={handleSelectStage}
         />
 
         {!stageUnlocked ? (
@@ -380,8 +367,8 @@ export function ChampionshipHubPage({
         ) : (
           <>
             {(selectedStage === 'group_stage' || selectedStage === 'regional_finals') && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#242A36] bg-[#11141B] p-4">
-                <div className="flex flex-wrap gap-2" role="tablist" aria-label="Region Filter">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#242A36] bg-[#11141B] p-3.5 sm:p-4">
+                <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Region Filter">
                   {REGIONS.map((region) => {
                     const active = region.id === selectedRegion;
                     return (
@@ -390,7 +377,7 @@ export function ChampionshipHubPage({
                         type="button"
                         role="tab"
                         aria-selected={active}
-                        onClick={() => setSelectedRegion(region.id)}
+                        onClick={() => handleSelectRegion(region.id)}
                         className={`inline-flex min-h-[44px] items-center rounded-xl border px-4 text-sm font-semibold transition-all duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] ${
                           active
                             ? 'border-[#E10600] bg-[#E10600] text-white'
@@ -403,35 +390,82 @@ export function ChampionshipHubPage({
                   })}
                 </div>
 
-                {selectedStage === 'group_stage' &&
-                  activeRegionConfig.hasFastestLapBonus &&
-                  fastestLapInfo.bonusRecipientCode && (
-                    <div className="inline-flex items-center gap-2 rounded-xl border border-violet-500/40 bg-violet-950/50 px-3 py-2 text-xs font-medium text-violet-200">
-                      <Sparkles className="h-3.5 w-3.5 text-violet-300" aria-hidden="true" />
-                      <span>
-                        {activeRegionConfig.displayName} Fastest Lap Bonus:{' '}
-                        <strong className="text-white">
-                          {COUNTRY_BY_CODE[fastestLapInfo.bonusRecipientCode]?.name ??
-                            fastestLapInfo.bonusRecipientCode}
-                        </strong>{' '}
-                        ({fastestLapInfo.bonusRecipientCode})
-                        {fastestLapInfo.isOverflow && fastestLapInfo.winnerCode
-                          ? ` — overflow from ${fastestLapInfo.winnerCode}`
-                          : ''}
-                      </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedStage === 'group_stage' && groupStageStandingsForRegion.length > 1 && (
+                    <div
+                      className="flex flex-wrap items-center gap-1.5"
+                      role="group"
+                      aria-label="Group Filter"
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={selectedGroupFilter === 'all'}
+                        onClick={() => setSelectedGroupFilter('all')}
+                        className={`inline-flex min-h-[38px] items-center rounded-lg border px-3 text-xs font-bold transition-all duration-150 ${
+                          selectedGroupFilter === 'all'
+                            ? 'border-[#F59E0B] bg-[#F59E0B]/15 text-[#FDE68A]'
+                            : 'border-[#2C3342] bg-[#0D1016] text-[#9BA5B7] hover:text-[#F4F6FA]'
+                        }`}
+                      >
+                        All Groups
+                      </button>
+                      {groupStageStandingsForRegion.map((standing) => {
+                        const groupLetter = standing.groupId.split('-').at(-1) ?? standing.label;
+                        const active = selectedGroupFilter === standing.groupId;
+                        return (
+                          <button
+                            key={standing.groupId}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setSelectedGroupFilter(standing.groupId)}
+                            className={`inline-flex min-h-[38px] items-center rounded-lg border px-3 text-xs font-bold transition-all duration-150 ${
+                              active
+                                ? 'border-[#E10600] bg-[#E10600]/20 text-white'
+                                : 'border-[#2C3342] bg-[#0D1016] text-[#9BA5B7] hover:text-[#F4F6FA]'
+                            }`}
+                          >
+                            Group {groupLetter}
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
+
+                  {selectedStage === 'group_stage' &&
+                    activeRegionConfig.hasFastestLapBonus &&
+                    fastestLapInfo.bonusRecipientCode && (
+                      <div className="inline-flex items-center gap-2 rounded-xl border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-3 py-2 text-xs font-medium text-[#FDE68A]">
+                        <Sparkles className="h-3.5 w-3.5 text-[#F59E0B]" aria-hidden="true" />
+                        <span>
+                          Fastest Lap Bonus:{' '}
+                          <strong className="text-white">
+                            {COUNTRY_BY_CODE[fastestLapInfo.bonusRecipientCode]?.name ??
+                              fastestLapInfo.bonusRecipientCode}
+                          </strong>{' '}
+                          ({fastestLapInfo.bonusRecipientCode})
+                        </span>
+                      </div>
+                    )}
+                </div>
               </div>
             )}
 
             {selectedStage === 'group_stage' && (
               <div
                 className={`grid grid-cols-1 gap-6 ${
-                  groupStageStandingsForRegion.length === 2 ? 'xl:grid-cols-2' : 'xl:grid-cols-3'
+                  visibleGroupStageStandings.length === 1
+                    ? 'xl:grid-cols-1'
+                    : visibleGroupStageStandings.length === 2
+                      ? 'xl:grid-cols-2'
+                      : 'xl:grid-cols-3'
                 }`}
               >
-                {groupStageStandingsForRegion.map((standing, idx) => {
-                  const qualifiersCount = activeRegionConfig.qualifiersPerGroup[idx] ?? 7;
+                {visibleGroupStageStandings.map((standing) => {
+                  const regionIdx = groupStageStandingsForRegion.findIndex(
+                    (entry) => entry.groupId === standing.groupId,
+                  );
+                  const qualifiersCount =
+                    activeRegionConfig.qualifiersPerGroup[regionIdx >= 0 ? regionIdx : 0] ?? 7;
                   const highlightForGroup =
                     fastestLapInfo.bonusGroupId === standing.groupId
                       ? fastestLapInfo.bonusRecipientCode
@@ -441,18 +475,30 @@ export function ChampionshipHubPage({
                     standing.participantCodes.includes(fastestLapInfo.winnerCode)
                       ? fastestLapInfo.winnerCode
                       : null;
+                  const isActiveRaceGroup = nextRace?.groupId === standing.groupId;
 
                   return (
-                    <StandingsTable
+                    <div
                       key={standing.groupId}
-                      standing={standing}
-                      directQualifierCount={qualifiersCount}
-                      fastestLapHighlightCode={highlightForGroup}
-                      fastestLapWinnerCode={winnerInGroup}
-                      isOverflowBonus={fastestLapInfo.isOverflow}
-                      subtitle={`${activeRegionConfig.displayName} • Top ${qualifiersCount} Direct Qualifiers`}
-                      racerRoster={season.racerRoster}
-                    />
+                      data-active-group={isActiveRaceGroup ? 'true' : 'false'}
+                      className={
+                        isActiveRaceGroup
+                          ? 'rounded-2xl ring-1 ring-[#E10600]/65'
+                          : undefined
+                      }
+                    >
+                      <StandingsTable
+                        standing={standing}
+                        directQualifierCount={qualifiersCount}
+                        fastestLapHighlightCode={highlightForGroup}
+                        fastestLapWinnerCode={winnerInGroup}
+                        isOverflowBonus={fastestLapInfo.isOverflow}
+                        subtitle={`${activeRegionConfig.displayName} • Top ${qualifiersCount} Direct Qualifiers${
+                          isActiveRaceGroup ? ' • Next Race' : ''
+                        }`}
+                        racerRoster={season.racerRoster}
+                      />
+                    </div>
                   );
                 })}
               </div>

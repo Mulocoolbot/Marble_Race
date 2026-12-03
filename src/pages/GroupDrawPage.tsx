@@ -1,14 +1,22 @@
-import { memo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
   CheckCircle2,
+  FastForward,
   RefreshCw,
   Shuffle,
+  Sparkles,
   X,
 } from 'lucide-react';
+import {
+  playDrawCompleteFanfare,
+  playDrawSlotReveal,
+  playDrawStartTension,
+} from '../audio/drawCeremonyAudio';
 import { MarbleSwatch } from '../components/MarbleSwatch';
 import { TopRightBackButton } from '../components/TopRightBackButton';
+import { DrawGroupCard } from '../components/draw/DrawGroupCard';
 import { COUNTRY_BY_CODE } from '../data/countries';
 import { getRegionQualifierCount, REGIONS } from '../data/regions';
 import type { GameNotice } from '../store/useGameStore';
@@ -16,71 +24,32 @@ import { SLOT_ID_TO_NUMBER, type SaveSlotId } from '../types/saveSlot';
 import type {
   FlagColors,
   GroupDrawResult,
-  RegionalGroup,
   RegionId,
 } from '../types/tournament';
 
 const FALLBACK_FLAG_COLORS: FlagColors = ['#D4D4D8', '#71717A'];
+const POT_REVEAL_INTERVAL_MS = 75;
 
-interface RegionGroupCardProps {
-  readonly regionDisplayName: string;
-  readonly group: RegionalGroup;
+const ALL_REGIONS_REVEALED: Readonly<Record<RegionId, boolean>> = {
+  africa: true,
+  americas_oceania: true,
+  asia: true,
+  europe: true,
+};
+
+const NO_REGIONS_REVEALED: Readonly<Record<RegionId, boolean>> = {
+  africa: false,
+  americas_oceania: false,
+  asia: false,
+  europe: false,
+};
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
-
-const RegionGroupCard = memo(function RegionGroupCard({
-  regionDisplayName,
-  group,
-}: RegionGroupCardProps) {
-  return (
-    <article
-      aria-label={`${regionDisplayName} Group ${group.label}`}
-      className="flex flex-col rounded-2xl border border-[#242A36] bg-[#11141B] p-5"
-    >
-      <div className="flex items-center justify-between gap-2 border-b border-[#242A36] pb-3">
-        <div>
-          <h3 className="text-base font-extrabold italic tracking-tight text-[#F4F6FA]">
-            Group {group.label}
-          </h3>
-          <p className="tabular-nums text-xs text-[#9BA5B7]">
-            {group.gridSize} Countries • Top {group.qualifiersCount} Advance
-          </p>
-        </div>
-        <span className="mgp-skew-pill inline-flex bg-[#171B24] px-2.5 py-1 text-xs font-bold text-[#F4F6FA] ring-1 ring-[#2C3342]">
-          <span className="tabular-nums">{group.countryCodes.length}</span>
-        </span>
-      </div>
-
-      <ol className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-1">
-        {group.countryCodes.map((code, index) => {
-          const country = COUNTRY_BY_CODE[code];
-          const name = country?.name ?? code;
-          const colors = country?.flagColors ?? FALLBACK_FLAG_COLORS;
-          return (
-            <li
-              key={code}
-              className="flex items-center justify-between gap-2.5 rounded-xl border border-[#1E2430] bg-[#0D1016] px-3 py-2"
-            >
-              <div className="flex min-w-0 items-center gap-2.5">
-                <span className="tabular-nums w-5 text-xs font-bold text-[#6E788B]">
-                  {index + 1}
-                </span>
-                <MarbleSwatch
-                  colors={colors}
-                  label={name}
-                  code={code}
-                  pattern={country?.marblePattern}
-                  size={24}
-                />
-                <span className="truncate text-sm font-medium text-[#F4F6FA]">{name}</span>
-              </div>
-              <span className="shrink-0 font-mono text-xs font-bold text-[#9BA5B7]">{code}</span>
-            </li>
-          );
-        })}
-      </ol>
-    </article>
-  );
-});
 
 export interface GroupDrawPageProps {
   readonly slotId: SaveSlotId;
@@ -106,49 +75,197 @@ export function GroupDrawPage({
   onClearNotice,
 }: GroupDrawPageProps) {
   const [selectedRegion, setSelectedRegion] = useState<RegionId>('africa');
+  const [trackedDraw, setTrackedDraw] = useState<GroupDrawResult | null>(drawResult);
+  const [trackedRegion, setTrackedRegion] = useState<RegionId>('africa');
+  const [drawCycle, setDrawCycle] = useState(0);
+  const [revealedRegions, setRevealedRegions] = useState<Readonly<Record<RegionId, boolean>>>(() =>
+    drawResult ? ALL_REGIONS_REVEALED : NO_REGIONS_REVEALED,
+  );
+  const [revealedPotCount, setRevealedPotCount] = useState<number>(() =>
+    drawResult ? 99 : 0,
+  );
+  const [activePotIndex, setActivePotIndex] = useState<number | null>(null);
+  const [isAnimating, setIsAnimating] = useState(false);
+
+  const tensionPlayedDrawRef = useRef<GroupDrawResult | null>(drawResult);
+  const timerRef = useRef<number | null>(null);
+
   const slotNumber = SLOT_ID_TO_NUMBER[slotId];
   const activeRegionConfig =
     REGIONS.find((region) => region.id === selectedRegion) ?? REGIONS[0];
-  const activeGroups = drawResult ? drawResult.regions[selectedRegion] : [];
+  const activeGroups = useMemo(
+    () => (drawResult ? drawResult.regions[selectedRegion] : []),
+    [drawResult, selectedRegion],
+  );
+  const maxRegionPots = useMemo(
+    () =>
+      activeGroups.reduce(
+        (maxLen, group) => Math.max(maxLen, group.countryCodes.length),
+        0,
+      ),
+    [activeGroups],
+  );
+
+  if (trackedDraw !== drawResult) {
+    setTrackedDraw(drawResult);
+    setTrackedRegion(selectedRegion);
+    setDrawCycle((prev) => prev + 1);
+    if (!drawResult) {
+      setRevealedRegions(NO_REGIONS_REVEALED);
+      setRevealedPotCount(0);
+      setActivePotIndex(null);
+      setIsAnimating(false);
+    } else if (prefersReducedMotion()) {
+      setRevealedRegions(ALL_REGIONS_REVEALED);
+      setRevealedPotCount(maxRegionPots);
+      setActivePotIndex(null);
+      setIsAnimating(false);
+    } else {
+      setRevealedRegions(NO_REGIONS_REVEALED);
+      setRevealedPotCount(1);
+      setActivePotIndex(0);
+      setIsAnimating(maxRegionPots > 1);
+    }
+  } else if (trackedRegion !== selectedRegion) {
+    setTrackedRegion(selectedRegion);
+    if (drawResult) {
+      if (revealedRegions[selectedRegion] || prefersReducedMotion() || maxRegionPots <= 1) {
+        setRevealedRegions((prev) => ({ ...prev, [selectedRegion]: true }));
+        setRevealedPotCount(maxRegionPots);
+        setActivePotIndex(null);
+        setIsAnimating(false);
+      } else {
+        setRevealedPotCount(1);
+        setActivePotIndex(0);
+        setIsAnimating(true);
+      }
+    }
+  }
+
+  const clearCeremonyTimer = () => {
+    if (timerRef.current !== null) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    clearCeremonyTimer();
+
+    if (!drawResult || !isAnimating || maxRegionPots <= 1) {
+      return;
+    }
+
+    let cancelled = false;
+    if (tensionPlayedDrawRef.current !== drawResult) {
+      tensionPlayedDrawRef.current = drawResult;
+      playDrawStartTension();
+    }
+    playDrawSlotReveal(0);
+
+    let currentPot = 1;
+    timerRef.current = window.setInterval(() => {
+      if (cancelled) {
+        clearCeremonyTimer();
+        return;
+      }
+
+      currentPot += 1;
+      const nextPotIndex = currentPot - 1;
+      setRevealedPotCount(currentPot);
+      setActivePotIndex(nextPotIndex);
+      playDrawSlotReveal(nextPotIndex);
+
+      if (currentPot >= maxRegionPots) {
+        clearCeremonyTimer();
+        setRevealedRegions((prev) => ({ ...prev, [selectedRegion]: true }));
+        setActivePotIndex(null);
+        setIsAnimating(false);
+        playDrawCompleteFanfare();
+      }
+    }, POT_REVEAL_INTERVAL_MS);
+
+    return () => {
+      cancelled = true;
+      clearCeremonyTimer();
+    };
+  }, [drawResult, isAnimating, maxRegionPots, selectedRegion]);
+
+  const handleReDraw = () => {
+    clearCeremonyTimer();
+    onRunDraw();
+  };
+
+  const handleCancel = () => {
+    clearCeremonyTimer();
+    onCancel();
+  };
+
+  const handleSkipReveal = () => {
+    clearCeremonyTimer();
+    setRevealedRegions(ALL_REGIONS_REVEALED);
+    setRevealedPotCount(maxRegionPots);
+    setActivePotIndex(null);
+    setIsAnimating(false);
+    playDrawCompleteFanfare();
+  };
+
+  const handleConfirm = async () => {
+    clearCeremonyTimer();
+    setRevealedRegions(ALL_REGIONS_REVEALED);
+    setRevealedPotCount(maxRegionPots);
+    setActivePotIndex(null);
+    setIsAnimating(false);
+    await onConfirmAndSave();
+  };
+
+  const spotlightCountries = useMemo(() => {
+    if (!isAnimating || activePotIndex === null) return [];
+    return activeGroups
+      .map((group) => {
+        const code = group.countryCodes[activePotIndex];
+        if (!code) return null;
+        return {
+          groupLabel: group.label,
+          code,
+          country: COUNTRY_BY_CODE[code],
+        };
+      })
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+  }, [activeGroups, activePotIndex, isAnimating]);
+
+  const effectiveRevealedPotCount = revealedRegions[selectedRegion]
+    ? maxRegionPots
+    : revealedPotCount;
 
   return (
     <section aria-label="Random Group Draw Event" className="space-y-6">
       <div className="relative flex flex-wrap items-start justify-between gap-4 overflow-hidden rounded-2xl border border-[#242A36] bg-[#11141B] p-5 sm:p-6">
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 left-0 w-1 bg-[#E10600]"
+          className="pointer-events-none absolute inset-y-0 left-0 w-1.5 bg-[#E10600]"
         />
-        <div className="space-y-1.5">
+        <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2.5">
             <span className="mgp-skew-pill inline-flex bg-[#E10600] px-2.5 py-1 text-xs font-bold text-white">
               <span>Slot {slotNumber}</span>
             </span>
-            <span className="tabular-nums text-xs font-semibold uppercase tracking-wider text-[#9BA5B7]">
-              195 Countries • 4 Regions
+            <span className="text-xs font-semibold uppercase tracking-[0.16em] text-[#9BA5B7]">
+              {seasonName}
             </span>
           </div>
-          <h2 className="text-xl font-extrabold italic tracking-tight text-[#F4F6FA]">
-            Random Group Draw — {seasonName}
+          <h2 className="text-xl font-extrabold italic tracking-tight text-[#F4F6FA] sm:text-2xl">
+            Official Group Draw
           </h2>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {drawResult === null ? (
-            <button
-              type="button"
-              disabled={isSaving}
-              onClick={onRunDraw}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#E10600] px-5 text-sm font-bold text-white transition-all duration-150 ease-out hover:bg-[#FF1E17] active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
-            >
-              <Shuffle className="h-4 w-4" aria-hidden="true" />
-              <span>Run Random Group Draw</span>
-            </button>
-          ) : (
+          {drawResult !== null && (
             <>
               <button
                 type="button"
                 disabled={isSaving}
-                onClick={onRunDraw}
+                onClick={handleReDraw}
                 className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:bg-[#1E2430] active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
               >
                 <RefreshCw className="h-4 w-4 text-[#9BA5B7]" aria-hidden="true" />
@@ -158,16 +275,16 @@ export function GroupDrawPage({
               <button
                 type="button"
                 disabled={isSaving}
-                onClick={() => void onConfirmAndSave()}
+                onClick={() => void handleConfirm()}
                 className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#E10600] px-5 text-sm font-bold text-white transition-all duration-150 ease-out hover:bg-[#FF1E17] active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
               >
                 <Check className="h-4 w-4" aria-hidden="true" />
-                <span>{isSaving ? 'Saving...' : 'Confirm & Save to Slot'}</span>
+                <span>{isSaving ? 'Saving...' : 'Confirm & Enter Championship'}</span>
               </button>
             </>
           )}
 
-          <TopRightBackButton label="Back" disabled={isSaving} onClick={onCancel} />
+          <TopRightBackButton label="Back" disabled={isSaving} onClick={handleCancel} />
         </div>
       </div>
 
@@ -206,6 +323,7 @@ export function GroupDrawPage({
       >
         {REGIONS.map((region) => {
           const isSelected = region.id === selectedRegion;
+          const regionComplete = drawResult !== null && revealedRegions[region.id];
           return (
             <button
               key={region.id}
@@ -222,13 +340,18 @@ export function GroupDrawPage({
               <div className="flex w-full items-center justify-between gap-2">
                 <span className="text-sm font-bold text-[#F4F6FA]">{region.displayName}</span>
                 <span
-                  className={`tabular-nums rounded-lg px-2 py-0.5 text-xs font-bold ${
+                  className={`tabular-nums inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-bold ${
                     isSelected
                       ? 'bg-[#E10600] text-white'
-                      : 'bg-[#0D1016] text-[#9BA5B7]'
+                      : regionComplete
+                        ? 'bg-emerald-500/15 text-emerald-300'
+                        : 'bg-[#0D1016] text-[#9BA5B7]'
                   }`}
                 >
-                  {region.expectedCount}
+                  {regionComplete && !isSelected && (
+                    <Check className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  <span>{region.expectedCount}</span>
                 </span>
               </div>
               <span className="tabular-nums mt-1.5 text-xs text-[#9BA5B7]">
@@ -240,46 +363,78 @@ export function GroupDrawPage({
       </div>
 
       {drawResult === null ? (
-        <div className="rounded-2xl border border-dashed border-[#343D4E] bg-[#11141B] p-8 text-center">
-          <div className="mx-auto max-w-xl space-y-4">
-            <h3 className="text-lg font-extrabold italic tracking-tight text-[#F4F6FA]">
-              Draw 195 Countries into 11 Regional Groups
-            </h3>
-            <p className="tabular-nums text-xs uppercase tracking-wider text-[#9BA5B7]">
-              Africa 18×3 · Americas &amp; Oceania 17/16/16 · Asia 16×3 · Europe 22×2
-            </p>
-            <div className="pt-2">
-              <button
-                type="button"
-                onClick={onRunDraw}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#E10600] px-6 text-sm font-bold text-white transition-all duration-150 ease-out hover:bg-[#FF1E17] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
-              >
-                <Shuffle className="h-4 w-4" aria-hidden="true" />
-                <span>Run Random Group Draw</span>
-              </button>
+        <div className="relative overflow-hidden rounded-2xl border border-[#2C3342] bg-[#11141B] px-6 py-14 text-center">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-[#E10600] via-[#F59E0B] to-[#E10600]"
+          />
+          <div className="mx-auto flex max-w-md flex-col items-center gap-6">
+            <div className="relative flex h-20 w-20 items-center justify-center rounded-full border border-[#E10600]/50 bg-[#0D1016] shadow-[0_0_32px_rgba(225,6,0,0.22)]">
+              <Sparkles className="h-8 w-8 text-[#F59E0B]" aria-hidden="true" />
             </div>
+
+            <h3 className="text-2xl font-extrabold italic uppercase tracking-tight text-[#F4F6FA]">
+              Championship Pot Allocation
+            </h3>
+
+            <button
+              type="button"
+              onClick={onRunDraw}
+              className="mgp-skew-pill inline-flex min-h-[52px] items-center bg-[#E10600] px-8 text-base font-extrabold italic uppercase tracking-wider text-white shadow-[0_0_24px_rgba(225,6,0,0.38)] transition-all duration-150 ease-out hover:bg-[#FF1E17] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <Shuffle className="h-5 w-5" aria-hidden="true" />
+                <span>Run Draw</span>
+              </span>
+            </button>
           </div>
         </div>
       ) : (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#242A36] bg-[#11141B] px-4 py-3 text-xs text-[#9BA5B7]">
-            <span>
-              Active region:{' '}
-              <strong className="font-semibold text-[#F4F6FA]">
-                {activeRegionConfig.displayName}
-              </strong>{' '}
-              ({activeRegionConfig.expectedCount} countries split into{' '}
-              <span className="tabular-nums font-semibold text-[#F4F6FA]">
-                {activeRegionConfig.groupSizes.join('/')}
-              </span>
-              )
-            </span>
-            <span>
-              {activeRegionConfig.hasFastestLapBonus
-                ? 'Qualification Quota: Top 7 per group + 1 regional Fastest Lap bonus (22 total)'
-                : `Qualification Quota: ${activeRegionConfig.qualifiersPerGroup.join('/')} per group (${getRegionQualifierCount(activeRegionConfig)} total)`}
-            </span>
-          </div>
+          {isAnimating && (
+            <div
+              data-testid="draw-ceremony-spotlight"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#F59E0B]/50 bg-[#171B24] px-4 py-3 shadow-[0_0_24px_rgba(225,6,0,0.18)]"
+            >
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="inline-flex items-center gap-2 rounded-lg bg-[#E10600] px-2.5 py-1 text-xs font-extrabold uppercase tracking-wider text-white">
+                  <span aria-hidden="true" className="mgp-rec-dot h-2 w-2 rounded-full bg-white" />
+                  <span>LIVE DRAW</span>
+                </span>
+                <span className="tabular-nums text-xs font-bold uppercase tracking-wider text-[#FBBF24]">
+                  {activeRegionConfig.displayName} • POT {(activePotIndex ?? 0) + 1} / {maxRegionPots}
+                </span>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {spotlightCountries.map(({ groupLabel, code, country }) => (
+                    <span
+                      key={`${groupLabel}-${code}`}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#F59E0B]/40 bg-[#0D1016] px-2.5 py-1 text-xs font-bold text-[#F4F6FA]"
+                    >
+                      <MarbleSwatch
+                        colors={country?.flagColors ?? FALLBACK_FLAG_COLORS}
+                        label={country?.name ?? code}
+                        code={code}
+                        pattern={country?.marblePattern}
+                        size={16}
+                      />
+                      <span className="font-mono">{code}</span>
+                      <span className="text-[#F59E0B]">→ {groupLabel}</span>
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSkipReveal}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#2C3342] bg-[#0D1016] px-3 text-xs font-bold uppercase tracking-wider text-[#F4F6FA] transition-all duration-150 ease-out hover:border-[#E10600]/60 hover:bg-[#1E2430] active:scale-[0.98]"
+              >
+                <FastForward className="h-3.5 w-3.5 text-[#F59E0B]" aria-hidden="true" />
+                <span>Skip Reveal</span>
+              </button>
+            </div>
+          )}
 
           <div
             className={`grid grid-cols-1 gap-4 md:grid-cols-2 ${
@@ -287,10 +442,14 @@ export function GroupDrawPage({
             }`}
           >
             {activeGroups.map((group) => (
-              <RegionGroupCard
+              <DrawGroupCard
                 key={group.id}
                 regionDisplayName={activeRegionConfig.displayName}
                 group={group}
+                revealedPotCount={effectiveRevealedPotCount}
+                activePotIndex={activePotIndex}
+                isAnimating={isAnimating}
+                drawKey={`${drawCycle}:${drawResult.seed}:${drawResult.drawnAt}`}
               />
             ))}
           </div>

@@ -141,7 +141,6 @@ function createAuditStoreHarness(adapter?: RaceEngineAdapter) {
           runningRaceId={game.runningRaceId}
           saveSyncStatus={game.saveSyncStatus}
           saveSyncError={game.saveSyncError}
-          lastRaceSummary={game.lastRaceSummary}
           pendingUnsavedRace={game.pendingUnsavedRace}
           notice={game.notice}
           onSimulateNextRace={game.simulateNextRace}
@@ -197,7 +196,7 @@ describe('Sprint 4 Debugging & Bughunter Audit', () => {
     expect(originalDraw).not.toBeNull();
 
     harness.setFailSave(true);
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm & Save to Slot' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm & Enter Championship' }));
 
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent(/Cloud Firestore is unreachable/i);
@@ -209,7 +208,7 @@ describe('Sprint 4 Debugging & Bughunter Audit', () => {
 
     // Retry succeeds and preserves the exact draw
     harness.setFailSave(false);
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm & Save to Slot' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm & Enter Championship' }));
 
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Audit Draw Retry' })).toBeInTheDocument();
@@ -231,7 +230,7 @@ describe('Sprint 4 Debugging & Bughunter Audit', () => {
 
     // Fail Firestore save on Race #1
     harness.setFailSave(true);
-    fireEvent.click(screen.getByRole('button', { name: /Simulate Next Race/i }));
+    fireEvent.click(screen.getByRole('button', { name: /START RACE/i }));
 
     await waitFor(() => {
       expect(screen.getByText(/Round 1\/70 Save Pending/i)).toBeInTheDocument();
@@ -240,7 +239,7 @@ describe('Sprint 4 Debugging & Bughunter Audit', () => {
     // Progress and season state MUST NOT jump ahead!
     expect(harness.store.getState().activeSeason?.completedRacesCount).toBe(0);
     expect(screen.getByText('0 / 70 Races')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Simulate Next Race/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /START RACE/i })).toBeDisabled();
 
     const capturedResult = harness.store.getState().pendingUnsavedRace?.result;
     expect(capturedResult).toBeDefined();
@@ -265,7 +264,7 @@ describe('Sprint 4 Debugging & Bughunter Audit', () => {
     expect(harness.store.getState().activeSeason?.completedRacesCount).toBe(69);
 
     harness.setFailSave(true);
-    fireEvent.click(screen.getByRole('button', { name: /Simulate Next Race/i }));
+    fireEvent.click(screen.getByRole('button', { name: /START RACE/i }));
 
     await waitFor(() => {
       expect(screen.getByText(/Round 70\/70 Save Pending/i)).toBeInTheDocument();
@@ -352,7 +351,6 @@ describe('Sprint 4 Debugging & Bughunter Audit', () => {
             isRunning={false}
             saveSyncStatus="saved"
             saveSyncError={null}
-            lastRaceSummary={null}
             pendingUnsavedRace={null}
             onSimulateRace={onSimulate}
             onRetrySave={onRetry}
@@ -384,7 +382,6 @@ describe('Sprint 4 Debugging & Bughunter Audit', () => {
         runningRaceId={null}
         saveSyncStatus="saved"
         saveSyncError={null}
-        lastRaceSummary={null}
         pendingUnsavedRace={null}
         notice={null}
         onSimulateNextRace={onSimulate}
@@ -397,9 +394,9 @@ describe('Sprint 4 Debugging & Bughunter Audit', () => {
     );
 
     fireEvent.click(screen.getByRole('tab', { name: 'Asia' }));
-    expect(screen.getAllByText('Asia • Top 7 Direct Qualifiers')).toHaveLength(3);
+    expect(screen.getAllByText(/Asia • Top 7 Direct Qualifiers/i)).toHaveLength(3);
     fireEvent.click(screen.getByRole('tab', { name: 'Europe' }));
-    expect(screen.getAllByText('Europe • Top 11 Direct Qualifiers')).toHaveLength(2);
+    expect(screen.getAllByText(/Europe • Top 11 Direct Qualifiers/i)).toHaveLength(2);
     cleanup();
 
     // GroupDrawPage switches all 4 region tabs covering all 195 countries cleanly
