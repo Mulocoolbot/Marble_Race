@@ -6,6 +6,7 @@ import { createSeededRng, generateRegionalGroupDraw } from '../../engine/draw';
 import { calculateRacePoints } from '../../engine/scoring';
 import { createInitialSeason, recordRaceResult } from '../../engine/seasonManager';
 import { createGameStore } from '../../store/useGameStore';
+import { createEmptyHallOfFame } from '../../types/career';
 import { createEmptySaveSlots, SLOT_ID_TO_NUMBER, type SaveSlotId, type SaveSlotMetadata } from '../../types/saveSlot';
 import type { SeasonState } from '../../types/tournament';
 import { createRaceSimulationController, type RaceSimulationController } from '../raceController';
@@ -495,6 +496,22 @@ describe('Sprint 7 — Weather System, Qualifying, Yellow Flag, Emergency Marble
       loadSlot: async (_uid, slotId) => persisted.get(slotId)!,
       saveSlot,
       deleteSlot: async () => undefined,
+      loadHallOfFame: vi.fn(async () => createEmptyHallOfFame()),
+      recordTrackFastestLapIfBroken: vi.fn(async (_uid, trackId, candidate) => ({
+        isNewRecord: false,
+        trackId,
+        trackName: candidate.trackName ?? trackId,
+        previousMs: null,
+        newMs: candidate.fastestLapMs,
+        racerName: candidate.racerName,
+        countryCode: candidate.countryCode,
+        weather: candidate.weather,
+        hallOfFame: createEmptyHallOfFame(),
+      })),
+      recordCompletedSeason: vi.fn(async () => ({
+        recorded: false,
+        hallOfFame: createEmptyHallOfFame(),
+      })),
     });
 
     const unsub = store.getState().initAuth();

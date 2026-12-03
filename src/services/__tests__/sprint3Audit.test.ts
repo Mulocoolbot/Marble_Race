@@ -7,6 +7,7 @@ import { createInitialSeason } from '../../engine/seasonManager';
 import { SlotSelectPage } from '../../pages/SlotSelectPage';
 import type { AuthUser } from '../../services/authService';
 import { createGameStore, useGameStore } from '../../store/useGameStore';
+import { createEmptyHallOfFame } from '../../types/career';
 import {
   createEmptySaveSlots,
   type SaveSlotId,
@@ -73,6 +74,22 @@ describe('Sprint 3 Audit & Bug-Hunter Regression Tests', () => {
         return directUnsub;
       },
       listUserSlots: vi.fn(async () => createEmptySaveSlots()),
+      loadHallOfFame: vi.fn(async () => createEmptyHallOfFame()),
+      recordTrackFastestLapIfBroken: vi.fn(async (_uid, trackId, candidate) => ({
+        isNewRecord: false,
+        trackId,
+        trackName: candidate.trackName ?? trackId,
+        previousMs: null,
+        newMs: candidate.fastestLapMs,
+        racerName: candidate.racerName,
+        countryCode: candidate.countryCode,
+        weather: candidate.weather,
+        hallOfFame: createEmptyHallOfFame(),
+      })),
+      recordCompletedSeason: vi.fn(async () => ({
+        recorded: false,
+        hallOfFame: createEmptyHallOfFame(),
+      })),
     });
 
     const cleanup = store.getState().initAuth();
@@ -113,6 +130,22 @@ describe('Sprint 3 Audit & Bug-Hunter Regression Tests', () => {
       saveSlot,
       loadSlot,
       deleteSlot,
+      loadHallOfFame: vi.fn(async () => createEmptyHallOfFame()),
+      recordTrackFastestLapIfBroken: vi.fn(async (_uid, trackId, candidate) => ({
+        isNewRecord: false,
+        trackId,
+        trackName: candidate.trackName ?? trackId,
+        previousMs: null,
+        newMs: candidate.fastestLapMs,
+        racerName: candidate.racerName,
+        countryCode: candidate.countryCode,
+        weather: candidate.weather,
+        hallOfFame: createEmptyHallOfFame(),
+      })),
+      recordCompletedSeason: vi.fn(async () => ({
+        recorded: false,
+        hallOfFame: createEmptyHallOfFame(),
+      })),
     });
 
     const unsub = store.getState().initAuth();
@@ -206,6 +239,22 @@ describe('Sprint 3 Audit & Bug-Hunter Regression Tests', () => {
         };
       },
       listUserSlots,
+      loadHallOfFame: vi.fn(async () => createEmptyHallOfFame()),
+      recordTrackFastestLapIfBroken: vi.fn(async (_uid, trackId, candidate) => ({
+        isNewRecord: false,
+        trackId,
+        trackName: candidate.trackName ?? trackId,
+        previousMs: null,
+        newMs: candidate.fastestLapMs,
+        racerName: candidate.racerName,
+        countryCode: candidate.countryCode,
+        weather: candidate.weather,
+        hallOfFame: createEmptyHallOfFame(),
+      })),
+      recordCompletedSeason: vi.fn(async () => ({
+        recorded: false,
+        hallOfFame: createEmptyHallOfFame(),
+      })),
     });
 
     const unsub = store.getState().initAuth();

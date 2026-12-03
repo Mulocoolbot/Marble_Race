@@ -5,6 +5,7 @@ import { createMockRaceAdapter } from '../../engine/mockRaceSimulator';
 import { createLive3DRaceAdapter } from '../../engine/raceAdapter';
 import { createInitialSeason } from '../../engine/seasonManager';
 import type { AuthUser } from '../../services/authService';
+import { createEmptyHallOfFame } from '../../types/career';
 import { createEmptySaveSlots, type SaveSlotMetadata, type SaveSlotSummary } from '../../types/saveSlot';
 import { createGameStore } from '../useGameStore';
 
@@ -87,6 +88,22 @@ function createTestHarness() {
     loadSlot,
     saveSlot,
     deleteSlot,
+    loadHallOfFame: vi.fn(async () => createEmptyHallOfFame()),
+    recordTrackFastestLapIfBroken: vi.fn(async (_uid, trackId, candidate) => ({
+      isNewRecord: false,
+      trackId,
+      trackName: candidate.trackName ?? trackId,
+      previousMs: null,
+      newMs: candidate.fastestLapMs,
+      racerName: candidate.racerName,
+      countryCode: candidate.countryCode,
+      weather: candidate.weather,
+      hallOfFame: createEmptyHallOfFame(),
+    })),
+    recordCompletedSeason: vi.fn(async () => ({
+      recorded: false,
+      hallOfFame: createEmptyHallOfFame(),
+    })),
     raceAdapter: createMockRaceAdapter({ seed: 'store-test-seed' }),
   });
 
@@ -262,6 +279,22 @@ describe('useGameStore Steps 1-3 workflow', () => {
       loadSlot,
       saveSlot,
       deleteSlot,
+      loadHallOfFame: vi.fn(async () => createEmptyHallOfFame()),
+      recordTrackFastestLapIfBroken: vi.fn(async (_uid, trackId, candidate) => ({
+        isNewRecord: false,
+        trackId,
+        trackName: candidate.trackName ?? trackId,
+        previousMs: null,
+        newMs: candidate.fastestLapMs,
+        racerName: candidate.racerName,
+        countryCode: candidate.countryCode,
+        weather: candidate.weather,
+        hallOfFame: createEmptyHallOfFame(),
+      })),
+      recordCompletedSeason: vi.fn(async () => ({
+        recorded: false,
+        hallOfFame: createEmptyHallOfFame(),
+      })),
       raceAdapter: liveBridge.adapter,
     });
 

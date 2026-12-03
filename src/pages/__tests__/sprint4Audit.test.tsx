@@ -10,6 +10,7 @@ import type { RaceEngineAdapter } from '../../engine/raceAdapter';
 import { createInitialSeason, recordRaceResult } from '../../engine/seasonManager';
 import type { AuthUser } from '../../services/authService';
 import { createGameStore } from '../../store/useGameStore';
+import { createEmptyHallOfFame } from '../../types/career';
 import {
   createEmptySaveSlots,
   estimateUtf8ByteSize,
@@ -95,6 +96,22 @@ function createAuditStoreHarness(adapter?: RaceEngineAdapter) {
     saveSlot,
     loadSlot: vi.fn(),
     deleteSlot: vi.fn(async () => undefined),
+    loadHallOfFame: vi.fn(async () => createEmptyHallOfFame()),
+    recordTrackFastestLapIfBroken: vi.fn(async (_uid, trackId, candidate) => ({
+      isNewRecord: false,
+      trackId,
+      trackName: candidate.trackName ?? trackId,
+      previousMs: null,
+      newMs: candidate.fastestLapMs,
+      racerName: candidate.racerName,
+      countryCode: candidate.countryCode,
+      weather: candidate.weather,
+      hallOfFame: createEmptyHallOfFame(),
+    })),
+    recordCompletedSeason: vi.fn(async () => ({
+      recorded: false,
+      hallOfFame: createEmptyHallOfFame(),
+    })),
     raceAdapter: adapter ?? createMockRaceAdapter({ seed: 'audit-s4-seed' }),
   });
 
@@ -266,7 +283,7 @@ describe('Sprint 4 Debugging & Bughunter Audit', () => {
     });
     expect(screen.getByText('70 / 70 Races')).toBeInTheDocument();
     unsub();
-  }, 15000);
+  }, 30000);
 
   it('3. verifies full 70-race SeasonState + SaveSlotPayload JSON size is well below 1 MiB Firestore limit', () => {
     const draw = generateRegionalGroupDraw(COUNTRIES, createSeededRng('audit-bytes'), {

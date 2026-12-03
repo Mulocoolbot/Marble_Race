@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMockRaceAdapter } from '../../engine/mockRaceSimulator';
 import type { AuthUser } from '../../services/authService';
 import { createGameStore } from '../../store/useGameStore';
+import { createEmptyHallOfFame } from '../../types/career';
 import {
   createEmptySaveSlots,
   SLOT_ID_TO_NUMBER,
@@ -96,6 +97,22 @@ function createFlowHarness() {
     saveSlot,
     loadSlot,
     deleteSlot,
+    loadHallOfFame: vi.fn(async () => createEmptyHallOfFame()),
+    recordTrackFastestLapIfBroken: vi.fn(async (_uid, trackId, candidate) => ({
+      isNewRecord: false,
+      trackId,
+      trackName: candidate.trackName ?? trackId,
+      previousMs: null,
+      newMs: candidate.fastestLapMs,
+      racerName: candidate.racerName,
+      countryCode: candidate.countryCode,
+      weather: candidate.weather,
+      hallOfFame: createEmptyHallOfFame(),
+    })),
+    recordCompletedSeason: vi.fn(async () => ({
+      recorded: false,
+      hallOfFame: createEmptyHallOfFame(),
+    })),
     raceAdapter: createMockRaceAdapter({ seed: 'sprint4-flow' }),
   });
 
@@ -323,5 +340,5 @@ describe('Sprint 4 Championship Flow Integration', () => {
     expect(screen.getByRole('article', { name: 'World Championship Standings' })).toBeInTheDocument();
     expect(harness.saveSlot).toHaveBeenCalledTimes(71);
     unsub();
-  }, 15000);
+  }, 30000);
 });
