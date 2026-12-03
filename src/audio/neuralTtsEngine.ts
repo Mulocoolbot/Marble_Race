@@ -75,6 +75,7 @@ export interface NeuralTtsEngineOptions {
   readonly modelId?: string;
   readonly preferWebGpu?: boolean;
   readonly loadTimeoutMs?: number;
+  readonly synthesisTimeoutMs?: number;
   readonly onProgress?: (progress: NeuralTtsLoadProgress) => void;
 }
 
@@ -96,6 +97,7 @@ export interface NeuralTtsEngine {
 }
 
 export const DEFAULT_KOKORO_MODEL_ID = 'onnx-community/Kokoro-82M-v1.0-ONNX';
+export const DEFAULT_SYNTHESIS_TIMEOUT_MS = 4_000;
 const DEFAULT_LOAD_TIMEOUT_MS = 18_000;
 const PLAYBACK_WATCHDOG_MARGIN_MS = 2_500;
 
@@ -244,6 +246,7 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
   const modelId = options.modelId ?? DEFAULT_KOKORO_MODEL_ID;
   const fallbackSink = options.fallbackSink ?? createBrowserSpeechSink();
   const loadTimeoutMs = options.loadTimeoutMs ?? DEFAULT_LOAD_TIMEOUT_MS;
+  const synthesisTimeoutMs = Math.max(500, options.synthesisTimeoutMs ?? DEFAULT_SYNTHESIS_TIMEOUT_MS);
   const useCustomLoader = Boolean(options.loader);
   const canUseWorker =
     !useCustomLoader &&
@@ -278,6 +281,7 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
   let disposed = false;
   let speechToken = 0;
   let activeWorkerReqId: number | null = null;
+  let activeWorkerCleanup: (() => void) | null = null;
   let activePlayback: CommentatorAudioPlaybackHandle | null = null;
   let activeTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -289,6 +293,10 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
   };
 
   const cancelInFlightWorkerRequest = (): void => {
+    if (activeWorkerCleanup) {
+      activeWorkerCleanup();
+      activeWorkerCleanup = null;
+    }
     if (activeWorker && activeWorkerReqId !== null) {
       try {
         activeWorker.postMessage({ type: 'cancel', requestId: activeWorkerReqId });
@@ -383,6 +391,35 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
     }
   };
 
+  const raceInitWithCallerAbort = async (
+    promise: Promise<'webgpu' | 'wasm'>,
+    worker: WorkerLike,
+    signal?: AbortSignal,
+  ): Promise<'webgpu' | 'wasm'> => {
+    if (!signal) {
+      const resolved = await promise;
+      activeWorker = worker;
+      return resolved;
+    }
+    if (signal.aborted) {
+      throw new Error('Neural TTS worker loading aborted');
+    }
+    let abortHandler: (() => void) | null = null;
+    const abortRace = new Promise<never>((_resolve, reject) => {
+      abortHandler = () => reject(new Error('Neural TTS worker loading aborted'));
+      signal.addEventListener('abort', abortHandler, { once: true });
+    });
+    try {
+      const resolved = await Promise.race([promise, abortRace]);
+      activeWorker = worker;
+      return resolved;
+    } finally {
+      if (abortHandler) {
+        signal.removeEventListener('abort', abortHandler);
+      }
+    }
+  };
+
   const initWorkerBackend = async (
     candidates: ReadonlyArray<KokoroWorkerInitCandidate>,
     extraListener?: (progress: NeuralTtsLoadProgress) => void,
@@ -394,9 +431,11 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
     }
 
     if (sharedWorkerInitPromise && sharedWorker && sharedWorkerModelId === modelId) {
-      const resolvedBackend = await sharedWorkerInitPromise;
-      activeWorker = sharedWorker;
-      return resolvedBackend;
+      return raceInitWithCallerAbort(sharedWorkerInitPromise, sharedWorker, signal);
+    }
+
+    if (signal?.aborted) {
+      throw new Error('Neural TTS worker loading aborted');
     }
 
     if (!sharedWorker) {
@@ -416,12 +455,6 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
         }
         worker.removeEventListener('message', handleMessage);
         worker.removeEventListener('error', handleError);
-        signal?.removeEventListener('abort', handleAbort);
-      };
-
-      const handleAbort = () => {
-        cleanup();
-        reject(new Error('Neural TTS worker loading aborted'));
       };
 
       const handleError = () => {
@@ -465,11 +498,6 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
         }
       };
 
-      if (signal?.aborted) {
-        handleAbort();
-        return;
-      }
-
       timerId = setTimeout(() => {
         cleanup();
         reject(new Error(`Kokoro-82M worker init timed out after ${loadTimeoutMs}ms`));
@@ -477,37 +505,39 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
 
       worker.addEventListener('message', handleMessage);
       worker.addEventListener('error', handleError);
-      signal?.addEventListener('abort', handleAbort, { once: true });
 
       worker.postMessage({
         type: 'init',
         requestId: reqId,
         modelId,
         candidates,
+        allowWebGpu: options.preferWebGpu === true,
       });
     });
 
-    sharedWorkerInitPromise = initRun;
-    try {
-      const resolvedBackend = await initRun;
-      activeWorker = worker;
-      return resolvedBackend;
-    } catch (err) {
-      if (sharedWorker === worker && !sharedWorkerBackend) {
-        try {
-          worker.terminate();
-        } catch {
-          // ignore
+    const managedRun = initRun
+      .catch((err) => {
+        if (sharedWorker === worker && !sharedWorkerBackend) {
+          try {
+            worker.terminate();
+          } catch {
+            // ignore
+          }
+          sharedWorker = null;
+          sharedWorkerModelId = null;
         }
-        sharedWorker = null;
-        sharedWorkerModelId = null;
-      }
-      throw err;
-    } finally {
-      if (sharedWorkerInitPromise === initRun) {
-        sharedWorkerInitPromise = null;
-      }
-    }
+        throw err;
+      })
+      .finally(() => {
+        if (sharedWorkerInitPromise === managedRun) {
+          sharedWorkerInitPromise = null;
+        }
+      });
+
+    sharedWorkerInitPromise = managedRun;
+    void managedRun.catch(() => {});
+
+    return raceInitWithCallerAbort(managedRun, worker, signal);
   };
 
   const synthesizeInWorker = (
@@ -521,14 +551,27 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
 
     return new Promise<KokoroGeneratedAudio>((resolve, reject) => {
       let timerId: ReturnType<typeof setTimeout> | null = null;
+      let cleanedUp = false;
       const cleanup = () => {
+        if (cleanedUp) return;
+        cleanedUp = true;
         if (timerId !== null) {
           clearTimeout(timerId);
           timerId = null;
         }
+        if (activeWorkerCleanup === cancelAndCleanup) {
+          activeWorkerCleanup = null;
+        }
         worker.removeEventListener('message', handleMessage);
         worker.removeEventListener('error', handleError);
       };
+
+      const cancelAndCleanup = () => {
+        cleanup();
+        reject(new Error('Worker synthesis cancelled'));
+      };
+
+      activeWorkerCleanup = cancelAndCleanup;
 
       const handleError = () => {
         cleanup();
@@ -551,8 +594,13 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
 
       timerId = setTimeout(() => {
         cleanup();
-        reject(new Error('Worker synthesis timed out'));
-      }, 15_000);
+        try {
+          worker.postMessage({ type: 'cancel', requestId: reqId });
+        } catch {
+          // ignore worker cancel errors on timeout
+        }
+        reject(new Error(`Worker synthesis timed out after ${synthesisTimeoutMs}ms`));
+      }, synthesisTimeoutMs);
 
       worker.addEventListener('message', handleMessage);
       worker.addEventListener('error', handleError);
@@ -633,7 +681,7 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
         return readyProgress;
       }
 
-      const preferWebGpu = options.preferWebGpu ?? true;
+      const preferWebGpu = options.preferWebGpu ?? false;
       const hasWebGpu = preferWebGpu ? await detectWebGpuSupport() : false;
       const hasWasm = detectWasmSupport();
 
@@ -688,6 +736,9 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
           emitProgress(readyProgress, extraListener);
           return readyProgress;
         } catch {
+          if (disposed || signal?.aborted) {
+            return currentProgress;
+          }
           // If worker creation/loading fails (and caller did not exclusively require worker),
           // fall through to main-thread loader or speechSynthesis fallback.
         }
@@ -743,6 +794,7 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
       };
 
       const mainLoadPromise = runMainLoad();
+      void mainLoadPromise.catch(() => {});
       if (!useCustomLoader) {
         cachedSharedModelId = modelId;
         sharedMainInitPromise = mainLoadPromise;
@@ -770,6 +822,10 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
         if (!useCustomLoader && sharedMainInitPromise === mainLoadPromise) {
           sharedMainInitPromise = null;
         }
+      }
+
+      if (disposed || signal?.aborted) {
+        return currentProgress;
       }
 
       const fb = resolveFallbackBackend();
@@ -859,7 +915,11 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
       const voice = speechOptions?.voiceId ?? 'am_michael';
       const speed = speechOptions?.speed ?? 1.0;
 
-      if (status === 'ready' && activeWorker && options.audioEngine) {
+      if (
+        status === 'ready' &&
+        activeWorker &&
+        (options.audioEngine || getAudioMasterBus().isSupported())
+      ) {
         void synthesizeInWorker(activeWorker, text, voice, speed)
           .then((generated) => {
             if (disposed || token !== speechToken) return;

@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
   AlertCircle,
-  ArrowLeft,
   CheckCircle2,
   Lock,
   Save,
@@ -16,6 +15,7 @@ import {
 } from '../components/stageDefinitions';
 import { StageNavigationTabs } from '../components/StageNavigationTabs';
 import { StandingsTable } from '../components/StandingsTable';
+import { TopRightBackButton } from '../components/TopRightBackButton';
 import { WorldChampionPodium } from '../components/WorldChampionPodium';
 import { COUNTRY_BY_CODE } from '../data/countries';
 import { REGION_BY_ID, REGIONS } from '../data/regions';
@@ -25,7 +25,6 @@ import {
   type RegionalFastestLapCandidate,
 } from '../engine';
 import type { LiveWeatherType } from '../racing3d/weatherSystem';
-import type { AuthUser } from '../services/authService';
 import type {
   GameNotice,
   LastRaceSummary,
@@ -42,7 +41,6 @@ import type {
 } from '../types/tournament';
 
 export interface ChampionshipHubPageProps {
-  readonly user: AuthUser | null;
   readonly slotId: SaveSlotId;
   readonly seasonName: string;
   readonly season: SeasonState;
@@ -141,7 +139,6 @@ function resolveInitialStage(season: SeasonState): ActiveStageId {
 }
 
 export function ChampionshipHubPage({
-  user,
   slotId,
   seasonName,
   season,
@@ -264,11 +261,7 @@ export function ChampionshipHubPage({
             </h2>
 
             <p className="text-xs text-[#9BA5B7]">
-              Account:{' '}
-              <span className="font-semibold text-[#F4F6FA]">
-                {user?.displayName ?? user?.email ?? 'Google Account'}
-              </span>{' '}
-              • Season Progress:{' '}
+              Season Progress:{' '}
               <span className="tabular-nums font-bold text-[#F4F6FA]">
                 {season.completedRacesCount} / {season.totalPlannedRaces} Races
               </span>
@@ -298,15 +291,7 @@ export function ChampionshipHubPage({
               </button>
             )}
 
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={onBackToSlots}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:bg-[#1E2430] active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
-            >
-              <ArrowLeft className="h-4 w-4 text-[#9BA5B7]" aria-hidden="true" />
-              <span>Back to Save Slots</span>
-            </button>
+            <TopRightBackButton label="Back" disabled={isBusy} onClick={onBackToSlots} />
           </div>
         </div>
 

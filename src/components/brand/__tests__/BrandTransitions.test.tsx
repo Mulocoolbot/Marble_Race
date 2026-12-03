@@ -31,14 +31,14 @@ describe('Marble GP Brand & Transition Components', () => {
     const { rerender } = render(
       <LogoLoadingScreen
         variant="panel"
-        status="Loading 3D Track Sandbox..."
+        status="Loading Live 3D Race Arena..."
         detail="Preparing Three.js, Rapier3D WASM & TTS voice model"
       />,
     );
 
     const statusNode = screen.getByRole('status');
     expect(statusNode).toHaveAttribute('aria-busy', 'true');
-    expect(screen.getByText('Loading 3D Track Sandbox...')).toBeInTheDocument();
+    expect(screen.getByText('Loading Live 3D Race Arena...')).toBeInTheDocument();
     expect(
       screen.getByText('Preparing Three.js, Rapier3D WASM & TTS voice model'),
     ).toBeInTheDocument();

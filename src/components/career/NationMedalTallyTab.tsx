@@ -24,9 +24,8 @@ export function NationMedalTallyTab({
         <h3 className="mt-3 text-lg font-extrabold italic tracking-tight text-[#F4F6FA]">
           No Nation Medals Recorded Yet
         </h3>
-        <p className="mt-1.5 max-w-md text-sm leading-relaxed text-[#9BA5B7]">
-          World Championship podium finishes award Gold (#1), Silver (#2), and Bronze (#3) medals
-          to each nation&apos;s permanent career tally.
+        <p className="mt-1.5 max-w-md text-sm text-[#9BA5B7]">
+          World Championship podium finishes award Gold, Silver, and Bronze medals.
         </p>
         <button
           type="button"

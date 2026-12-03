@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { AlertCircle, ArrowLeft, Award, RefreshCw, Timer, Trophy, User } from 'lucide-react';
+import { AlertCircle, Award, RefreshCw, Timer, Trophy, User } from 'lucide-react';
+import { TopRightBackButton } from '../components/TopRightBackButton';
 import { NationMedalTallyTab } from '../components/career/NationMedalTallyTab';
 import { TrackRecordsTab } from '../components/career/TrackRecordsTab';
 import { WorldChampionsTab } from '../components/career/WorldChampionsTab';
@@ -59,26 +60,16 @@ export function HallOfFamePage({
         />
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0 space-y-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="mgp-skew-pill inline-flex bg-[#E10600] px-3 py-1 text-xs font-extrabold uppercase tracking-wider text-white">
-                <span className="inline-flex items-center gap-1.5">
-                  <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Career Archive</span>
-                </span>
+            <span className="mgp-skew-pill inline-flex bg-[#E10600] px-3 py-1 text-xs font-extrabold uppercase tracking-wider text-white">
+              <span className="inline-flex items-center gap-1.5">
+                <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Hall of Fame</span>
               </span>
-              <span className="rounded-lg border border-[#2C3342] bg-[#171B24] px-2.5 py-1 text-xs font-semibold text-[#F4F6FA]">
-                Official Marble GP Records
-              </span>
-            </div>
+            </span>
 
             <h2 className="text-2xl font-extrabold italic tracking-tight text-[#F4F6FA] sm:text-3xl">
-              Hall of Fame &amp; 70-Track Records
+              Champions &amp; Track Records
             </h2>
-            <p className="max-w-[65ch] text-sm leading-relaxed text-[#9BA5B7]">
-              Permanent career history of crowned World Champions, national podium medal standings,
-              and all-time fastest lap benchmarks across all {ALL_TRACKS.length} championship
-              circuits.
-            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -94,61 +85,40 @@ export function HallOfFamePage({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={onBack}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:bg-[#1E2430] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
-            >
-              <ArrowLeft className="h-4 w-4 text-[#9BA5B7]" aria-hidden="true" />
-              <span>{returnLabel}</span>
-            </button>
+            <TopRightBackButton label={returnLabel || 'Back'} onClick={onBack} />
           </div>
         </div>
 
-        <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div className="rounded-xl border border-[#242A36] bg-[#0D1016] px-4 py-3">
-            <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-[#9BA5B7]">
-              <span>Seasons Crowned</span>
-              <Trophy className="h-4 w-4 text-[#E10600]" aria-hidden="true" />
-            </div>
-            <p className="tabular-nums mt-1.5 text-2xl font-extrabold text-[#F4F6FA]">
+        <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-[#242A36] pt-4 text-xs text-[#9BA5B7]">
+          <span className="inline-flex items-center gap-2">
+            <Trophy className="h-3.5 w-3.5 text-[#E10600]" aria-hidden="true" />
+            <span>Seasons Crowned</span>
+            <strong className="tabular-nums text-sm font-extrabold text-[#F4F6FA]">
               {championsCount}
-            </p>
-          </div>
-
-          <div className="rounded-xl border border-[#242A36] bg-[#0D1016] px-4 py-3">
-            <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-[#9BA5B7]">
-              <span>Medaling Nations</span>
-              <Award className="h-4 w-4 text-amber-300" aria-hidden="true" />
-            </div>
-            <p className="tabular-nums mt-1.5 text-2xl font-extrabold text-[#F4F6FA]">
+            </strong>
+          </span>
+          <span className="inline-flex items-center gap-2">
+            <Award className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+            <span>Medaling Nations</span>
+            <strong className="tabular-nums text-sm font-extrabold text-[#F4F6FA]">
               {medalingNationsCount}
-            </p>
-          </div>
-
-          <div className="rounded-xl border border-[#242A36] bg-[#0D1016] px-4 py-3">
-            <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-[#9BA5B7]">
-              <span>Track Records Set</span>
-              <Timer className="h-4 w-4 text-violet-400" aria-hidden="true" />
-            </div>
-            <p className="tabular-nums mt-1.5 text-2xl font-extrabold text-[#F4F6FA]">
+            </strong>
+          </span>
+          <span className="inline-flex items-center gap-2">
+            <Timer className="h-3.5 w-3.5 text-[#9BA5B7]" aria-hidden="true" />
+            <span>Track Records</span>
+            <strong className="tabular-nums text-sm font-extrabold text-[#F4F6FA]">
               {recordedTracksCount} / {ALL_TRACKS.length}
-            </p>
-          </div>
+            </strong>
+          </span>
         </div>
       </header>
 
       {!user && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#242A36] bg-[#11141B] px-5 py-4 text-sm">
-          <div className="space-y-0.5">
-            <p className="font-semibold text-[#F4F6FA]">
-              Sign in with Google to sync your personal Career Hall of Fame
-            </p>
-            <p className="text-xs text-[#9BA5B7]">
-              You can browse all {ALL_TRACKS.length} official circuits below, or sign in to load
-              your saved champions, nation medals, and lap records.
-            </p>
-          </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#242A36] bg-[#11141B] px-5 py-3.5 text-sm">
+          <p className="font-semibold text-[#F4F6FA]">
+            Sign in to sync your personal career archive.
+          </p>
           <button
             type="button"
             onClick={onOpenAuthModal}

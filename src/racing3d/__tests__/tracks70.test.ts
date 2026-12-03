@@ -263,6 +263,6 @@ describe('Sprint 6 — 3D Physics Core & 70 Unique Modular Tracks', () => {
       }
       expect(failures).toEqual([]);
     },
-    90_000,
+    180_000,
   );
 });

@@ -3,19 +3,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { createEmptySaveSlots, type SaveSlotSummary } from '../../types/saveSlot';
 import { SlotSelectPage } from '../SlotSelectPage';
 
-const testUser = {
-  uid: 'uid-ui-1',
-  displayName: 'Pemain Uji',
-  email: 'pemain@gmail.com',
-  photoURL: null,
-};
-
 describe('SlotSelectPage', () => {
   it('renders loading skeletons and error recovery state', () => {
     const onRefresh = vi.fn(async () => {});
     const { rerender } = render(
       <SlotSelectPage
-        user={testUser}
         slots={createEmptySaveSlots()}
         slotsLoading={true}
         slotsError={null}
@@ -36,7 +28,6 @@ describe('SlotSelectPage', () => {
 
     rerender(
       <SlotSelectPage
-        user={testUser}
         slots={createEmptySaveSlots()}
         slotsLoading={false}
         slotsError="Connection failed."
@@ -58,7 +49,7 @@ describe('SlotSelectPage', () => {
     expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 
-  it('renders occupied and empty slots with New Championship, Load / Continue, and Delete Slot confirmation', () => {
+  it('renders vertical occupied and empty slots with clickable cards, track SVG thumbnail, and isolated delete confirmation', () => {
     const slots: readonly SaveSlotSummary[] = createEmptySaveSlots().map((slot, idx) =>
       idx === 0
         ? {
@@ -85,9 +76,8 @@ describe('SlotSelectPage', () => {
     const onLoadSlot = vi.fn(async () => {});
     const onDeleteSlot = vi.fn(async () => {});
 
-    render(
+    const { container } = render(
       <SlotSelectPage
-        user={testUser}
         slots={slots}
         slotsLoading={false}
         slotsError={null}
@@ -104,19 +94,32 @@ describe('SlotSelectPage', () => {
       />,
     );
 
-    expect(screen.getByText('Musim 2026 Alpha')).toBeInTheDocument();
-    expect(screen.getByText('12 / 70 Races')).toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/uid/i);
+    expect(container.textContent).not.toMatch(/@/);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Load / Continue' }));
+    expect(screen.getByText('Musim 2026 Alpha')).toBeInTheDocument();
+    expect(screen.getByText('Round 12 / 70')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: /circuit preview/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load Slot 1: Musim 2026 Alpha' }));
     expect(onLoadSlot).toHaveBeenCalledWith('slot_1');
+
+    // Opening delete confirmation, clicking card background, canceling, and confirming delete must NEVER trigger onLoadSlot
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Slot' }));
+    expect(onLoadSlot).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Load Slot 1: Musim 2026 Alpha' }));
+    expect(onLoadSlot).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(onLoadSlot).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete Slot' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm Delete' }));
     expect(onDeleteSlot).toHaveBeenCalledWith('slot_1');
+    expect(onLoadSlot).toHaveBeenCalledTimes(1);
 
-    const newButtons = screen.getAllByRole('button', { name: 'New Championship' });
-    expect(newButtons).toHaveLength(2);
-    fireEvent.click(newButtons[0]!);
+    const emptySlots = screen.getAllByRole('button', { name: /Empty Slot/i });
+    expect(emptySlots).toHaveLength(2);
+    fireEvent.click(emptySlots[0]!);
     expect(onNewChampionship).toHaveBeenCalledWith('slot_2', 'Championship 2026 — Slot 2');
   });
 });

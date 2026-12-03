@@ -1,13 +1,10 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft } from 'lucide-react';
 import { getAnthemEngine } from './audio/anthemEngine';
 import { getVideoRecorder } from './services/videoRecorder';
-import { AppHeader } from './components/AppHeader';
 import { AuthModal } from './components/AuthModal';
 import { LogoLoadingScreen } from './components/brand/LogoLoadingScreen';
 import { LogoWipeTransition } from './components/brand/LogoWipeTransition';
 import { ChampionshipOpeningModal } from './components/cinematic/ChampionshipOpeningModal';
-import { CountryVerifierPanel } from './components/CountryVerifierPanel';
 import { PostRaceResultFlow } from './components/race/PostRaceResultFlow';
 import { PreRoundStandingsView } from './components/race/PreRoundStandingsView';
 import {
@@ -16,14 +13,15 @@ import {
   resolveStandingQuota,
   type StandingQuotaConfig,
 } from './components/race/roundStandingsHelpers';
-import { RegionSummaryGrid } from './components/RegionSummaryGrid';
 import { COUNTRIES, getCountryCountsByRegion } from './data/countries';
 import { REGIONS } from './data/regions';
 import type { RaceScenario } from './engine';
 import { ChampionshipHubPage } from './pages/ChampionshipHubPage';
+import { CountryDirectoryPage } from './pages/CountryDirectoryPage';
 import { GroupDrawPage } from './pages/GroupDrawPage';
 import { HallOfFamePage } from './pages/HallOfFamePage';
 import { HomePage } from './pages/HomePage';
+import { MainMenuPage } from './pages/MainMenuPage';
 import { SlotSelectPage } from './pages/SlotSelectPage';
 import { getTrackForRace } from './racing3d/tracks';
 import type { LiveWeatherType } from './racing3d/weatherSystem';
@@ -40,19 +38,19 @@ import type { TrackRecordBreakResult } from './types/career';
 import { STAGE_LABELS, type SaveSlotId } from './types/saveSlot';
 import type { CountryCode, GroupStanding, RaceRecord, RegionId, StageId } from './types/tournament';
 
-const TrackPreviewModal = lazy(() => import('./components/TrackPreviewModal'));
 const LiveRacePage = lazy(() => import('./pages/LiveRacePage'));
 
 const ALLOWED_QUERY_REGEX = /^[a-zA-Z0-9\s.'-]*$/;
 
 const VIEW_TRANSITION_LABELS: Readonly<Record<GameView, string>> = {
-  home: 'MARBLE GP — PADDOCK',
+  home: 'MARBLE GP — TITLE',
+  main_menu: 'MAIN MENU',
   slots: 'GARAGE SAVE SLOTS',
   group_draw: 'OFFICIAL GRID DRAW',
   championship_hub: 'CHAMPIONSHIP HUB',
   live_race: 'LIVE RACE BROADCAST',
-  countries: '195-COUNTRY ROSTER',
-  hall_of_fame: 'HALL OF FAME — CAREER ARCHIVE',
+  countries: 'COUNTRY DIRECTORY',
+  hall_of_fame: 'HALL OF FAME',
 };
 
 type BroadcastRoundFlowState =
@@ -81,8 +79,7 @@ export function App() {
   const [selectedRegion, setSelectedRegion] = useState<'all' | RegionId>('all');
   const [query, setQuery] = useState('');
   const [isRevalidating, setIsRevalidating] = useState(false);
-  const [trackSandboxOpen, setTrackSandboxOpen] = useState(false);
-  const [hallOfFameReturnView, setHallOfFameReturnView] = useState<'home' | 'championship_hub'>('home');
+  const [hallOfFameReturnView, setHallOfFameReturnView] = useState<'main_menu' | 'championship_hub'>('main_menu');
   const [pendingOpening, setPendingOpening] = useState<{
     readonly slotId: SaveSlotId;
     readonly seasonName: string;
@@ -117,14 +114,14 @@ export function App() {
 
   const isMenuView =
     ui.currentView === 'home' ||
+    ui.currentView === 'main_menu' ||
     ui.currentView === 'slots' ||
     ui.currentView === 'group_draw' ||
     ui.currentView === 'championship_hub' ||
     ui.currentView === 'countries' ||
     ui.currentView === 'hall_of_fame';
 
-  const shouldPlayMenuAnthem =
-    isMenuView && !trackSandboxOpen && pendingOpening === null;
+  const shouldPlayMenuAnthem = isMenuView && pendingOpening === null;
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -172,7 +169,7 @@ export function App() {
     if (pendingOpening !== null) {
       return;
     }
-    if (ui.currentView === 'live_race' || trackSandboxOpen) {
+    if (ui.currentView === 'live_race') {
       anthemEngine.fadeOut(0.45);
       return;
     }
@@ -184,7 +181,6 @@ export function App() {
     anthemState.unlocked,
     pendingOpening,
     shouldPlayMenuAnthem,
-    trackSandboxOpen,
     ui.currentView,
   ]);
 
@@ -206,10 +202,6 @@ export function App() {
         setBroadcastFlow({ kind: 'idle' });
         return;
       }
-      if (trackSandboxOpen) {
-        setTrackSandboxOpen(false);
-        return;
-      }
       if (storeState.currentView === 'championship_hub') {
         storeState.navigateTo('slots');
       } else if (
@@ -223,12 +215,14 @@ export function App() {
           storeState.activeSeason &&
           storeState.activeSlotId
             ? 'championship_hub'
-            : 'home';
+            : 'main_menu';
         storeState.navigateTo(target);
       } else if (
         storeState.currentView === 'slots' ||
         storeState.currentView === 'countries'
       ) {
+        storeState.navigateTo('main_menu');
+      } else if (storeState.currentView === 'main_menu') {
         storeState.navigateTo('home');
       }
     };
@@ -237,7 +231,7 @@ export function App() {
     return () => {
       window.removeEventListener('popstate', handlePopState);
     };
-  }, [anthemEngine, broadcastFlow.kind, hallOfFameReturnView, pendingOpening, trackSandboxOpen]);
+  }, [anthemEngine, broadcastFlow.kind, hallOfFameReturnView, pendingOpening]);
 
   const prevHistoryOverlayRef = useRef<string>('home');
   useEffect(() => {
@@ -249,16 +243,13 @@ export function App() {
           ? 'live_race'
           : ui.currentView === 'championship_hub' && broadcastFlow.kind !== 'idle'
             ? `broadcast:${broadcastFlow.kind}`
-            : trackSandboxOpen
-              ? 'sandbox'
-              : ui.currentView;
+            : ui.currentView;
     const prev = prevHistoryOverlayRef.current;
     prevHistoryOverlayRef.current = token;
     if (
       token !== prev &&
       (token === 'live_race' ||
         token === 'opening' ||
-        token === 'sandbox' ||
         token.startsWith('broadcast:'))
     ) {
       try {
@@ -267,7 +258,7 @@ export function App() {
         // Ignore restricted history API in sandboxed environments
       }
     }
-  }, [broadcastFlow.kind, pendingOpening, trackSandboxOpen, ui.currentView]);
+  }, [broadcastFlow.kind, pendingOpening, ui.currentView]);
 
   if (
     broadcastFlow.kind !== 'idle' &&
@@ -333,6 +324,10 @@ export function App() {
     navigateTo('home');
   }, [navigateTo]);
 
+  const handleGoMainMenu = useCallback(() => {
+    navigateTo('main_menu');
+  }, [navigateTo]);
+
   const handleBackToSlots = useCallback(() => {
     navigateTo('slots');
   }, [navigateTo]);
@@ -343,7 +338,7 @@ export function App() {
 
   const { loadUserHallOfFame } = career;
   const handleOpenHallOfFame = useCallback(
-    (returnView: 'home' | 'championship_hub') => {
+    (returnView: 'main_menu' | 'championship_hub') => {
       setHallOfFameReturnView(returnView);
       navigateTo('hall_of_fame');
       if (useGameStore.getState().user) {
@@ -360,7 +355,7 @@ export function App() {
       state.activeSeason &&
       state.activeSlotId
         ? 'championship_hub'
-        : 'home';
+        : 'main_menu';
     navigateTo(target);
   }, [hallOfFameReturnView, navigateTo]);
 
@@ -486,9 +481,7 @@ export function App() {
           ? STAGE_LABELS[activeStage].toUpperCase()
           : VIEW_TRANSITION_LABELS[ui.currentView];
 
-  const recordingEventLabel = season.activeSeasonName
-    ? `${season.activeSeasonName}_${ui.currentView}`
-    : `MarbleGP_${ui.currentView}`;
+  const isFullscreenScreen = ui.currentView === 'home' || ui.currentView === 'main_menu';
 
   return (
     <div className="mgp-carbon-canvas flex min-h-screen flex-col overflow-x-hidden bg-[#0A0C10] text-[#F4F6FA]">
@@ -498,37 +491,39 @@ export function App() {
         scope="global"
       />
 
-      <AppHeader
-        user={auth.user}
-        authLoading={auth.authLoading}
-        authBusy={auth.authBusy}
-        anthemMuted={anthemState.muted}
-        anthemVolume={anthemState.volume}
-        recordingEventLabel={recordingEventLabel}
-        onToggleAnthemMute={handleToggleAnthemMute}
-        onChangeAnthemVolume={handleChangeAnthemVolume}
-        onGoHome={handleGoHome}
-        onOpenAuthModal={auth.openAuthModal}
-        onSignOut={auth.signOutUser}
-      />
-
-      <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 px-3 py-5 sm:space-y-8 sm:px-6 sm:py-8 lg:px-8">
+      <main
+        className={
+          isFullscreenScreen
+            ? 'w-full flex-1'
+            : 'mx-auto w-full max-w-7xl flex-1 space-y-6 px-3 py-5 sm:space-y-8 sm:px-6 sm:py-8 lg:px-8'
+        }
+      >
         {ui.currentView === 'home' && (
           <HomePage
-            totalCountries={COUNTRIES.length}
-            regions={REGIONS}
-            countsByRegion={countsByRegion}
-            isLoggedIn={auth.user !== null}
-            onStart={ui.handleStartClick}
+            user={auth.user}
+            authLoading={auth.authLoading}
+            authBusy={auth.authBusy}
+            anthemMuted={anthemState.muted}
+            anthemVolume={anthemState.volume}
+            onStart={handleGoMainMenu}
+            onToggleAnthemMute={handleToggleAnthemMute}
+            onChangeAnthemVolume={handleChangeAnthemVolume}
+            onOpenAuthModal={auth.openAuthModal}
+            onSignOut={auth.signOutUser}
+          />
+        )}
+
+        {ui.currentView === 'main_menu' && (
+          <MainMenuPage
+            onBeginChampionship={ui.handleStartClick}
+            onOpenHallOfFame={() => handleOpenHallOfFame('main_menu')}
             onOpenCountries={handleOpenCountries}
-            onOpenHallOfFame={() => handleOpenHallOfFame('home')}
-            onOpenTrackPreview={() => setTrackSandboxOpen(true)}
+            onBack={handleGoHome}
           />
         )}
 
         {ui.currentView === 'slots' && (
           <SlotSelectPage
-            user={auth.user}
             slots={slot.slots}
             slotsLoading={slot.slotsLoading}
             slotsError={slot.slotsError}
@@ -536,7 +531,7 @@ export function App() {
             busyAction={slot.busyAction}
             activeSlotId={season.activeSlotId}
             notice={ui.notice}
-            onBackHome={handleGoHome}
+            onBackHome={handleGoMainMenu}
             onRefreshSlots={slot.refreshSlots}
             onNewChampionship={handleStartNewChampionshipOpening}
             onLoadSlot={slot.loadExistingSlot}
@@ -587,7 +582,6 @@ export function App() {
             />
           ) : (
             <ChampionshipHubPage
-              user={auth.user}
               slotId={season.activeSlotId}
               seasonName={season.activeSeasonName ?? 'Championship'}
               season={season.activeSeason}
@@ -643,13 +637,7 @@ export function App() {
             hallOfFame={career.hallOfFame}
             loading={career.hallOfFameLoading}
             error={career.hallOfFameError}
-            returnLabel={
-              hallOfFameReturnView === 'championship_hub' &&
-              season.activeSeason &&
-              season.activeSlotId
-                ? 'Back to Championship Hub'
-                : 'Back to Home'
-            }
+            returnLabel="Back"
             onBack={handleReturnFromHallOfFame}
             onRefresh={career.loadUserHallOfFame}
             onOpenAuthModal={auth.openAuthModal}
@@ -658,38 +646,25 @@ export function App() {
         )}
 
         {ui.currentView === 'countries' && (
-          <div className="space-y-6">
-            <button
-              type="button"
-              onClick={handleGoHome}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#11141B] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:bg-[#171B24] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
-            >
-              <ArrowLeft className="h-4 w-4 text-[#9BA5B7]" aria-hidden="true" />
-              <span>Back to Home</span>
-            </button>
-
-            <RegionSummaryGrid
-              regions={REGIONS}
-              countsByRegion={countsByRegion}
-              selectedRegion={selectedRegion}
-              onSelectRegion={setSelectedRegion}
-            />
-
-            <CountryVerifierPanel
-              countries={visibleCountries}
-              totalCount={COUNTRIES.length}
-              query={query}
-              onQueryChange={setQuery}
-              queryError={queryError}
-              onSanitizeQuery={() => setQuery((prev) => prev.replace(/[^a-zA-Z0-9\s.'-]/g, ''))}
-              onResetFilters={() => {
-                setQuery('');
-                setSelectedRegion('all');
-              }}
-              isRevalidating={isRevalidating}
-              onRevalidate={handleRevalidate}
-            />
-          </div>
+          <CountryDirectoryPage
+            regions={REGIONS}
+            countsByRegion={countsByRegion}
+            selectedRegion={selectedRegion}
+            onSelectRegion={setSelectedRegion}
+            countries={visibleCountries}
+            totalCount={COUNTRIES.length}
+            query={query}
+            onQueryChange={setQuery}
+            queryError={queryError}
+            onSanitizeQuery={() => setQuery((prev) => prev.replace(/[^a-zA-Z0-9\s.'-]/g, ''))}
+            onResetFilters={() => {
+              setQuery('');
+              setSelectedRegion('all');
+            }}
+            isRevalidating={isRevalidating}
+            onRevalidate={handleRevalidate}
+            onBack={handleGoMainMenu}
+          />
         )}
       </main>
 
@@ -714,34 +689,6 @@ export function App() {
         anthemEngine={anthemEngine}
         onComplete={handleCompleteOpening}
       />
-
-      {trackSandboxOpen && (
-        <Suspense
-          fallback={
-            <LogoLoadingScreen
-              variant="fullscreen"
-              status="Loading 3D Track Sandbox..."
-              detail="Preparing Three.js & Rapier3D WASM circuit engine"
-            />
-          }
-        >
-          <TrackPreviewModal
-            isOpen={trackSandboxOpen}
-            onClose={() => setTrackSandboxOpen(false)}
-          />
-        </Suspense>
-      )}
-
-      <footer className="border-t border-[#242A36] bg-[#0D1016] py-5">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 text-xs text-[#9BA5B7] sm:px-6 lg:px-8">
-          <span className="font-semibold text-[#F4F6FA]">
-            Marble GP — Official 70-Race World Championship
-          </span>
-          <span className="tabular-nums">
-            {COUNTRIES.length} Countries • {REGIONS.length} Qualification Regions
-          </span>
-        </div>
-      </footer>
     </div>
   );
 }

@@ -32,6 +32,7 @@ import type {
 
 export type GameView =
   | 'home'
+  | 'main_menu'
   | 'slots'
   | 'group_draw'
   | 'championship_hub'

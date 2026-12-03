@@ -1,11 +1,10 @@
-import { AlertCircle, ArrowLeft, CheckCircle2, RefreshCw, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, RefreshCw, X } from 'lucide-react';
 import { SlotCard } from '../components/SlotCard';
-import type { AuthUser } from '../services/authService';
+import { TopRightBackButton } from '../components/TopRightBackButton';
 import type { GameNotice, SlotBusyAction } from '../store/useGameStore';
 import type { SaveSlotId, SaveSlotSummary } from '../types/saveSlot';
 
 export interface SlotSelectPageProps {
-  readonly user: AuthUser | null;
   readonly slots: readonly SaveSlotSummary[];
   readonly slotsLoading: boolean;
   readonly slotsError: string | null;
@@ -22,7 +21,6 @@ export interface SlotSelectPageProps {
 }
 
 export function SlotSelectPage({
-  user,
   slots,
   slotsLoading,
   slotsError,
@@ -38,49 +36,24 @@ export function SlotSelectPage({
   onClearNotice,
 }: SlotSelectPageProps) {
   return (
-    <section aria-label="Save Slot Selection" className="space-y-6">
-      <div className="relative flex flex-wrap items-center justify-between gap-4 overflow-hidden rounded-2xl border border-[#242A36] bg-[#11141B] p-4 sm:p-5">
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 left-0 w-1 bg-[#E10600]"
-        />
-        <div className="min-w-0 space-y-1">
-          <h2 className="text-lg font-extrabold italic tracking-tight text-[#F4F6FA]">
-            Select Championship Save Slot
-          </h2>
-          <p className="break-words text-sm text-[#9BA5B7]">
-            Signed in as{' '}
-            <span className="font-semibold text-[#F4F6FA]">
-              {user?.displayName ?? user?.email ?? 'Google Account'}
-            </span>
-            {user?.displayName && user.email ? ` (${user.email})` : ''}
-          </p>
-          {user && (
-            <p className="break-all font-mono text-xs text-[#6E788B]">
-              UID: {user.uid}
-            </p>
-          )}
-        </div>
+    <section aria-label="Save Slot Selection" className="mx-auto w-full max-w-4xl space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <h2 className="text-xl font-extrabold italic tracking-tight text-[#F4F6FA] sm:text-2xl">
+          Save Slots
+        </h2>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onBackHome}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:bg-[#1E2430] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
-          >
-            <ArrowLeft className="h-4 w-4 text-[#9BA5B7]" aria-hidden="true" />
-            <span>Back</span>
-          </button>
-
+        <div className="flex items-center gap-2">
           <button
             type="button"
             disabled={slotsLoading || busySlotId !== null}
             onClick={() => void onRefreshSlots()}
             className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:bg-[#1E2430] active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
           >
-            <RefreshCw className="h-4 w-4 text-[#9BA5B7]" aria-hidden="true" />
+            <RefreshCw className={`h-4 w-4 text-[#9BA5B7] ${slotsLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
             <span>Refresh</span>
           </button>
+
+          <TopRightBackButton onClick={onBackHome} />
         </div>
       </div>
 
@@ -113,12 +86,12 @@ export function SlotSelectPage({
       )}
 
       {slotsLoading ? (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+        <div className="flex flex-col gap-4">
           {[1, 2, 3].map((idx) => (
             <div
               key={idx}
               aria-label={`Loading slot ${idx}`}
-              className="h-80 animate-pulse rounded-2xl border border-[#242A36] bg-[#11141B] p-5"
+              className="h-28 animate-pulse rounded-2xl border border-[#242A36] bg-[#11141B] p-5 sm:h-32"
             />
           ))}
         </div>
@@ -143,7 +116,7 @@ export function SlotSelectPage({
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+        <div className="flex flex-col gap-4">
           {slots.map((slot) => (
             <SlotCard
               key={slot.slotId}

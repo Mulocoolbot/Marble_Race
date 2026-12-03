@@ -172,8 +172,8 @@ export const NextRacePanel = memo(function NextRacePanel({
                       Round {pendingUnsavedRace.globalRound}/70 Save Pending
                     </p>
                     <p className="mt-0.5 text-[#F4B8B5]">
-                      {saveSyncError ?? 'Failed to sync with Cloud Firestore.'} Standings and
-                      season progress remain unchanged to stay synchronized with the cloud.
+                      {saveSyncError ?? 'Cloud sync failed.'} Standings and season progress remain
+                      unchanged until saved.
                     </p>
                   </div>
                 </div>
@@ -393,7 +393,7 @@ export const NextRacePanel = memo(function NextRacePanel({
 
             {saveSyncStatus === 'error' && !pendingUnsavedRace && (
               <div className="rounded-xl border border-[#E10600]/60 bg-[#E10600]/10 p-3 text-xs text-[#FFD4D2]">
-                <p>{saveSyncError ?? 'Firestore synchronization failed.'}</p>
+                <p>{saveSyncError ?? 'Cloud sync failed.'}</p>
                 <button
                   type="button"
                   disabled={busy}
@@ -409,8 +409,7 @@ export const NextRacePanel = memo(function NextRacePanel({
           <div className="flex h-full flex-col justify-center space-y-2 text-sm text-[#9BA5B7]">
             <p className="font-bold text-[#F4F6FA]">No Races Run Yet</p>
             <p className="text-xs leading-relaxed">
-              Click &ldquo;Simulate Next Race (Quick Sim)&rdquo; to run the next round and
-              immediately sync standings to Slot {slotNumber}.
+              Launch Live 3D Race or Simulate Next Race to record Round 1 to Slot {slotNumber}.
             </p>
           </div>
         )}

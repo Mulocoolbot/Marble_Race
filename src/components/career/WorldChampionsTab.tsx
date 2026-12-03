@@ -36,9 +36,8 @@ export function WorldChampionsTab({
         <h3 className="mt-3 text-lg font-extrabold italic tracking-tight text-[#F4F6FA]">
           No World Champions Crowned Yet
         </h3>
-        <p className="mt-1.5 max-w-md text-sm leading-relaxed text-[#9BA5B7]">
-          Complete all 70 races of a Marble GP season to enshrine the World Champion, runner-up,
-          and third-place podium finishers here.
+        <p className="mt-1.5 max-w-md text-sm text-[#9BA5B7]">
+          Finish a 70-race championship season to record the podium here.
         </p>
         <button
           type="button"

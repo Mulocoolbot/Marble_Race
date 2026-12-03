@@ -33,7 +33,7 @@ export function CountryVerifierPanel({
             htmlFor="country-search-input"
             className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-[#9BA5B7]"
           >
-            Verify Country or ISO-3 Code
+            Search Country or Code
           </label>
           <div className="relative flex items-center">
             <Search className="pointer-events-none absolute left-3.5 h-4 w-4 text-[#6E788B]" aria-hidden="true" />
@@ -42,7 +42,7 @@ export function CountryVerifierPanel({
               type="text"
               value={query}
               onChange={(event) => onQueryChange(event.target.value)}
-              placeholder="Search: Indonesia, IDN, Turkey, Vatican..."
+              placeholder="Search: Indonesia, IDN, Brazil..."
               className="min-h-[44px] w-full rounded-xl border border-[#2C3342] bg-[#0D1016] pl-10 pr-11 text-sm text-[#F4F6FA] placeholder:text-[#6E788B] transition-all duration-150 ease-out focus-visible:border-[#E10600] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]/30"
             />
             {query.length > 0 ? (
@@ -69,7 +69,7 @@ export function CountryVerifierPanel({
             className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:bg-[#1E2430] active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
           >
             <RefreshCw className={`h-4 w-4 text-[#9BA5B7] ${isRevalidating ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>Re-verify</span>
+            <span>Refresh</span>
           </button>
         </div>
       </div>

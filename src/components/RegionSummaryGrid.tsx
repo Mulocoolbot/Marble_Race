@@ -20,9 +20,9 @@ export function RegionSummaryGrid({
   return (
     <section aria-label="Country count summary by region" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-base font-extrabold italic tracking-tight text-[#F4F6FA]">
-          {regions.length} Qualification Regions Distribution
-        </h2>
+        <h3 className="text-base font-extrabold italic tracking-tight text-[#F4F6FA]">
+          Regions
+        </h3>
         <button
           type="button"
           aria-pressed={selectedRegion === 'all'}
@@ -58,10 +58,7 @@ export function RegionSummaryGrid({
             >
               <div className="flex w-full items-start justify-between gap-2">
                 <div>
-                  <p className="text-xs font-bold uppercase tracking-wider text-[#9BA5B7]">
-                    {region.id.replace('_', ' / ')}
-                  </p>
-                  <h3 className="mt-1 text-base font-bold tracking-tight text-[#F4F6FA]">
+                  <h3 className="text-base font-bold tracking-tight text-[#F4F6FA]">
                     {region.displayName}
                   </h3>
                 </div>
@@ -81,15 +78,15 @@ export function RegionSummaryGrid({
                 </span>
               </div>
 
-              <div className="mt-5 w-full space-y-2 border-t border-[#242A36] pt-3 text-xs text-[#9BA5B7]">
+              <div className="mt-4 w-full space-y-2 border-t border-[#242A36] pt-3 text-xs text-[#9BA5B7]">
                 <div className="flex items-center justify-between">
                   <span>Groups</span>
-                  <span className="tabular-nums font-mono font-semibold text-[#F4F6FA]">
-                    [{region.groupSizes.join(', ')}]
+                  <span className="tabular-nums font-semibold text-[#F4F6FA]">
+                    {region.groupSizes.length} ({region.groupSizes.join(' / ')})
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
-                  <span>Qualification Quota</span>
+                  <span>Qualifiers</span>
                   <span className="tabular-nums font-semibold text-[#F4F6FA]">
                     {qualifierTotal} Countries
                   </span>

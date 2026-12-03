@@ -49,7 +49,7 @@ export function AuthModal({
     return null;
   }
 
-  const displayName = user?.displayName ?? user?.email ?? 'Google Account';
+  const displayName = user?.displayName?.trim() || 'Player';
 
   return (
     <div
@@ -68,12 +68,12 @@ export function AuthModal({
             <MarbleGpLogo variant="compact" size="sm" decorative />
             <div>
               <h2 id="auth-modal-title" className="text-lg font-extrabold italic tracking-tight text-[#F4F6FA]">
-                {user ? 'Google Account Connected' : 'Sign In to Continue'}
+                {user ? 'Account Connected' : 'Sign In to Continue'}
               </h2>
               <p className="mt-1 text-sm text-[#9BA5B7]">
                 {user
-                  ? 'Active session is used to save and load your 3 personal Save Slots.'
-                  : 'Use your Google account (Gmail) to safely sync your 70-race progress to the cloud.'}
+                  ? 'Active session is ready for your 3 Save Slots.'
+                  : 'Sign in with Google to save and load your 3 Championship Slots.'}
               </p>
             </div>
           </div>
@@ -118,8 +118,7 @@ export function AuthModal({
               )}
               <div className="min-w-0">
                 <p className="truncate text-sm font-semibold text-[#F4F6FA]">{displayName}</p>
-                {user.email && <p className="truncate text-xs text-[#9BA5B7]">{user.email}</p>}
-                <p className="truncate font-mono text-[11px] text-[#6E788B]">UID: {user.uid}</p>
+                <p className="text-xs font-medium text-emerald-400">Cloud Sync Active</p>
               </div>
             </div>
 
@@ -164,7 +163,7 @@ export function AuthModal({
               }}
               className="inline-flex min-h-[44px] w-full items-center justify-center gap-2.5 rounded-xl bg-[#E10600] px-4 text-sm font-bold text-white transition-all duration-150 ease-out hover:bg-[#FF1E17] active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] focus-visible:ring-offset-2 focus-visible:ring-offset-[#11141B]"
             >
-              <span>{authBusy ? 'Connecting to Google...' : 'Sign in with Google (Gmail)'}</span>
+              <span>{authBusy ? 'Connecting...' : 'Sign in with Google'}</span>
             </button>
           </div>
         )}

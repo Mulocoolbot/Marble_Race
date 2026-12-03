@@ -1,7 +1,9 @@
 import { useState } from 'react';
-import { FolderOpen, Plus, Trash2, Trophy } from 'lucide-react';
+import { ChevronRight, Plus, Trash2, Trophy } from 'lucide-react';
+import { getTrackForRound } from '../racing3d/tracks';
 import type { SlotBusyAction } from '../store/useGameStore';
 import { STAGE_LABELS, type SaveSlotId, type SaveSlotSummary } from '../types/saveSlot';
+import { TrackThumbnailSvg } from './TrackThumbnailSvg';
 
 export interface SlotCardProps {
   readonly slot: SaveSlotSummary;
@@ -14,13 +16,6 @@ export interface SlotCardProps {
   readonly onDeleteSlot: (slotId: SaveSlotId) => Promise<void>;
 }
 
-function formatSavedTime(isoDate: string): string {
-  const parsed = new Date(isoDate);
-  return Number.isNaN(parsed.getTime())
-    ? '-'
-    : new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' }).format(parsed);
-}
-
 export function SlotCard({
   slot,
   isActive,
@@ -31,150 +26,164 @@ export function SlotCard({
   onLoadSlot,
   onDeleteSlot,
 }: SlotCardProps) {
-  const [seasonName, setSeasonName] = useState(`Championship 2026 — Slot ${slot.slotNumber}`);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const inputId = `slot-title-${slot.slotId}`;
   const locked = isBusy || isAnySlotBusy;
 
   if (slot.status === 'empty') {
+    const defaultSeasonName = `Championship 2026 — Slot ${slot.slotNumber}`;
     return (
-      <article
-        aria-label={`Empty Slot ${slot.slotNumber}`}
-        className="flex flex-col justify-between rounded-2xl border border-dashed border-[#343D4E] bg-[#11141B] p-5"
+      <button
+        type="button"
+        disabled={locked}
+        onClick={() => void onNewChampionship(slot.slotId, defaultSeasonName)}
+        aria-label={`Slot ${slot.slotNumber}: Empty Slot`}
+        className="group flex min-h-[108px] w-full items-center justify-between gap-4 rounded-2xl border border-dashed border-[#343D4E] bg-[#11141B] px-5 py-4 text-left transition-all duration-150 ease-out hover:border-[#E10600] hover:bg-[#171B24] active:scale-[0.99] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] sm:min-h-[120px] sm:px-6"
       >
-        <div>
-          <div className="flex items-center justify-between gap-2">
-            <span className="mgp-skew-pill inline-flex bg-[#171B24] px-2.5 py-1 text-xs font-bold uppercase tracking-wider text-[#F4F6FA] ring-1 ring-[#2C3342]">
-              <span>Slot {slot.slotNumber}</span>
-            </span>
-            <span className="text-xs font-semibold uppercase tracking-wider text-[#6E788B]">
-              Empty
-            </span>
-          </div>
-
-          <p className="mt-3 text-sm leading-relaxed text-[#9BA5B7]">
-            Empty slot ready for a new Championship with 195 countries and 70 races.
-          </p>
-
-          <div className="mt-4">
-            <label htmlFor={inputId} className="block text-xs font-semibold uppercase tracking-wider text-[#9BA5B7]">
-              Championship Name
-            </label>
-            <input
-              id={inputId}
-              type="text"
-              maxLength={80}
-              disabled={locked}
-              value={seasonName}
-              onChange={(event) => setSeasonName(event.target.value)}
-              className="mt-1.5 min-h-[44px] w-full rounded-xl border border-[#2C3342] bg-[#0D1016] px-3 text-sm text-[#F4F6FA] placeholder:text-[#6E788B] disabled:opacity-50 focus-visible:border-[#E10600] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]/30"
-            />
-          </div>
+        <div className="flex items-center gap-4">
+          <span className="mgp-skew-pill inline-flex bg-[#171B24] px-3 py-1 text-xs font-bold uppercase tracking-wider text-[#F4F6FA] ring-1 ring-[#2C3342]">
+            <span>Slot {slot.slotNumber}</span>
+          </span>
+          <span className="text-base font-extrabold italic tracking-tight text-[#9BA5B7] transition-colors group-hover:text-[#F4F6FA] sm:text-lg">
+            {isBusy && busyAction === 'create' ? 'Creating...' : 'Empty Slot'}
+          </span>
         </div>
 
-        <button
-          type="button"
-          disabled={locked}
-          onClick={() => void onNewChampionship(slot.slotId, seasonName)}
-          className="mt-5 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#E10600] px-4 text-sm font-bold text-white transition-all duration-150 ease-out hover:bg-[#FF1E17] active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
-        >
+        <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#2C3342] bg-[#171B24] text-[#9BA5B7] transition-colors group-hover:border-[#E10600] group-hover:bg-[#E10600] group-hover:text-white">
           <Plus className="h-4 w-4" aria-hidden="true" />
-          <span>{isBusy && busyAction === 'create' ? 'Creating...' : 'New Championship'}</span>
-        </button>
-      </article>
+        </span>
+      </button>
     );
   }
 
   const { metadata } = slot;
+  const activeRound = Math.min(metadata.totalRaces, Math.max(1, metadata.completedRaces + 1));
+  const activeTrack = getTrackForRound(activeRound);
   const progressPct = Math.round((metadata.completedRaces / metadata.totalRaces) * 100);
+  const statusText =
+    isBusy && busyAction === 'load'
+      ? 'Loading...'
+      : metadata.champion
+        ? 'Completed'
+        : isActive
+          ? 'Active'
+          : 'In Progress';
 
   return (
     <article
       aria-label={`Slot ${slot.slotNumber}: ${metadata.seasonName}`}
-      className={`flex flex-col justify-between rounded-2xl border bg-[#11141B] p-5 transition-all duration-150 ease-out ${
+      className={`group relative flex min-h-[116px] w-full flex-col gap-4 overflow-hidden rounded-2xl border bg-[#11141B] p-4 transition-all duration-150 ease-out sm:flex-row sm:items-center sm:p-5 ${
         isActive
           ? 'border-[#E10600] shadow-[0_0_24px_rgba(225,6,0,0.18)]'
-          : 'border-[#242A36] hover:border-[#343D4E]'
+          : 'border-[#242A36] hover:border-[#E10600]/75 hover:bg-[#151923]'
       }`}
     >
-      <div>
-        <div className="flex items-center justify-between gap-2">
-          <span className="mgp-skew-pill inline-flex bg-[#171B24] px-2.5 py-1 text-xs font-bold uppercase tracking-wider text-[#F4F6FA] ring-1 ring-[#2C3342]">
-            <span>Slot {slot.slotNumber}</span>
-          </span>
-          <span className="rounded-lg border border-[#E10600]/40 bg-[#E10600]/15 px-2.5 py-1 text-xs font-semibold text-[#FF7B76]">
-            {STAGE_LABELS[metadata.currentStage]}
-          </span>
-        </div>
+      <button
+        type="button"
+        disabled={locked}
+        onClick={() => {
+          if (!confirmDelete) {
+            void onLoadSlot(slot.slotId);
+          }
+        }}
+        aria-label={`Load Slot ${slot.slotNumber}: ${metadata.seasonName}`}
+        className="absolute inset-0 z-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] disabled:cursor-not-allowed"
+      />
 
-        <h3 className="mt-3 truncate text-base font-bold tracking-tight text-[#F4F6FA]">
-          {metadata.seasonName}
-        </h3>
-        <p className="mt-0.5 text-xs text-[#9BA5B7]">
-          Last saved: {formatSavedTime(metadata.updatedAt)}
-        </p>
+      <div className="pointer-events-none relative z-10 flex min-w-0 flex-1 flex-col gap-4 sm:flex-row sm:items-center">
+        <TrackThumbnailSvg
+          globalRound={activeRound}
+          className="h-24 w-full shrink-0 sm:w-44"
+        />
 
-        <div className="mt-4 space-y-2 rounded-xl border border-[#242A36] bg-[#0D1016] p-3 text-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-[#9BA5B7]">Round Progress</span>
-            <span className="tabular-nums font-bold text-[#F4F6FA]">
-              {metadata.completedRaces} / {metadata.totalRaces} Races
+        <div className="min-w-0 flex-1 space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="mgp-skew-pill inline-flex bg-[#171B24] px-2.5 py-0.5 text-xs font-bold uppercase tracking-wider text-[#F4F6FA] ring-1 ring-[#2C3342]">
+              <span>Slot {slot.slotNumber}</span>
+            </span>
+            <span className="rounded-lg border border-[#E10600]/40 bg-[#E10600]/15 px-2.5 py-0.5 text-xs font-semibold text-[#FF7B76]">
+              {STAGE_LABELS[metadata.currentStage]}
+            </span>
+            <span className="rounded-lg border border-[#2C3342] bg-[#0D1016] px-2.5 py-0.5 text-xs font-semibold text-[#9BA5B7]">
+              {statusText}
+            </span>
+            {metadata.champion && (
+              <span className="inline-flex items-center gap-1 rounded-lg border border-amber-400/40 bg-amber-500/10 px-2.5 py-0.5 text-xs font-bold text-amber-200">
+                <Trophy className="h-3 w-3" aria-hidden="true" />
+                <span className="font-mono">{metadata.champion}</span>
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h3 className="truncate text-base font-extrabold italic tracking-tight text-[#F4F6FA]">
+              {metadata.seasonName}
+            </h3>
+            <span className="truncate text-xs font-medium text-[#9BA5B7]">
+              {activeTrack.name}
             </span>
           </div>
-          <div className="h-2 w-full overflow-hidden rounded-full bg-[#1C212C]">
-            <div className="h-full rounded-full bg-[#E10600] transition-all duration-200" style={{ width: `${progressPct}%` }} />
-          </div>
-          {metadata.champion && (
-            <div className="flex items-center justify-between pt-1">
-              <span className="text-[#9BA5B7]">World Champion</span>
-              <span className="inline-flex items-center gap-1 font-mono font-bold text-[#FF7B76]">
-                <Trophy className="h-3.5 w-3.5 text-[#E10600]" aria-hidden="true" />
-                {metadata.champion}
-              </span>
+
+          <div className="flex items-center gap-3">
+            <div className="h-2 flex-1 overflow-hidden rounded-full bg-[#1C212C]">
+              <div
+                className="h-full rounded-full bg-[#E10600] transition-all duration-200"
+                style={{ width: `${progressPct}%` }}
+              />
             </div>
-          )}
+            <span className="tabular-nums shrink-0 text-xs font-bold text-[#F4F6FA]">
+              Round {metadata.completedRaces} / {metadata.totalRaces}
+            </span>
+          </div>
         </div>
       </div>
 
-      <div className="mt-5 space-y-2">
-        <button
-          type="button"
-          disabled={locked}
-          onClick={() => void onLoadSlot(slot.slotId)}
-          className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#E10600] px-4 text-sm font-bold text-white transition-all duration-150 ease-out hover:bg-[#FF1E17] active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
-        >
-          <FolderOpen className="h-4 w-4" aria-hidden="true" />
-          <span>{isBusy && busyAction === 'load' ? 'Loading...' : 'Load / Continue'}</span>
-        </button>
-
+      <div
+        onClick={(event) => event.stopPropagation()}
+        className="relative z-20 flex shrink-0 items-center justify-end gap-2"
+      >
         {!confirmDelete ? (
-          <button
-            type="button"
-            disabled={locked}
-            onClick={() => setConfirmDelete(true)}
-            className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-xs font-semibold text-[#9BA5B7] transition-all duration-150 ease-out hover:border-[#E10600]/60 hover:bg-[#E10600]/10 hover:text-[#FFD4D2] active:scale-[0.98] disabled:opacity-50"
-          >
-            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{isBusy && busyAction === 'delete' ? 'Deleting...' : 'Delete Slot'}</span>
-          </button>
-        ) : (
-          <div className="flex items-center gap-2 rounded-xl border border-[#E10600]/50 bg-[#E10600]/10 p-2">
+          <>
             <button
               type="button"
               disabled={locked}
-              onClick={() => {
+              onClick={(event) => {
+                event.stopPropagation();
+                setConfirmDelete(true);
+              }}
+              aria-label={isBusy && busyAction === 'delete' ? 'Deleting...' : 'Delete Slot'}
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-[#2C3342] bg-[#171B24] px-3 text-xs font-semibold text-[#9BA5B7] transition-all duration-150 ease-out hover:border-[#E10600]/60 hover:bg-[#E10600]/15 hover:text-[#FFD4D2] active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
+            >
+              <Trash2 className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none hidden h-11 w-8 items-center justify-center text-[#9BA5B7] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[#F4F6FA] sm:inline-flex"
+            >
+              <ChevronRight className="h-5 w-5" />
+            </span>
+          </>
+        ) : (
+          <div className="flex items-center gap-1.5 rounded-xl border border-[#E10600]/50 bg-[#0D1016] p-1.5">
+            <button
+              type="button"
+              disabled={locked}
+              onClick={(event) => {
+                event.stopPropagation();
                 setConfirmDelete(false);
                 void onDeleteSlot(slot.slotId);
               }}
-              className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-lg bg-[#E10600] px-3 text-xs font-bold text-white hover:bg-[#FF1E17] disabled:opacity-50"
+              className="inline-flex min-h-[38px] items-center justify-center rounded-lg bg-[#E10600] px-3 text-xs font-bold text-white hover:bg-[#FF1E17] disabled:opacity-50"
             >
               {isBusy && busyAction === 'delete' ? 'Deleting...' : 'Confirm Delete'}
             </button>
             <button
               type="button"
               disabled={locked}
-              onClick={() => setConfirmDelete(false)}
-              className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-[#2C3342] bg-[#171B24] px-3 text-xs font-medium text-[#F4F6FA] hover:bg-[#1E2430] disabled:opacity-50"
+              onClick={(event) => {
+                event.stopPropagation();
+                setConfirmDelete(false);
+              }}
+              className="inline-flex min-h-[38px] items-center justify-center rounded-lg border border-[#2C3342] bg-[#171B24] px-3 text-xs font-medium text-[#F4F6FA] hover:bg-[#1E2430] disabled:opacity-50"
             >
               Cancel
             </button>

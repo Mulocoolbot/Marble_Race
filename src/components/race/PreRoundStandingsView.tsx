@@ -1,4 +1,4 @@
-import { ArrowLeft, CloudLightning, CloudRain, Flag, Play, Sun, Wind } from 'lucide-react';
+import { CloudLightning, CloudRain, Flag, Play, Sun, Wind } from 'lucide-react';
 import { primeRaceAudioOnGesture } from '../../audio/raceAudioEngine';
 import { COUNTRY_BY_CODE } from '../../data/countries';
 import { getTrackForRace } from '../../racing3d/tracks';
@@ -10,6 +10,7 @@ import type {
   RaceRecord,
 } from '../../types/tournament';
 import { MarbleSwatch } from '../MarbleSwatch';
+import { TopRightBackButton } from '../TopRightBackButton';
 import {
   formatBroadcastPoints,
   formatBroadcastRaceTitle,
@@ -91,15 +92,6 @@ export function PreRoundStandingsView({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={onBackToHub}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:bg-[#1E2430] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
-            >
-              <ArrowLeft className="h-4 w-4 text-[#9BA5B7]" aria-hidden="true" />
-              <span>Back to Hub</span>
-            </button>
-
-            <button
-              type="button"
               onClick={() => {
                 primeRaceAudioOnGesture();
                 onProceedToRace();
@@ -109,6 +101,8 @@ export function PreRoundStandingsView({
               <Play className="h-4 w-4" aria-hidden="true" />
               <span>Enter 3D Track Opening</span>
             </button>
+
+            <TopRightBackButton label="Back" onClick={onBackToHub} />
           </div>
         </div>
       </header>

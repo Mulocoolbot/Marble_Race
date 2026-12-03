@@ -320,7 +320,6 @@ describe('Sprint 3 Audit & Bug-Hunter Regression Tests', () => {
 
     render(
       createElement(SlotSelectPage, {
-        user: makeUser(),
         slots,
         slotsLoading: false,
         slotsError: null,
@@ -338,9 +337,9 @@ describe('Sprint 3 Audit & Bug-Hunter Regression Tests', () => {
     );
 
     expect(screen.getByRole('button', { name: 'Deleting...' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Load / Continue' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Load Slot 1: Musim Sibuk' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
-    for (const btn of screen.getAllByRole('button', { name: 'New Championship' })) {
+    for (const btn of screen.getAllByRole('button', { name: /Empty Slot/i })) {
       expect(btn).toBeDisabled();
     }
   });

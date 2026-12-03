@@ -1,7 +1,6 @@
 import { memo, useState } from 'react';
 import {
   AlertCircle,
-  ArrowLeft,
   Check,
   CheckCircle2,
   RefreshCw,
@@ -9,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import { MarbleSwatch } from '../components/MarbleSwatch';
+import { TopRightBackButton } from '../components/TopRightBackButton';
 import { COUNTRY_BY_CODE } from '../data/countries';
 import { getRegionQualifierCount, REGIONS } from '../data/regions';
 import type { GameNotice } from '../store/useGameStore';
@@ -123,30 +123,16 @@ export function GroupDrawPage({
             <span className="mgp-skew-pill inline-flex bg-[#E10600] px-2.5 py-1 text-xs font-bold text-white">
               <span>Slot {slotNumber}</span>
             </span>
-            <span className="text-xs font-semibold uppercase tracking-wider text-[#9BA5B7]">
-              195 Countries • 4 Qualification Regions
+            <span className="tabular-nums text-xs font-semibold uppercase tracking-wider text-[#9BA5B7]">
+              195 Countries • 4 Regions
             </span>
           </div>
           <h2 className="text-xl font-extrabold italic tracking-tight text-[#F4F6FA]">
             Random Group Draw — {seasonName}
           </h2>
-          <p className="max-w-[65ch] text-sm text-[#9BA5B7]">
-            Run the regional group draw before locking the 33-race Group Stage schedule and saving
-            to Cloud Firestore.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={isSaving}
-            onClick={onCancel}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#171B24] px-4 text-sm font-semibold text-[#F4F6FA] transition-all duration-150 ease-out hover:bg-[#1E2430] active:scale-[0.98] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
-          >
-            <ArrowLeft className="h-4 w-4 text-[#9BA5B7]" aria-hidden="true" />
-            <span>Back to Save Slots</span>
-          </button>
-
           {drawResult === null ? (
             <button
               type="button"
@@ -180,6 +166,8 @@ export function GroupDrawPage({
               </button>
             </>
           )}
+
+          <TopRightBackButton label="Back" disabled={isSaving} onClick={onCancel} />
         </div>
       </div>
 
@@ -255,12 +243,10 @@ export function GroupDrawPage({
         <div className="rounded-2xl border border-dashed border-[#343D4E] bg-[#11141B] p-8 text-center">
           <div className="mx-auto max-w-xl space-y-4">
             <h3 className="text-lg font-extrabold italic tracking-tight text-[#F4F6FA]">
-              Ready to Draw 195 Countries into 11 Regional Groups
+              Draw 195 Countries into 11 Regional Groups
             </h3>
-            <p className="text-sm leading-relaxed text-[#9BA5B7]">
-              Official allocation: Africa (18/18/18), Americas &amp; Oceania (17/16/16), Asia
-              (16/16/16), and Europe (22/22). You can re-draw as many times as needed before saving
-              to Slot {slotNumber}.
+            <p className="tabular-nums text-xs uppercase tracking-wider text-[#9BA5B7]">
+              Africa 18×3 · Americas &amp; Oceania 17/16/16 · Asia 16×3 · Europe 22×2
             </p>
             <div className="pt-2">
               <button

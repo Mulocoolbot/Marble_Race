@@ -7,6 +7,7 @@ import {
 } from '../audio/commentatorEngine';
 import {
   createNeuralTtsEngine,
+  type NeuralTtsEngineOptions,
   type NeuralTtsLoadProgress,
 } from '../audio/neuralTtsEngine';
 import {
@@ -88,6 +89,8 @@ export interface LiveRaceEngineOptions {
   readonly seasonStatsByCode?: Readonly<Record<CountryCode, RacerSeasonStats>>;
   readonly existingTrackRecordMs?: number | null;
   readonly signal?: AbortSignal;
+  readonly rendererFactory?: () => THREE.WebGLRenderer;
+  readonly neuralTtsOptions?: Partial<NeuralTtsEngineOptions>;
   readonly onLoadingProgress?: (progress: NeuralTtsLoadProgress) => void;
   readonly onTelemetry?: (snapshot: RaceTelemetrySnapshot) => void;
   readonly onHudUpdate?: (hud: LiveHudSnapshot) => void;
@@ -107,7 +110,62 @@ export interface LiveRaceEngine {
   dispose(): void;
 }
 
+export const MAX_FRAME_DT = 0.05;
+export const MAX_PHYSICS_SUBSTEPS = 4;
+
 const HUD_THROTTLE_MS = 125; // ~8 Hz (strictly within 5–10 Hz)
+
+const MATERIAL_TEXTURE_KEYS = [
+  'map',
+  'normalMap',
+  'roughnessMap',
+  'metalnessMap',
+  'emissiveMap',
+  'alphaMap',
+  'aoMap',
+  'bumpMap',
+  'envMap',
+  'lightMap',
+  'clearcoatNormalMap',
+  'specularMap',
+] as const;
+
+function disposeMaterialAndTextures(material: THREE.Material): void {
+  const matRecord = material as unknown as Record<string, unknown>;
+  for (const key of MATERIAL_TEXTURE_KEYS) {
+    const candidate = matRecord[key];
+    if (candidate && typeof candidate === 'object' && 'dispose' in candidate) {
+      const disposable = candidate as { dispose?: () => void };
+      if (typeof disposable.dispose === 'function') {
+        disposable.dispose();
+      }
+    }
+  }
+  material.dispose();
+}
+
+function disposeSceneResources(scene: THREE.Scene): void {
+  scene.traverse((obj) => {
+    const meshLike = obj as unknown as {
+      geometry?: THREE.BufferGeometry;
+      material?: THREE.Material | THREE.Material[];
+    };
+    if (meshLike.geometry && typeof meshLike.geometry.dispose === 'function') {
+      meshLike.geometry.dispose();
+    }
+    if (Array.isArray(meshLike.material)) {
+      for (const mat of meshLike.material) {
+        if (mat) disposeMaterialAndTextures(mat);
+      }
+    } else if (meshLike.material) {
+      disposeMaterialAndTextures(meshLike.material);
+    }
+  });
+  scene.background = null;
+  scene.environment = null;
+  scene.fog = null;
+  scene.clear();
+}
 
 let rapierInitPromise: Promise<void> | null = null;
 function ensureRapierInit(): Promise<void> {
@@ -165,7 +223,9 @@ export async function createLiveRaceEngine(
 
   let renderer: THREE.WebGLRenderer;
   try {
-    renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer = options.rendererFactory
+      ? options.rendererFactory()
+      : new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'WebGL initialization failed.';
     onError?.(message);
@@ -275,14 +335,27 @@ export async function createLiveRaceEngine(
   let currentLeaderLap = 1;
 
   const neuralTts = createNeuralTtsEngine({
+    ...options.neuralTtsOptions,
     audioEngine,
     onProgress: options.onLoadingProgress,
   });
-  await neuralTts.initialize(options.onLoadingProgress, options.signal);
-  if (options.signal?.aborted) {
+
+  let disposed = false;
+  let rafId = 0;
+  let commentator: ReturnType<typeof createCommentatorEngine> | null = null;
+
+  const cleanupAllResources = (): void => {
+    if (rafId !== 0) {
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+
+    commentator?.dispose();
+    commentator = null;
     neuralTts.dispose();
     audioEngine.dispose();
     cameraManager.clearReplayBuffer();
+
     gateGeo.dispose();
     gateMat.dispose();
     weatherVisuals.dispose();
@@ -294,13 +367,25 @@ export async function createLiveRaceEngine(
       built.dispose();
     }
     marbleMeshes.clear();
+
+    disposeSceneResources(scene);
     controller.dispose();
-    renderer.renderLists.dispose();
+    renderer.renderLists?.dispose();
     renderer.dispose();
+    renderer.forceContextLoss?.();
+    if (renderer.domElement?.parentNode === container) {
+      container.removeChild(renderer.domElement);
+    }
+  };
+
+  await neuralTts.initialize(options.onLoadingProgress, options.signal);
+  if (options.signal?.aborted) {
+    disposed = true;
+    cleanupAllResources();
     throw new Error('Live 3D race initialization was aborted.');
   }
 
-  const commentator = createCommentatorEngine({
+  commentator = createCommentatorEngine({
     trackName: blueprint.name,
     hostLocation: blueprint.hostLocation,
     racerRoster: options.racerRoster,
@@ -322,8 +407,6 @@ export async function createLiveRaceEngine(
     controller.startTrackIntro(options.trackIntroDurationSec ?? 9.0);
   }
 
-  let disposed = false;
-  let rafId = 0;
   let completionNotified = false;
   let lastTime = performance.now();
   let accumulator = 0;
@@ -745,21 +828,31 @@ export async function createLiveRaceEngine(
       cameraFocus: focus,
       pipRect: cameraManager.getPipRectNormalized(),
       banner: activeBanner,
-      commentary: commentator.getState(),
+      commentary: commentator
+        ? commentator.getState()
+        : {
+            currentLine: null,
+            activeSpeaker: null,
+            isSpeaking: false,
+            ttsEnabled: true,
+            queueDepth: 0,
+            voiceFallbackReason: null,
+            ttsBackend: 'none',
+          },
       audio: audioEngine.getState(),
     });
   };
 
   const tick = (now: number): void => {
     if (disposed) return;
-    rafId = window.requestAnimationFrame(tick);
 
-    const frameDt = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
+    const rawDt = Math.max(0, (now - lastTime) / 1000);
+    const dt = Math.min(rawDt, MAX_FRAME_DT);
     lastTime = now;
 
-    accumulator += frameDt;
+    accumulator += dt;
     let subSteps = 0;
-    while (accumulator >= PHYSICS_DT && subSteps < 6) {
+    while (accumulator >= PHYSICS_DT && subSteps < MAX_PHYSICS_SUBSTEPS) {
       const syncState = controller.step(PHYSICS_DT);
       if (syncState) {
         trackVisuals.syncVisuals(syncState, PHYSICS_DT);
@@ -799,7 +892,7 @@ export async function createLiveRaceEngine(
       accumulator -= PHYSICS_DT;
       subSteps += 1;
     }
-    if (accumulator > PHYSICS_DT * 4) {
+    if (subSteps >= MAX_PHYSICS_SUBSTEPS || accumulator > PHYSICS_DT * MAX_PHYSICS_SUBSTEPS) {
       accumulator = 0;
     }
 
@@ -807,11 +900,11 @@ export async function createLiveRaceEngine(
     currentLeaderLap = Math.max(1, snapshot.leaderCompletedLaps + 1);
     const transforms = controller.getMarbleTransforms();
 
-    weatherVisuals.update(frameDt, snapshot.weatherState);
+    weatherVisuals.update(dt, snapshot.weatherState);
     updateAtmosphere(snapshot);
     syncLiveTransforms(snapshot, transforms);
     visualEffects.update(
-      frameDt,
+      dt,
       transforms,
       snapshot.fastestLapCode,
       snapshot.phase === 'RACING_10_LAPS' || snapshot.phase === 'QUALIFYING_SPRINT',
@@ -819,7 +912,7 @@ export async function createLiveRaceEngine(
     processEventsAndBanners(snapshot, transforms, now);
 
     const focus = cameraManager.update({
-      dt: frameDt,
+      dt,
       wallNowMs: now,
       snapshot,
       transforms,
@@ -851,8 +944,8 @@ export async function createLiveRaceEngine(
         snapshot.phase === 'RACING_10_LAPS' || snapshot.phase === 'QUALIFYING_SPRINT',
     });
 
-    commentator.ingestTelemetry(snapshot, focus);
-    commentator.tick(now);
+    commentator?.ingestTelemetry(snapshot, focus);
+    commentator?.tick(now);
 
     if (hudDirty || now - lastHudEmitTime >= HUD_THROTTLE_MS) {
       emitHudNow(snapshot, focus, now);
@@ -866,6 +959,10 @@ export async function createLiveRaceEngine(
       completionNotified = true;
       emitHudNow(snapshot, focus, now);
       onRaceComplete?.(snapshot.result);
+    }
+
+    if (!disposed) {
+      rafId = window.requestAnimationFrame(tick);
     }
   };
 
@@ -892,7 +989,7 @@ export async function createLiveRaceEngine(
       hudDirty = true;
     },
     setTtsEnabled(enabled) {
-      commentator.setTtsEnabled(enabled);
+      commentator?.setTtsEnabled(enabled);
       hudDirty = true;
     },
     getMasterAudioStream() {
@@ -910,31 +1007,7 @@ export async function createLiveRaceEngine(
     dispose() {
       if (disposed) return;
       disposed = true;
-      window.cancelAnimationFrame(rafId);
-
-      commentator.dispose();
-      neuralTts.dispose();
-      audioEngine.dispose();
-      cameraManager.clearReplayBuffer();
-
-      gateGeo.dispose();
-      gateMat.dispose();
-      weatherVisuals.dispose();
-      trackVisuals.dispose();
-      stadiumBackdrop.dispose();
-      visualEffects.dispose();
-      emergencyVisual.dispose();
-      for (const built of marbleMeshes.values()) {
-        built.dispose();
-      }
-      marbleMeshes.clear();
-
-      controller.dispose();
-      renderer.renderLists.dispose();
-      renderer.dispose();
-      if (renderer.domElement.parentNode === container) {
-        container.removeChild(renderer.domElement);
-      }
+      cleanupAllResources();
     },
   };
 }

@@ -1,5 +1,5 @@
 import { createElement } from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { App } from '../../App';
 import { CountrySchema, RegionConfigSchema } from '../../types/tournament';
@@ -106,10 +106,12 @@ describe('Marble GP — 195 Countries Database', () => {
     expect(RegionConfigSchema.safeParse(invalidRegion).success).toBe(false);
   });
 
-  it('renders Marble GP heading and per-region counts in App', () => {
+  it('renders Marble GP title screen and per-region counts inside Country Directory', () => {
     render(createElement(App));
-    expect(screen.getByRole('heading', { name: 'Marble GP' })).toBeInTheDocument();
-    expect(screen.getByText('195')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Marble GP' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'START' }));
+    fireEvent.click(screen.getByRole('button', { name: /Country Directory/i }));
+    expect(screen.getByText('Show All (195)')).toBeInTheDocument();
     expect(screen.getByText('54')).toBeInTheDocument();
     expect(screen.getByText('49')).toBeInTheDocument();
     expect(screen.getByText('48')).toBeInTheDocument();

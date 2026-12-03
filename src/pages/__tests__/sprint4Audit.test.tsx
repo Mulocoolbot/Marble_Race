@@ -135,7 +135,6 @@ function createAuditStoreHarness(adapter?: RaceEngineAdapter) {
     if (game.currentView === 'championship_hub' && game.activeSeason && game.activeSlotId) {
       return (
         <ChampionshipHubPage
-          user={game.user}
           slotId={game.activeSlotId}
           seasonName={game.activeSeasonName ?? 'Audit Championship'}
           season={game.activeSeason}
@@ -379,7 +378,6 @@ describe('Sprint 4 Debugging & Bughunter Audit', () => {
     const onClear = vi.fn();
     render(
       <ChampionshipHubPage
-        user={makeUser()}
         slotId="slot_1"
         seasonName="Perf Hub"
         season={season}

@@ -1506,6 +1506,8 @@ export function createRaceSimulationController(
     spawnParticipantsOnGrid(initialOrder, 'qualifying');
   };
 
+  let controllerDisposed = false;
+
   return {
     blueprint,
     sampled,
@@ -1747,6 +1749,8 @@ export function createRaceSimulationController(
     },
 
     dispose() {
+      if (controllerDisposed) return;
+      controllerDisposed = true;
       despawnEmergencyMarble();
       clearMarbleBodies();
       world.free();

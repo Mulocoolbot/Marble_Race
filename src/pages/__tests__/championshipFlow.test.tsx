@@ -122,7 +122,6 @@ function createFlowHarness() {
     if (game.currentView === 'slots') {
       return (
         <SlotSelectPage
-          user={game.user}
           slots={game.slots}
           slotsLoading={game.slotsLoading}
           slotsError={game.slotsError}
@@ -130,7 +129,7 @@ function createFlowHarness() {
           busyAction={game.busyAction}
           activeSlotId={game.activeSlotId}
           notice={game.notice}
-          onBackHome={() => game.navigateTo('home')}
+          onBackHome={() => game.navigateTo('main_menu')}
           onRefreshSlots={game.refreshSlots}
           onNewChampionship={game.beginNewChampionshipDraw}
           onLoadSlot={game.loadExistingSlot}
@@ -159,7 +158,6 @@ function createFlowHarness() {
     if (game.currentView === 'championship_hub' && game.activeSeason && game.activeSlotId) {
       return (
         <ChampionshipHubPage
-          user={game.user}
           slotId={game.activeSlotId}
           seasonName={game.activeSeasonName ?? 'Championship'}
           season={game.activeSeason}
@@ -212,7 +210,7 @@ describe('Sprint 4 Championship Flow Integration', () => {
     render(<harness.FlowHost />);
     const unsub = await harness.bootIntoSlots();
 
-    const newButtons = screen.getAllByRole('button', { name: 'New Championship' });
+    const newButtons = screen.getAllByRole('button', { name: /Empty Slot/i });
     fireEvent.click(newButtons[0]!);
 
     expect(screen.getByRole('heading', { name: /Random Group Draw/i })).toBeInTheDocument();
@@ -280,7 +278,7 @@ describe('Sprint 4 Championship Flow Integration', () => {
     render(<harness.FlowHost />);
     const unsub = await harness.bootIntoSlots();
 
-    fireEvent.click(screen.getAllByRole('button', { name: 'New Championship' })[0]!);
+    fireEvent.click(screen.getAllByRole('button', { name: /Empty Slot/i })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: 'Run Random Group Draw' })[0]!);
     fireEvent.click(screen.getByRole('button', { name: 'Confirm & Save to Slot' }));
 
@@ -309,7 +307,7 @@ describe('Sprint 4 Championship Flow Integration', () => {
     render(<harness.FlowHost />);
     const unsub = await harness.bootIntoSlots();
 
-    fireEvent.click(screen.getAllByRole('button', { name: 'New Championship' })[0]!);
+    fireEvent.click(screen.getAllByRole('button', { name: /Empty Slot/i })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: 'Run Random Group Draw' })[0]!);
     fireEvent.click(screen.getByRole('button', { name: 'Confirm & Save to Slot' }));
 
