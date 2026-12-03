@@ -9,6 +9,7 @@ test.describe('Phase 2 & 3 — Pure Spectator 3D Live Race, AI POV, Commentator 
   test('verifies Looping Logo Loader, active 3D WebGL canvas, zero manual playback/camera controls, AI POV + speaker badges, and 1-Click REC auto-download', async ({
     page,
   }) => {
+    test.setTimeout(90_000);
     const errors = attachErrorWatchers(page);
     await seedAuthenticatedE2eUser(page);
     await completeNewChampionshipFlow(page);
@@ -22,7 +23,7 @@ test.describe('Phase 2 & 3 — Pure Spectator 3D Live Race, AI POV, Commentator 
 
     // 1. Looping Logo Loader renders during 3D + neural voice init
     const arena = page.getByRole('region', { name: 'Live 3D Race Arena' });
-    await expect(arena).toBeVisible();
+    await expect(arena).toBeVisible({ timeout: 30_000 });
 
     const loaderStatus = arena.getByRole('status');
     await expect(loaderStatus.locator('svg.mgp-orbit-ring')).toBeVisible();

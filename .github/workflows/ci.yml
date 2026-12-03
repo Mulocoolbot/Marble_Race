@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  verify:
+    name: Typecheck, Lint, Unit, Build & Playwright E2E
+    runs-on: ubuntu-latest
+    env:
+      VITE_FIREBASE_API_KEY: demo-ci-api-key
+      VITE_FIREBASE_AUTH_DOMAIN: marble-gp-ci.firebaseapp.com
+      VITE_FIREBASE_PROJECT_ID: marble-gp-ci
+      VITE_FIREBASE_STORAGE_BUCKET: marble-gp-ci.firebasestorage.app
+      VITE_FIREBASE_MESSAGING_SENDER_ID: '000000000000'
+      VITE_FIREBASE_APP_ID: 1:000000000000:web:0000000000000000000000
+      VITE_FIREBASE_USE_EMULATORS: 'true'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Oxlint
+        run: npm run lint
+
+      - name: Vitest unit & integration tests
+        run: npm test
+
+      - name: Production Vite build
+        run: npm run build
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Playwright automated blackbox E2E
+        env:
+          VITE_E2E_MOCK_AUTH: 'true'
+        run: npm run test:e2e

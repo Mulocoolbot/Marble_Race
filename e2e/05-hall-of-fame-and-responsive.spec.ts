@@ -1,0 +1,248 @@
+import { expect, test, type Page } from '@playwright/test';
+import {
+  attachErrorWatchers,
+  completeNewChampionshipFlow,
+  seedAuthenticatedE2eUser,
+} from './helpers';
+
+const E2E_CAREER_STORAGE_KEY = 'mgp_e2e_career_e2e-driver-01';
+
+async function seedHallOfFameData(page: Page): Promise<void> {
+  await page.addInitScript((storageKey: string) => {
+    window.localStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        schemaVersion: 1,
+        champions: [
+          {
+            seasonId: 'season-e2e-2026',
+            seasonName: 'Marble GP 2026 Season',
+            completedAt: '2026-08-15T18:00:00.000Z',
+            champion: {
+              countryCode: 'JPN',
+              racerName: 'Kenji Sato',
+              points: 245,
+            },
+            runnerUp: {
+              countryCode: 'ITA',
+              racerName: 'Luca Rossi',
+              points: 221,
+            },
+            thirdPlace: {
+              countryCode: 'BRA',
+              racerName: 'Thiago Silva',
+              points: 198,
+            },
+          },
+        ],
+        medalTally: {
+          JPN: {
+            countryCode: 'JPN',
+            gold: 1,
+            silver: 0,
+            bronze: 0,
+            totalTitles: 1,
+          },
+          ITA: {
+            countryCode: 'ITA',
+            gold: 0,
+            silver: 1,
+            bronze: 0,
+            totalTitles: 0,
+          },
+          BRA: {
+            countryCode: 'BRA',
+            gold: 0,
+            silver: 0,
+            bronze: 1,
+            totalTitles: 0,
+          },
+        },
+        trackRecords: {
+          'gs-af-atlas-pass': {
+            trackId: 'gs-af-atlas-pass',
+            trackName: 'Atlas Canyon Pass',
+            region: 'africa',
+            fastestLapMs: 24815,
+            racerName: 'Kenji Sato',
+            countryCode: 'JPN',
+            weather: 'clear',
+            recordedAt: '2026-08-10T12:00:00.000Z',
+          },
+        },
+        updatedAt: '2026-08-15T18:00:00.000Z',
+      }),
+    );
+  }, E2E_CAREER_STORAGE_KEY);
+}
+
+async function assertNoHorizontalOverflow(page: Page, contextLabel: string): Promise<void> {
+  const dimensions = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    innerWidth: window.innerWidth,
+  }));
+
+  expect(
+    dimensions.scrollWidth,
+    `Horizontal overflow detected on ${contextLabel}: scrollWidth (${dimensions.scrollWidth}) > innerWidth (${dimensions.innerWidth}) + 1`,
+  ).toBeLessThanOrEqual(dimensions.innerWidth + 1);
+}
+
+test.describe('Phase 4 — Hall of Fame Tabs, 70-Track Search/Filter & Responsive Layout', () => {
+  test('navigates all 3 Hall of Fame tabs and verifies 70-track stage/region/search filters with zero console errors', async ({
+    page,
+  }) => {
+    const errors = attachErrorWatchers(page);
+    await seedAuthenticatedE2eUser(page);
+    await seedHallOfFameData(page);
+
+    await page.goto('/');
+    await page.getByRole('button', { name: /Hall of Fame/i }).click();
+
+    const hofRegion = page.getByRole('region', { name: 'Hall of Fame' });
+    await expect(hofRegion).toBeVisible();
+    await expect(
+      hofRegion.getByRole('heading', { name: /Hall of Fame & 70-Track Records/i }),
+    ).toBeVisible();
+
+    const tablist = hofRegion.getByRole('tablist', { name: 'Hall of Fame Sections' });
+    await expect(tablist).toBeVisible();
+
+    const championsTab = tablist.getByRole('tab', { name: 'World Champions' });
+    const medalsTab = tablist.getByRole('tab', { name: 'Nation Medal Tally' });
+    const tracksTab = tablist.getByRole('tab', { name: '70-Track Records' });
+
+    // Tab 1: World Champions
+    await expect(championsTab).toHaveAttribute('aria-selected', 'true');
+    const championCard = hofRegion.getByRole('article', {
+      name: /Season Champion: Marble GP 2026 Season/i,
+    });
+    await expect(championCard).toBeVisible();
+    await expect(championCard).toContainText('Kenji Sato');
+
+    // Tab 2: Nation Medal Tally
+    await medalsTab.click();
+    await expect(medalsTab).toHaveAttribute('aria-selected', 'true');
+    await expect(
+      hofRegion.getByRole('heading', { name: 'All-Time Nation Medal Standings' }),
+    ).toBeVisible();
+    const medalTable = hofRegion.getByRole('table');
+    await expect(medalTable).toContainText('Japan');
+    await expect(medalTable).toContainText('Italy');
+    await expect(medalTable).toContainText('Brazil');
+
+    // Tab 3: 70-Track Records + Stage/Region/Search filters
+    await tracksTab.click();
+    await expect(tracksTab).toHaveAttribute('aria-selected', 'true');
+    await expect(hofRegion).toContainText('Showing 70 / 70 Circuits • 1 / 70 Records Set');
+
+    const trackRows = hofRegion.locator('tbody tr');
+    await expect(trackRows).toHaveCount(70);
+
+    const stageGroup = hofRegion.getByRole('group', { name: 'Filter by Stage' });
+    await stageGroup.getByRole('button', { name: 'Group Stage' }).click();
+    await expect(trackRows).toHaveCount(33);
+
+    await stageGroup.getByRole('button', { name: 'Regional Finals' }).click();
+    await expect(trackRows).toHaveCount(20);
+
+    await stageGroup.getByRole('button', { name: 'Play-off' }).click();
+    await expect(trackRows).toHaveCount(5);
+
+    await stageGroup.getByRole('button', { name: 'World Championship' }).click();
+    await expect(trackRows).toHaveCount(12);
+
+    await stageGroup.getByRole('button', { name: 'All Stages (70)' }).click();
+    await expect(trackRows).toHaveCount(70);
+
+    const regionSelect = hofRegion.getByLabel(/Filter by Region \/ Tier/i);
+    await regionSelect.selectOption('africa');
+    const africaRowCount = await trackRows.count();
+    expect(africaRowCount).toBeGreaterThan(0);
+    expect(africaRowCount).toBeLessThan(70);
+    await expect(hofRegion.getByTestId('track-record-row-gs-af-atlas-pass')).toBeVisible();
+
+    await regionSelect.selectOption('all');
+    await expect(trackRows).toHaveCount(70);
+
+    const searchInput = hofRegion.getByLabel(/Search Circuit or Record Holder/i);
+    await searchInput.fill('Atlas Canyon Pass');
+    await expect(trackRows).toHaveCount(1);
+    const atlasRow = hofRegion.getByTestId('track-record-row-gs-af-atlas-pass');
+    await expect(atlasRow).toContainText('Kenji Sato');
+    await expect(atlasRow).toContainText('00:24.815');
+
+    await searchInput.fill('zzzz-nonexistent-circuit');
+    await expect(hofRegion.getByRole('heading', { name: 'No Matching Circuits' })).toBeVisible();
+    await hofRegion.getByRole('button', { name: 'Reset Filters' }).click();
+    await expect(trackRows).toHaveCount(70);
+
+    await hofRegion.getByRole('button', { name: 'Back to Home' }).click();
+    await expect(
+      page.getByRole('heading', { name: 'Official International Marble GP League' }),
+    ).toBeVisible();
+
+    errors.assertZeroErrors();
+  });
+
+  for (const viewport of [
+    { label: 'mobile 390x844', width: 390, height: 844 },
+    { label: 'tablet 768x1024', width: 768, height: 1024 },
+  ] as const) {
+    test(`renders HomePage, HallOfFamePage, and ChampionshipHubPage without horizontal overflow on ${viewport.label}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      const errors = attachErrorWatchers(page);
+      await seedAuthenticatedE2eUser(page);
+      await seedHallOfFameData(page);
+
+      // 1. HomePage
+      await page.goto('/');
+      await expect(
+        page.getByRole('heading', { name: 'Official International Marble GP League' }),
+      ).toBeVisible();
+      await assertNoHorizontalOverflow(page, `HomePage (${viewport.label})`);
+
+      // 2. HallOfFamePage (all 3 tabs)
+      await page.getByRole('button', { name: /Hall of Fame/i }).click();
+      const hofRegion = page.getByRole('region', { name: 'Hall of Fame' });
+      await expect(hofRegion).toBeVisible();
+      await assertNoHorizontalOverflow(
+        page,
+        `HallOfFamePage - World Champions (${viewport.label})`,
+      );
+
+      const hofTabs = hofRegion.getByRole('tablist', { name: 'Hall of Fame Sections' });
+      await hofTabs.getByRole('tab', { name: 'Nation Medal Tally' }).click();
+      await expect(
+        hofRegion.getByRole('heading', { name: 'All-Time Nation Medal Standings' }),
+      ).toBeVisible();
+      await assertNoHorizontalOverflow(
+        page,
+        `HallOfFamePage - Nation Medal Tally (${viewport.label})`,
+      );
+
+      await hofTabs.getByRole('tab', { name: '70-Track Records' }).click();
+      await expect(hofRegion.locator('tbody tr')).toHaveCount(70);
+      await assertNoHorizontalOverflow(
+        page,
+        `HallOfFamePage - 70-Track Records (${viewport.label})`,
+      );
+
+      await hofRegion.getByRole('button', { name: 'Back to Home' }).click();
+      await expect(
+        page.getByRole('heading', { name: 'Official International Marble GP League' }),
+      ).toBeVisible();
+
+      // 3. ChampionshipHubPage
+      await completeNewChampionshipFlow(page);
+      const hub = page.getByRole('region', { name: 'Championship Hub' });
+      await expect(hub).toBeVisible();
+      await expect(hub.getByRole('table').first()).toBeVisible();
+      await assertNoHorizontalOverflow(page, `ChampionshipHubPage (${viewport.label})`);
+
+      errors.assertZeroErrors();
+    });
+  }
+});
