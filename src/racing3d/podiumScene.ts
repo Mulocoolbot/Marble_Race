@@ -5,6 +5,7 @@ import { createMarbleMesh, type BuiltMarbleMesh } from './marbleFactory';
 export interface PodiumWinnerEntry {
   readonly rank: 1 | 2 | 3;
   readonly countryCode: CountryCode;
+  readonly iso2?: string;
   readonly countryName: string;
   readonly racerName?: string;
   readonly flagColors: FlagColors;
@@ -330,6 +331,7 @@ export function buildPodiumStageGroup(
       const builtMarble = createMarbleMesh(
         {
           code: winner.countryCode,
+          iso2: winner.iso2,
           flagColors: winner.flagColors,
           marblePattern: winner.marblePattern,
         },
@@ -337,7 +339,7 @@ export function buildPodiumStageGroup(
       );
       const baseY = spec.height + spec.marbleRadius + 0.04;
       builtMarble.mesh.position.set(spec.x, baseY, 0);
-      // Face camera initially so country badge is visible
+      // Face camera initially so country flag center is visible
       builtMarble.mesh.rotation.y = -Math.PI * 0.5;
       group.add(builtMarble.mesh);
       builtMarbles.push(builtMarble);

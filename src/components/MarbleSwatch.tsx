@@ -1,10 +1,12 @@
 import { memo, useId } from 'react';
+import { getOfficialFlagUrl, getOfficialFlagUrlByCountryCode } from '../data/flagAssets';
 import type { FlagColors, MarblePattern } from '../types/tournament';
 
 export interface MarbleSwatchProps {
   readonly colors: FlagColors;
   readonly label: string;
   readonly code?: string;
+  readonly iso2?: string;
   readonly pattern?: MarblePattern;
   readonly size?: number;
 }
@@ -78,12 +80,14 @@ export const MarbleSwatch = memo(function MarbleSwatch({
   colors,
   label,
   code,
+  iso2,
   pattern = 'tri',
   size = 36,
 }: MarbleSwatchProps) {
   const rawId = useId().replace(/:/g, '');
   const clipId = `swatch-clip-${rawId}`;
   const shadeId = `swatch-shade-${rawId}`;
+  const flagUrl = getOfficialFlagUrl(iso2) ?? getOfficialFlagUrlByCountryCode(code);
 
   return (
     <svg
@@ -106,6 +110,16 @@ export const MarbleSwatch = memo(function MarbleSwatch({
       </defs>
       <g clipPath={`url(#${clipId})`}>
         {renderPatternLayers(pattern, colors)}
+        {flagUrl ? (
+          <image
+            href={flagUrl}
+            x="-8"
+            y="0"
+            width="64"
+            height="48"
+            preserveAspectRatio="xMidYMid slice"
+          />
+        ) : null}
         <circle cx="24" cy="24" r="23" fill={`url(#${shadeId})`} />
         <ellipse
           cx="16"
@@ -116,34 +130,6 @@ export const MarbleSwatch = memo(function MarbleSwatch({
           fill="#FFFFFF"
           opacity="0.6"
         />
-        {code ? (
-          <g>
-            <rect
-              x="9"
-              y="17.5"
-              width="30"
-              height="13"
-              rx="6.5"
-              fill="#FFFFFF"
-              fillOpacity="0.9"
-              stroke="#18181B"
-              strokeOpacity="0.18"
-              strokeWidth="1"
-            />
-            <text
-              x="24"
-              y="24.5"
-              textAnchor="middle"
-              dominantBaseline="central"
-              fill="#18181B"
-              fontSize="9.5"
-              fontWeight="800"
-              fontFamily="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
-            >
-              {code}
-            </text>
-          </g>
-        ) : null}
       </g>
     </svg>
   );

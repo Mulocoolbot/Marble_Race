@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import type { Country, MarblePattern } from '../types/tournament';
+import { COUNTRY_BY_CODE } from '../data/countries';
+import { getOfficialFlagUrl } from '../data/flagAssets';
+import type { Country, CountryCode, MarblePattern } from '../types/tournament';
 import { EMERGENCY_MARBLE_TUNING } from './physicsTuning';
 import { MARBLE_RADIUS } from './trackTypes';
 
@@ -8,13 +10,24 @@ export interface BuiltMarbleMesh {
   dispose(): void;
 }
 
-function getRelativeLuminance(hex: string): number {
-  const clean = hex.replace('#', '');
-  const r = parseInt(clean.slice(0, 2), 16) / 255;
-  const g = parseInt(clean.slice(2, 4), 16) / 255;
-  const b = parseInt(clean.slice(4, 6), 16) / 255;
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+export type MarbleCountrySpec = Pick<Country, 'code' | 'flagColors' | 'marblePattern'> & {
+  readonly iso2?: string;
+};
+
+interface FlagCanvasCacheEntry {
+  readonly canvas: HTMLCanvasElement;
+  flagLoaded: boolean;
+  loading: boolean;
+  readonly textures: Set<THREE.CanvasTexture>;
+  readonly loadPromises: Array<() => void>;
 }
+
+const FLAG_CANVAS_W = 512;
+const FLAG_CANVAS_H = 256;
+const FLAG_DRAW_H = 192; // 4:3 aspect at 256px half-width -> 256x192
+const FLAG_PAD_Y = (FLAG_CANVAS_H - FLAG_DRAW_H) / 2; // 32px polar clamp band
+
+const flagCanvasCache = new Map<string, FlagCanvasCacheEntry>();
 
 function drawPattern(
   ctx: CanvasRenderingContext2D,
@@ -73,44 +86,77 @@ function drawPattern(
   }
 }
 
-function drawCodeBadge(
-  ctx: CanvasRenderingContext2D,
-  code: string,
-  cx: number,
-  cy: number,
-  primaryHex: string,
-): void {
-  const isBrightBg = getRelativeLuminance(primaryHex) > 0.55;
-  const pillBg = isBrightBg ? '#09090B' : '#FAFAFA';
-  const pillText = isBrightBg ? '#FAFAFA' : '#09090B';
-  const ringColor = isBrightBg ? '#FAFAFA' : '#09090B';
+function paintOfficialFlagOntoCanvas(
+  canvas: HTMLCanvasElement,
+  img: HTMLImageElement,
+): boolean {
+  let ctx: CanvasRenderingContext2D | null = null;
+  try {
+    ctx = canvas.getContext('2d');
+  } catch {
+    return false;
+  }
+  if (!ctx || typeof ctx.drawImage !== 'function') {
+    return false;
+  }
 
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(cx, cy, 42, 0, Math.PI * 2);
-  ctx.fillStyle = pillBg;
-  ctx.fill();
-  ctx.lineWidth = 5;
-  ctx.strokeStyle = ringColor;
-  ctx.stroke();
+  try {
+    const halfW = FLAG_CANVAS_W / 2;
+    // Tile the official 4:3 flag twice horizontally so both hemispheres show the full flag cleanly
+    ctx.drawImage(img, 0, FLAG_PAD_Y, halfW, FLAG_DRAW_H);
+    ctx.drawImage(img, halfW, FLAG_PAD_Y, halfW, FLAG_DRAW_H);
 
-  ctx.fillStyle = pillText;
-  ctx.font = 'bold 34px system-ui, -apple-system, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(code, cx, cy + 2);
-  ctx.restore();
+    // Clamp top and bottom 2px border rows out to the UV poles to avoid harsh bands
+    ctx.drawImage(canvas, 0, FLAG_PAD_Y, FLAG_CANVAS_W, 2, 0, 0, FLAG_CANVAS_W, FLAG_PAD_Y);
+    ctx.drawImage(
+      canvas,
+      0,
+      FLAG_PAD_Y + FLAG_DRAW_H - 2,
+      FLAG_CANVAS_W,
+      2,
+      0,
+      FLAG_PAD_Y + FLAG_DRAW_H,
+      FLAG_CANVAS_W,
+      FLAG_PAD_Y,
+    );
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-export function createMarbleTextureCanvas(
-  country: Pick<Country, 'code' | 'flagColors' | 'marblePattern'>,
-): HTMLCanvasElement | null {
+function resolveCountryIso2(country: MarbleCountrySpec): string | undefined {
+  if (country.iso2) {
+    return country.iso2.toLowerCase();
+  }
+  return COUNTRY_BY_CODE[country.code]?.iso2;
+}
+
+function getOrCreateCachedCanvasEntry(
+  country: MarbleCountrySpec,
+  skipFlagSvg = false,
+): FlagCanvasCacheEntry | null {
   if (typeof document === 'undefined') {
     return null;
   }
+
+  const resolvedIso2 = skipFlagSvg ? undefined : resolveCountryIso2(country);
+  const flagUrl = resolvedIso2 ? getOfficialFlagUrl(resolvedIso2) : null;
+  const cacheKey = flagUrl
+    ? `flag:${country.code}:${resolvedIso2}`
+    : `pat:${country.code}:${country.marblePattern}:${country.flagColors.join(',')}`;
+
+  const existing = flagCanvasCache.get(cacheKey);
+  if (existing) {
+    if (flagUrl && !existing.flagLoaded && !existing.loading) {
+      triggerSvgFlagLoad(cacheKey, existing, flagUrl);
+    }
+    return existing;
+  }
+
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 256;
+  canvas.width = FLAG_CANVAS_W;
+  canvas.height = FLAG_CANVAS_H;
 
   let ctx: CanvasRenderingContext2D | null = null;
   try {
@@ -123,32 +169,122 @@ export function createMarbleTextureCanvas(
   }
 
   drawPattern(ctx, country.marblePattern, country.flagColors, canvas.width, canvas.height);
-  drawCodeBadge(ctx, country.code, canvas.width * 0.25, canvas.height * 0.5, country.flagColors[0]);
-  drawCodeBadge(ctx, country.code, canvas.width * 0.75, canvas.height * 0.5, country.flagColors[0]);
 
-  return canvas;
+  const entry: FlagCanvasCacheEntry = {
+    canvas,
+    flagLoaded: false,
+    loading: false,
+    textures: new Set(),
+    loadPromises: [],
+  };
+  flagCanvasCache.set(cacheKey, entry);
+
+  if (flagUrl) {
+    triggerSvgFlagLoad(cacheKey, entry, flagUrl);
+  }
+
+  return entry;
+}
+
+function triggerSvgFlagLoad(
+  cacheKey: string,
+  entry: FlagCanvasCacheEntry,
+  flagUrl: string,
+): void {
+  if (entry.flagLoaded || entry.loading || typeof Image === 'undefined') {
+    return;
+  }
+  entry.loading = true;
+  const img = new Image();
+  img.decoding = 'async';
+  img.onload = () => {
+    img.onload = null;
+    img.onerror = null;
+    entry.loading = false;
+    if (flagCanvasCache.get(cacheKey) === entry && paintOfficialFlagOntoCanvas(entry.canvas, img)) {
+      entry.flagLoaded = true;
+      for (const tex of entry.textures) {
+        tex.needsUpdate = true;
+      }
+    }
+    const waiters = entry.loadPromises.splice(0);
+    for (const resolve of waiters) {
+      resolve();
+    }
+  };
+  img.onerror = () => {
+    img.onload = null;
+    img.onerror = null;
+    entry.loading = false;
+    const waiters = entry.loadPromises.splice(0);
+    for (const resolve of waiters) {
+      resolve();
+    }
+  };
+  img.src = flagUrl;
+}
+
+export function createMarbleTextureCanvas(
+  country: MarbleCountrySpec,
+): HTMLCanvasElement | null {
+  return getOrCreateCachedCanvasEntry(country)?.canvas ?? null;
+}
+
+export async function preloadCountryFlagTextures(
+  codes: readonly CountryCode[],
+  timeoutMs = 1500,
+): Promise<void> {
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    return;
+  }
+  const pending: Promise<void>[] = [];
+  for (const code of codes) {
+    const country = COUNTRY_BY_CODE[code];
+    if (!country) continue;
+    const entry = getOrCreateCachedCanvasEntry(country);
+    if (entry && entry.loading && !entry.flagLoaded) {
+      pending.push(
+        new Promise<void>((resolve) => {
+          entry.loadPromises.push(resolve);
+        }),
+      );
+    }
+  }
+  if (pending.length === 0) {
+    return;
+  }
+  await Promise.race([
+    Promise.all(pending),
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, timeoutMs);
+    }),
+  ]);
 }
 
 export function createMarbleMesh(
-  country: Pick<Country, 'code' | 'flagColors' | 'marblePattern'>,
+  country: MarbleCountrySpec,
   radius = MARBLE_RADIUS,
+  options: { readonly skipFlagSvg?: boolean } = {},
 ): BuiltMarbleMesh {
   const geometry = new THREE.SphereGeometry(radius, 32, 24);
-  const canvas = createMarbleTextureCanvas(country);
+  const entry = getOrCreateCachedCanvasEntry(country, options.skipFlagSvg ?? false);
   let texture: THREE.CanvasTexture | null = null;
 
-  if (canvas) {
-    texture = new THREE.CanvasTexture(canvas);
+  if (entry) {
+    texture = new THREE.CanvasTexture(entry.canvas);
     texture.colorSpace = THREE.SRGBColorSpace;
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.wrapT = THREE.ClampToEdgeWrapping;
+    entry.textures.add(texture);
   }
 
   const material = new THREE.MeshPhysicalMaterial({
     color: texture ? '#FFFFFF' : country.flagColors[0],
     map: texture,
-    roughness: 0.16,
-    metalness: 0.06,
+    roughness: 0.14,
+    metalness: 0.05,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.08,
+    clearcoatRoughness: 0.06,
   });
 
   const mesh = new THREE.Mesh(geometry, material);
@@ -156,12 +292,19 @@ export function createMarbleMesh(
   mesh.castShadow = true;
   mesh.receiveShadow = true;
 
+  let meshDisposed = false;
+
   return {
     mesh,
     dispose() {
+      if (meshDisposed) return;
+      meshDisposed = true;
       geometry.dispose();
       material.dispose();
-      texture?.dispose();
+      if (texture) {
+        entry?.textures.delete(texture);
+        texture.dispose();
+      }
     },
   };
 }
@@ -179,7 +322,32 @@ export function createEmergencyMarbleMesh(
       marblePattern: 'tri',
     },
     radius,
+    { skipFlagSvg: true },
   );
   built.mesh.name = 'marble-emergency';
   return built;
+}
+
+export function getMarbleTextureCacheStats(): {
+  readonly cachedCanvases: number;
+  readonly loadedFlags: number;
+  readonly activeTextures: number;
+} {
+  let loadedFlags = 0;
+  let activeTextures = 0;
+  for (const entry of flagCanvasCache.values()) {
+    if (entry.flagLoaded) {
+      loadedFlags += 1;
+    }
+    activeTextures += entry.textures.size;
+  }
+  return {
+    cachedCanvases: flagCanvasCache.size,
+    loadedFlags,
+    activeTextures,
+  };
+}
+
+export function clearMarbleTextureCacheForTest(): void {
+  flagCanvasCache.clear();
 }

@@ -23,6 +23,7 @@ export type RedFlagReason = (typeof RED_FLAG_REASONS)[number];
 
 export interface Country {
   readonly code: string;
+  readonly iso2: string;
   readonly name: string;
   readonly region: RegionId;
   readonly flagColors: FlagColors;
@@ -49,6 +50,7 @@ export const MarblePatternSchemaInternal = z.enum(MARBLE_PATTERNS);
 
 export const CountrySchema = z.object({
   code: z.string().regex(/^[A-Z]{3}$/, 'Country code must be uppercase ISO 3166-1 alpha-3.'),
+  iso2: z.string().regex(/^[a-z]{2}$/, 'Country iso2 must be lowercase ISO 3166-1 alpha-2.'),
   name: z.string().min(2),
   region: RegionIdSchemaInternal,
   flagColors: z.tuple([HexColorSchema, HexColorSchema]).rest(HexColorSchema),

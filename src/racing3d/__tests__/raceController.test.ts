@@ -256,11 +256,11 @@ describe('Sprint 7 — Weather System, Qualifying, Yellow Flag, Emergency Marble
       stepSeconds(ctrl, 2.2);
 
       // Hold BRA stalled on a flat spot outside the conveyor belt (offset along track normal)
-      const sp22 = ctrl.sampled.samples[22]!;
+      const spStall = ctrl.sampled.samples[42]!;
       const stallPos: Vec3Tuple = [
-        sp22.position[0] + sp22.up[0] * (0.22 + 0.002),
-        sp22.position[1] + sp22.up[1] * (0.22 + 0.002),
-        sp22.position[2] + sp22.up[2] * (0.22 + 0.002),
+        spStall.position[0] + spStall.up[0] * (0.22 + 0.002),
+        spStall.position[1] + spStall.up[1] * (0.22 + 0.002),
+        spStall.position[2] + spStall.up[2] * (0.22 + 0.002),
       ];
       for (let i = 0; i < 110; i += 1) {
         ctrl.forcePositionForTest?.('BRA', stallPos, [0, 0, 0]);

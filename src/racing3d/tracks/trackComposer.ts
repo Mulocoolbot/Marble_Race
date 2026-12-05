@@ -2,12 +2,14 @@ import type { ActiveStageId, RegionId } from '../../types/tournament';
 import { resolveStadiumThemeId } from '../stadiumThemes';
 import type {
   SlopeZoneType,
+  TrackArchetypeId,
   TrackBlueprint,
   TrackCameraMount,
   TrackControlPoint,
   TrackObstacle,
   Vec3Tuple,
 } from '../trackTypes';
+import { buildArchetypePlanNodes } from './trackArchetypes';
 
 export type AuthoredSegment =
   | {
@@ -77,6 +79,7 @@ export interface TrackRecipe {
   readonly stageRound: number;
   readonly name: string;
   readonly hostLocation: string;
+  readonly archetype: TrackArchetypeId;
   readonly difficulty: 1 | 2 | 3 | 4 | 5;
   readonly defaultLaps: number;
   readonly handedness: 1 | -1;
@@ -89,25 +92,9 @@ export interface TrackRecipe {
   readonly obstacles: readonly AuthoredObstacleSpec[];
 }
 
-interface PlanNode {
-  readonly x: number;
-  readonly z: number;
-  readonly slopeWeight: number;
-  readonly width: number;
-  readonly bankAngleDeg: number;
-  readonly guardrailLeftHeight: number;
-  readonly guardrailRightHeight: number;
-  readonly slopeZone: SlopeZoneType;
-  readonly hasKerb: boolean;
-  readonly isSplitPath: boolean;
-}
-
-const DEFAULT_RAIL = 1.15;
-const LOW_RISK_RAIL = 0.88;
-
 export function composeTrackBlueprint(recipe: TrackRecipe): TrackBlueprint {
   const yBottom = 2.0;
-  const yTop = Math.max(31.0, recipe.yTop + 6.0);
+  const yTop = Number(Math.max(33.0, Math.min(39.0, recipe.yTop + 8.5)).toFixed(2));
   const exitY = yTop + 1.45;
   const exitZ = -4.5;
   const effectiveInclineDeg = Math.min(39, recipe.conveyorInclineDeg + 7);
@@ -116,277 +103,32 @@ export function composeTrackBlueprint(recipe: TrackRecipe): TrackBlueprint {
   const zEntry = Number((exitZ - horizRun).toFixed(2));
 
   const hand = recipe.handedness;
-  const nodes: PlanNode[] = [];
-  const autoSplitObstacles: TrackObstacle[] = [];
+  const nodes = buildArchetypePlanNodes(recipe, zEntry);
 
-  // 1. Grid launch straight at (0, yTop, 0) heading +Z (heading = 0)
-  let x = 0;
-  let z = 0;
-  let headingRad = 0;
-
-  const pushNode = (node: PlanNode): void => {
-    const prev = nodes[nodes.length - 1];
-    if (prev && Math.hypot(node.x - prev.x, node.z - prev.z) < 0.75) {
-      return;
-    }
-    nodes.push(node);
-  };
-
-  pushNode({
-    x: 0,
-    z: 0,
-    slopeWeight: 0.75,
-    width: 4.6,
-    bankAngleDeg: 0,
-    guardrailLeftHeight: 0.95,
-    guardrailRightHeight: 0.95,
-    slopeZone: 'grid_launch',
-    hasKerb: false,
-    isSplitPath: false,
-  });
-
-  pushNode({
-    x: 0,
-    z: 10.5,
-    slopeWeight: 0.85,
-    width: 4.5,
-    bankAngleDeg: 0,
-    guardrailLeftHeight: 0.95,
-    guardrailRightHeight: 0.95,
-    slopeZone: 'grid_launch',
-    hasKerb: false,
-    isSplitPath: false,
-  });
-
-  x = 0;
-  z = 10.5;
-
-  const segmentSummary: SlopeZoneType[] = ['grid_launch'];
-  const splitSegmentMeta: Array<{ startNodeIdx: number; endNodeIdx: number; dividerLength: number; width: number }> = [];
-
-  // 2. Walk authored modular segments
-  for (const seg of recipe.segments) {
-    if (seg.kind === 'steep_straight') {
-      segmentSummary.push('steep_straight');
-      const steps = 2;
-      const stepLen = seg.length / steps;
-      const leftH = seg.lowGuardrail === 'left' ? LOW_RISK_RAIL : DEFAULT_RAIL;
-      const rightH = seg.lowGuardrail === 'right' ? LOW_RISK_RAIL : DEFAULT_RAIL;
-      for (let i = 1; i <= steps; i += 1) {
-        x += Math.sin(headingRad) * stepLen;
-        z += Math.cos(headingRad) * stepLen;
-        pushNode({
-          x,
-          z,
-          slopeWeight: seg.slopeWeight,
-          width: seg.width,
-          bankAngleDeg: 0,
-          guardrailLeftHeight: leftH,
-          guardrailRightHeight: rightH,
-          slopeZone: 'steep_straight',
-          hasKerb: false,
-          isSplitPath: false,
-        });
-      }
-    } else if (seg.kind === 'tactical_gentle') {
-      segmentSummary.push('tactical_gentle');
-      const steps = 3;
-      const stepLen = seg.length / steps;
-      const dTheta = ((seg.curveDeg * hand) * Math.PI) / 180 / steps;
-      for (let i = 1; i <= steps; i += 1) {
-        headingRad += dTheta;
-        x += Math.sin(headingRad) * stepLen;
-        z += Math.cos(headingRad) * stepLen;
-        pushNode({
-          x,
-          z,
-          slopeWeight: seg.slopeWeight,
-          width: seg.width,
-          bankAngleDeg: Math.sign(dTheta) * 5,
-          guardrailLeftHeight: DEFAULT_RAIL,
-          guardrailRightHeight: DEFAULT_RAIL,
-          slopeZone: 'tactical_gentle',
-          hasKerb: Math.abs(seg.curveDeg) >= 18,
-          isSplitPath: false,
-        });
-      }
-    } else if (seg.kind === 'hairpin') {
-      segmentSummary.push('hairpin');
-      const arcSteps = 4;
-      const totalRad = ((seg.turnDeg * hand) * Math.PI) / 180;
-      const effectiveRadius = Math.max(11.5, seg.radius);
-      const arcLen = Math.abs(totalRad) * effectiveRadius;
-      const stepLen = arcLen / arcSteps;
-      const dTheta = totalRad / arcSteps;
-      const clampedBank = Math.min(10, Math.abs(seg.bankDeg) * 0.4);
-      const bankSigned = -Math.sign(totalRad) * clampedBank;
-      const outerIsLeft = totalRad < 0;
-      const leftH =
-        seg.lowOuterGuardrail && outerIsLeft ? LOW_RISK_RAIL : DEFAULT_RAIL + 0.18;
-      const rightH =
-        seg.lowOuterGuardrail && !outerIsLeft ? LOW_RISK_RAIL : DEFAULT_RAIL + 0.18;
-
-      for (let i = 1; i <= arcSteps; i += 1) {
-        headingRad += dTheta;
-        x += Math.sin(headingRad) * stepLen;
-        z += Math.cos(headingRad) * stepLen;
-        pushNode({
-          x,
-          z,
-          slopeWeight: seg.slopeWeight,
-          width: seg.width,
-          bankAngleDeg: i === arcSteps ? bankSigned * 0.4 : bankSigned,
-          guardrailLeftHeight: leftH,
-          guardrailRightHeight: rightH,
-          slopeZone: 'hairpin',
-          hasKerb: true,
-          isSplitPath: false,
-        });
-      }
-    } else if (seg.kind === 'banked_sweeper') {
-      segmentSummary.push('banked_sweeper');
-      const arcSteps = 4;
-      const totalRad = ((seg.turnDeg * hand) * Math.PI) / 180;
-      const arcLen = Math.abs(totalRad) * seg.radius;
-      const stepLen = arcLen / arcSteps;
-      const dTheta = totalRad / arcSteps;
-      const clampedBank = Math.min(12, Math.abs(seg.bankDeg) * 0.42);
-      const bankSigned = -Math.sign(totalRad) * clampedBank;
-
-      for (let i = 1; i <= arcSteps; i += 1) {
-        headingRad += dTheta;
-        x += Math.sin(headingRad) * stepLen;
-        z += Math.cos(headingRad) * stepLen;
-        pushNode({
-          x,
-          z,
-          slopeWeight: seg.slopeWeight,
-          width: seg.width,
-          bankAngleDeg: i === arcSteps ? bankSigned * 0.4 : bankSigned,
-          guardrailLeftHeight: DEFAULT_RAIL + 0.18,
-          guardrailRightHeight: DEFAULT_RAIL + 0.18,
-          slopeZone: 'banked_sweeper',
-          hasKerb: true,
-          isSplitPath: false,
-        });
-      }
-    } else if (seg.kind === 's_chicane') {
-      segmentSummary.push('s_chicane');
-      const steps = 4;
-      const stepLen = seg.length / steps;
-      const baseHeading = headingRad;
-      const fwdX = Math.sin(baseHeading);
-      const fwdZ = Math.cos(baseHeading);
-      const latX = Math.cos(baseHeading);
-      const latZ = -Math.sin(baseHeading);
-      const offsets = [0.45, -0.45, 0.25, 0];
-
-      for (let i = 0; i < steps; i += 1) {
-        const lat = offsets[i]! * seg.amplitude * hand;
-        x += fwdX * stepLen + latX * lat;
-        z += fwdZ * stepLen + latZ * lat;
-        const bank = (i % 2 === 0 ? 1 : -1) * Math.min(4.5, seg.bankDeg * 0.25) * hand;
-        pushNode({
-          x,
-          z,
-          slopeWeight: seg.slopeWeight,
-          width: seg.width,
-          bankAngleDeg: bank,
-          guardrailLeftHeight: DEFAULT_RAIL + 0.28,
-          guardrailRightHeight: DEFAULT_RAIL + 0.28,
-          slopeZone: 's_chicane',
-          hasKerb: true,
-          isSplitPath: false,
-        });
-      }
-    } else if (seg.kind === 'split_path') {
-      segmentSummary.push('split_path');
-      const startNodeIdx = nodes.length - 1;
-      const steps = 2;
-      const stepLen = seg.length / steps;
-      for (let i = 1; i <= steps; i += 1) {
-        x += Math.sin(headingRad) * stepLen;
-        z += Math.cos(headingRad) * stepLen;
-        pushNode({
-          x,
-          z,
-          slopeWeight: seg.slopeWeight,
-          width: seg.width,
-          bankAngleDeg: 0,
-          guardrailLeftHeight: DEFAULT_RAIL + 0.08,
-          guardrailRightHeight: DEFAULT_RAIL + 0.08,
-          slopeZone: 'split_path',
-          hasKerb: true,
-          isSplitPath: true,
-        });
-      }
-      splitSegmentMeta.push({
-        startNodeIdx,
-        endNodeIdx: nodes.length - 1,
-        dividerLength: seg.dividerLength,
-        width: seg.width,
-      });
+  // Build ordered segmentSummary from winding nodes
+  const segmentSummary: SlopeZoneType[] = [];
+  for (const node of nodes) {
+    if (segmentSummary[segmentSummary.length - 1] !== node.slopeZone) {
+      segmentSummary.push(node.slopeZone);
     }
   }
 
-  // 3. Smooth non-intersecting recovery chute back to (0, yBottom, zEntry) heading +Z
-  segmentSummary.push('recovery_chute');
-  const lastAuthored = nodes[nodes.length - 1]!;
-  const safeSideX =
-    Math.abs(lastAuthored.x) < 16 || Math.sign(lastAuthored.x) !== hand
-      ? hand * 24
-      : hand * Math.min(46, Math.max(18, Math.abs(lastAuthored.x)));
-
-  const returnWaypoints: ReadonlyArray<readonly [number, number, number]> = [
-    [safeSideX, Math.min(lastAuthored.z - 6, zEntry + 10), Math.max(3.2, recipe.conveyorWidth + 0.4)],
-    [safeSideX, zEntry + 1, Math.max(3.1, recipe.conveyorWidth + 0.3)],
-    [safeSideX * 0.72, zEntry - 12, Math.max(3.0, recipe.conveyorWidth + 0.2)],
-    [safeSideX * 0.3, zEntry - 15, Math.max(2.9, recipe.conveyorWidth + 0.1)],
-    [0, zEntry - 11, recipe.conveyorWidth],
-    [0, zEntry - 5.0, recipe.conveyorWidth],
-    [0, zEntry - 0.5, recipe.conveyorWidth],
-  ];
-
-  for (let i = 0; i < returnWaypoints.length; i += 1) {
-    const [wx, wz, wWidth] = returnWaypoints[i]!;
-    const prev = nodes[nodes.length - 1]!;
-    if (Math.hypot(wx - prev.x, wz - prev.z) < 2.2) {
-      continue;
+  // Detect contiguous split_path runs for automatic split_divider placement
+  const splitRuns: Array<{ startIdx: number; endIdx: number }> = [];
+  let runStart = -1;
+  for (let i = 0; i < nodes.length; i += 1) {
+    if (nodes[i]!.isSplitPath) {
+      if (runStart < 0) runStart = i;
+    } else if (runStart >= 0) {
+      splitRuns.push({ startIdx: runStart, endIdx: i - 1 });
+      runStart = -1;
     }
-    const isUTurnOrMouth = i >= 2;
-    const railH = isUTurnOrMouth ? 1.28 : DEFAULT_RAIL + 0.12;
-    pushNode({
-      x: wx,
-      z: wz,
-      slopeWeight: 0.92,
-      width: wWidth,
-      bankAngleDeg: 0,
-      guardrailLeftHeight: railH,
-      guardrailRightHeight: railH,
-      slopeZone: 'recovery_chute',
-      hasKerb: false,
-      isSplitPath: false,
-    });
+  }
+  if (runStart >= 0) {
+    splitRuns.push({ startIdx: runStart, endIdx: nodes.length - 1 });
   }
 
-  // Ensure exact arrival at (0, zEntry - 0.5) matching conveyor width
-  const finalNode = nodes[nodes.length - 1]!;
-  if (Math.hypot(finalNode.x, finalNode.z - (zEntry - 0.5)) > 0.5) {
-    nodes.push({
-      x: 0,
-      z: zEntry - 0.5,
-      slopeWeight: 0.75,
-      width: recipe.conveyorWidth,
-      bankAngleDeg: 0,
-      guardrailLeftHeight: 1.28,
-      guardrailRightHeight: 1.28,
-      slopeZone: 'recovery_chute',
-      hasKerb: false,
-      isSplitPath: false,
-    });
-  }
-
-  // 4. Compute monotonic downhill Y elevations proportional to segment slopeWeight
+  // Compute monotonic downhill Y elevations proportional to segment slopeWeight
   const segHorizLengths: number[] = [];
   const segWeights: number[] = [];
   let totalWeightedHoriz = 0;
@@ -406,22 +148,28 @@ export function composeTrackBlueprint(recipe: TrackRecipe): TrackBlueprint {
   let curY = yTop;
 
   controlPoints.push({
-    position: [Number(nodes[0]!.x.toFixed(2)), Number(curY.toFixed(2)), Number(nodes[0]!.z.toFixed(2))],
-    width: nodes[0]!.width,
-    bankAngleDeg: nodes[0]!.bankAngleDeg,
-    guardrailLeftHeight: nodes[0]!.guardrailLeftHeight,
-    guardrailRightHeight: nodes[0]!.guardrailRightHeight,
+    position: [
+      Number(nodes[0]!.x.toFixed(2)),
+      Number(curY.toFixed(2)),
+      Number(nodes[0]!.z.toFixed(2)),
+    ],
+    width: Number(nodes[0]!.width.toFixed(2)),
+    bankAngleDeg: Number(nodes[0]!.bankAngleDeg.toFixed(1)),
+    guardrailLeftHeight: Number(nodes[0]!.guardrailLeftHeight.toFixed(3)),
+    guardrailRightHeight: Number(nodes[0]!.guardrailRightHeight.toFixed(3)),
     slopeZone: nodes[0]!.slopeZone,
     hasKerb: nodes[0]!.hasKerb,
-    isSplitPath: nodes[0]!.isSplitPath,
+    ...(nodes[0]!.isSplitPath ? { isSplitPath: true } : {}),
   });
 
-  // Compute clamped drops so no individual segment is flatter than -8.5 deg or steeper than -17.5 deg
+  const minAngleDeg = recipe.archetype === 'staircase_sweeper' ? 5.5 : 7.0;
+  const maxAngleDeg = recipe.archetype === 'staircase_sweeper' ? 19.5 : 17.5;
+
   const rawDrops = segWeights.map((sw, idx) => {
     const hLen = segHorizLengths[idx]!;
     const ideal = totalWeightedHoriz > 0 ? (sw / totalWeightedHoriz) * totalDrop : 0;
-    const minDrop = hLen * Math.tan((8.5 * Math.PI) / 180);
-    const maxDrop = hLen * Math.tan((17.5 * Math.PI) / 180);
+    const minDrop = hLen * Math.tan((minAngleDeg * Math.PI) / 180);
+    const maxDrop = hLen * Math.tan((maxAngleDeg * Math.PI) / 180);
     return Math.max(minDrop, Math.min(maxDrop, ideal));
   });
 
@@ -432,18 +180,22 @@ export function composeTrackBlueprint(recipe: TrackRecipe): TrackBlueprint {
     curY -= rawDrops[i - 1]! * scaleDrop;
     const node = nodes[i]!;
     controlPoints.push({
-      position: [Number(node.x.toFixed(2)), Number(curY.toFixed(2)), Number(node.z.toFixed(2))],
+      position: [
+        Number(node.x.toFixed(2)),
+        Number(curY.toFixed(2)),
+        Number(node.z.toFixed(2)),
+      ],
       width: Number(node.width.toFixed(2)),
       bankAngleDeg: Number(node.bankAngleDeg.toFixed(1)),
-      guardrailLeftHeight: Number(node.guardrailLeftHeight.toFixed(2)),
-      guardrailRightHeight: Number(node.guardrailRightHeight.toFixed(2)),
+      guardrailLeftHeight: Number(node.guardrailLeftHeight.toFixed(3)),
+      guardrailRightHeight: Number(node.guardrailRightHeight.toFixed(3)),
       slopeZone: node.slopeZone,
       hasKerb: node.hasKerb,
       ...(node.isSplitPath ? { isSplitPath: true } : {}),
     });
   }
 
-  // Compute cumulative length for obstacle t mapping on split_path segments
+  // Compute cumulative length for split_divider obstacle t mapping
   const cumLen = new Array<number>(controlPoints.length).fill(0);
   for (let i = 1; i < controlPoints.length; i += 1) {
     const a = controlPoints[i - 1]!.position;
@@ -452,24 +204,27 @@ export function composeTrackBlueprint(recipe: TrackRecipe): TrackBlueprint {
   }
   const totalLen = Math.max(1, cumLen[cumLen.length - 1]!);
 
-  splitSegmentMeta.forEach((meta, idx) => {
-    const midLen = (cumLen[meta.startNodeIdx]! + cumLen[meta.endNodeIdx]!) * 0.5;
-    const tCenter = Math.max(0.12, Math.min(0.84, midLen / totalLen));
-    autoSplitObstacles.push({
+  const autoSplitObstacles: TrackObstacle[] = splitRuns.map((run, idx) => {
+    const startIdx = Math.max(0, run.startIdx - 1);
+    const midLen = (cumLen[startIdx]! + cumLen[run.endIdx]!) * 0.5;
+    const spanLen = Math.max(5.5, Math.min(9.5, (cumLen[run.endIdx]! - cumLen[startIdx]!) * 0.55));
+    const tCenter = Math.max(0.1, Math.min(0.84, midLen / totalLen));
+    return {
       id: `${recipe.id}-split-${idx + 1}`,
       type: 'split_divider',
       t: Number(tCenter.toFixed(3)),
       lateralRatio: 0,
-      length: meta.dividerLength,
-    });
+      length: Number(spanLen.toFixed(1)),
+    };
   });
 
+  // Extra speed rumbles on fast archetypes / straights for thrilling speed
   const obstacles: TrackObstacle[] = [
     ...autoSplitObstacles,
     ...recipe.obstacles.map((obs, idx) => ({
       id: `${recipe.id}-obs-${idx + 1}`,
       type: obs.type,
-      t: obs.t,
+      t: Math.max(0.1, Math.min(0.82, obs.t)),
       lateralRatio: obs.lateralRatio,
       ...(obs.count !== undefined ? { count: obs.count } : {}),
       ...(obs.radius !== undefined ? { radius: obs.radius } : {}),
@@ -479,7 +234,6 @@ export function composeTrackBlueprint(recipe: TrackRecipe): TrackBlueprint {
     })),
   ];
 
-  // Camera mounts derived from real track geometry bounds
   let minX = 0;
   let maxX = 0;
   let minZ = zEntry;
@@ -493,10 +247,11 @@ export function composeTrackBlueprint(recipe: TrackRecipe): TrackBlueprint {
   const centerX = (minX + maxX) * 0.5;
   const centerZ = (minZ + maxZ) * 0.5;
 
-  const midSample1 = controlPoints[Math.floor(controlPoints.length * 0.35)]!.position;
-  const midSample2 = controlPoints[Math.floor(controlPoints.length * 0.68)]!.position;
+  const midSample1 = controlPoints[Math.floor(controlPoints.length * 0.34)]!.position;
+  const midSample2 = controlPoints[Math.floor(controlPoints.length * 0.66)]!.position;
   const entryPoint: Vec3Tuple = [0, yBottom, zEntry];
   const exitPoint: Vec3Tuple = [0, Number(exitY.toFixed(2)), exitZ];
+  const beltLength = Math.hypot(exitY - yBottom, exitZ - zEntry);
 
   const cameras: TrackCameraMount[] = [
     {
@@ -510,11 +265,15 @@ export function composeTrackBlueprint(recipe: TrackRecipe): TrackBlueprint {
       id: `${recipe.id}-cam-overview`,
       role: 'tv_overview',
       position: [
-        Number((centerX + hand * 38).toFixed(2)),
-        Number((yTop + 26).toFixed(2)),
-        Number((centerZ + 38).toFixed(2)),
+        Number((centerX + hand * 42).toFixed(2)),
+        Number((yTop + 28).toFixed(2)),
+        Number((centerZ + 44).toFixed(2)),
       ],
-      lookAt: [Number(centerX.toFixed(2)), Number((yTop * 0.45).toFixed(2)), Number(centerZ.toFixed(2))],
+      lookAt: [
+        Number(centerX.toFixed(2)),
+        Number((yTop * 0.44).toFixed(2)),
+        Number(centerZ.toFixed(2)),
+      ],
       fov: 48,
     },
     {
@@ -544,8 +303,16 @@ export function composeTrackBlueprint(recipe: TrackRecipe): TrackBlueprint {
     {
       id: `${recipe.id}-cam-conveyor`,
       role: 'conveyor_cam',
-      position: [hand * 14, Number(((yTop + yBottom) * 0.55).toFixed(2)), Number((zEntry * 0.55).toFixed(2))],
-      lookAt: [0, Number(((yTop + yBottom) * 0.5).toFixed(2)), Number((zEntry * 0.5).toFixed(2))],
+      position: [
+        hand * 14,
+        Number(((yTop + yBottom) * 0.55).toFixed(2)),
+        Number((zEntry * 0.55).toFixed(2)),
+      ],
+      lookAt: [
+        0,
+        Number(((yTop + yBottom) * 0.5).toFixed(2)),
+        Number((zEntry * 0.5).toFixed(2)),
+      ],
       fov: 52,
     },
     {
@@ -567,6 +334,7 @@ export function composeTrackBlueprint(recipe: TrackRecipe): TrackBlueprint {
     name: recipe.name,
     hostLocation: recipe.hostLocation,
     stadiumTheme: resolveStadiumThemeId(recipe.stage, recipe.regionId),
+    archetype: recipe.archetype,
     difficulty: recipe.difficulty,
     defaultLaps: recipe.defaultLaps,
     segmentSummary,
@@ -578,10 +346,10 @@ export function composeTrackBlueprint(recipe: TrackRecipe): TrackBlueprint {
     conveyor: {
       entryPoint,
       exitPoint,
-      width: recipe.conveyorWidth,
+      width: Math.max(2.7, recipe.conveyorWidth),
       sideWallHeight: 1.05,
-      beltSpeed: Number(Math.min(8.4, Math.max(7.2, recipe.beltSpeed + 0.6)).toFixed(2)),
-      cleatCount: recipe.cleatCount,
+      beltSpeed: Number(Math.min(9.6, Math.max(8.2, recipe.beltSpeed + 1.4)).toFixed(2)),
+      cleatCount: Math.max(recipe.cleatCount, Math.round(beltLength / 3.4)),
       cleatHeight: 0.24,
       cleatDepth: 0.16,
       inclineDeg: effectiveInclineDeg,

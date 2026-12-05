@@ -15,6 +15,16 @@ export type StadiumThemeId =
   | 'playoff'
   | 'world_championship';
 
+export type TrackArchetypeId =
+  | 'figure_8_overpass'
+  | 'snake_switchbacks'
+  | 'double_hairpin_backstraight'
+  | 'street_chicanes_90'
+  | 'split_twin_canyon'
+  | 'staircase_sweeper'
+  | 'pinball_chicane_arena'
+  | 'asymmetric_gp';
+
 export type SlopeZoneType =
   | 'grid_launch'
   | 'steep_straight'
@@ -106,6 +116,7 @@ export interface TrackBlueprint {
   readonly name: string;
   readonly hostLocation: string;
   readonly stadiumTheme: StadiumThemeId;
+  readonly archetype: TrackArchetypeId;
   readonly difficulty: 1 | 2 | 3 | 4 | 5;
   readonly defaultLaps: number;
   readonly segmentSummary: readonly SlopeZoneType[];

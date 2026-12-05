@@ -209,7 +209,7 @@ function makeGateSpec(
 
 export function sampleTrackBlueprint(
   blueprint: TrackBlueprint,
-  targetStepMeters = 1.15,
+  targetStepMeters = 1.05,
 ): SampledTrackData {
   if (blueprint.controlPoints.length < 4) {
     throw new Error(`Track ${blueprint.id} must define at least 4 control points.`);
@@ -220,7 +220,7 @@ export function sampleTrackBlueprint(
   );
   const curve = new THREE.CatmullRomCurve3(vectors, false, 'centripetal', 0.45);
   const totalLength = curve.getLength();
-  const sampleCount = Math.max(72, Math.min(200, Math.round(totalLength / targetStepMeters)));
+  const sampleCount = Math.max(96, Math.min(300, Math.round(totalLength / targetStepMeters)));
   const fractions = computeControlPointFractions(blueprint.controlPoints);
 
   const samples: TrackSamplePoint[] = [];

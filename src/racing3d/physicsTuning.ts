@@ -9,41 +9,41 @@ import type { LiveWeatherType } from './weatherSystem';
  */
 
 export const WORLD_PHYSICS_TUNING = Object.freeze({
-  /** Downward gravitational acceleration (m/s^2) tuned for snappy 10-lap momentum without crest launches. */
-  gravityY: -16.0,
+  /** Downward gravitational acceleration (m/s^2) tuned for fast, thrilling momentum with CCD protection. */
+  gravityY: -21.5,
   /** Fixed simulation step duration (seconds) — 60 Hz deterministic physics. */
   fixedDt: 1 / 60,
-  /** Maximum continuous collision detection substeps to prevent high-speed tunneling. */
-  maxCcdSubsteps: 4,
+  /** Maximum continuous collision detection substeps to prevent high-speed tunneling against low rails. */
+  maxCcdSubsteps: 6,
   /** Standard racing marble sphere radius (meters). */
   marbleRadius: 0.22,
   /** Standard racing marble mass (kg). */
   marbleMass: 1.0,
   /** Default marble surface friction against roadbed & guardrails. */
-  marbleFriction: 0.06,
-  /** Default marble bounciness on impact. */
-  marbleRestitution: 0.18,
-  /** Gentle linear damping so flat/gentle sectors carry momentum naturally. */
-  marbleLinearDamping: 0.008,
-  /** Gentle angular damping so rolling spin stays responsive. */
-  marbleAngularDamping: 0.01,
+  marbleFriction: 0.025,
+  /** Low marble bounce so fast marbles hug low rails instead of hopping over them. */
+  marbleRestitution: 0.1,
+  /** Aerodynamic linear damping keeping fast 15-19 m/s pace while preventing wall-vault launches over marble-height rails. */
+  marbleLinearDamping: 0.048,
+  /** Gentle angular damping so rolling spin stays brisk. */
+  marbleAngularDamping: 0.006,
   /** Default dry roadbed friction coefficient. */
-  roadbedDefaultFriction: 0.03,
+  roadbedDefaultFriction: 0.018,
   /** Default roadbed restitution coefficient. */
-  roadbedRestitution: 0.12,
-  /** Guardrail friction coefficient to minimize wall-snagging. */
-  guardrailFriction: 0.03,
-  /** Guardrail restitution coefficient for crisp wall deflections. */
-  guardrailRestitution: 0.28,
+  roadbedRestitution: 0.06,
+  /** Low guardrail friction to let marbles glide around marble-height corners without snagging. */
+  guardrailFriction: 0.015,
+  /** Low guardrail restitution so wall contacts deflect cleanly without vertical launches. */
+  guardrailRestitution: 0.14,
 } as const);
 
 export const WEATHER_PHYSICS_TUNING = Object.freeze({
   /** Track roadbed friction per normalized live weather condition. */
   frictionByWeather: Object.freeze({
-    clear: 0.03,
+    clear: 0.018,
     rain: 0.012,
-    windy: 0.028,
-    storm: 0.01,
+    windy: 0.017,
+    storm: 0.009,
   } as const satisfies Readonly<Record<LiveWeatherType, number>>),
   /** Base lateral wind acceleration (m/s^2) during windy conditions. */
   windyBaseAccel: 3.2,
@@ -66,30 +66,30 @@ export const WEATHER_PHYSICS_TUNING = Object.freeze({
 } as const);
 
 export const CONVEYOR_PHYSICS_TUNING = Object.freeze({
-  /** Global multiplier applied to per-track conveyor beltSpeed for brisk lap turnaround. */
-  beltSpeedMultiplier: 1.06,
+  /** Global multiplier applied to per-track conveyor beltSpeed for rapid lap turnaround. */
+  beltSpeedMultiplier: 1.35,
   /** Minimum entry-funnel forward speed (m/s) to feed marbles smoothly onto the belt. */
-  funnelMinSpeed: 5.2,
+  funnelMinSpeed: 7.5,
   /** Proportional velocity assist gain inside the entry funnel. */
-  funnelBoostGain: 0.28,
+  funnelBoostGain: 0.38,
   /** Conveyor belt parallel speed tracking gain (1/s). */
-  beltTrackingGain: 9.0,
-  /** Light downward hold force rate (m/s^2) keeping lifted marbles seated on cleats. */
-  beltPressDownRate: 1.45,
+  beltTrackingGain: 12.0,
+  /** Light downward hold force rate (m/s^2) keeping fast lifted marbles seated on cleats. */
+  beltPressDownRate: 2.1,
   /** Minimum exit-ramp release speed (m/s) toward the Start/Finish straight. */
-  exitMinSpeed: 5.8,
+  exitMinSpeed: 8.8,
   /** Proportional velocity assist gain on the exit drop ramp. */
-  exitBoostGain: 0.32,
+  exitBoostGain: 0.42,
   /** Default acceleration (m/s^2) for speed_rumble boost strips. */
-  defaultSpeedRumbleBoostAccel: 10.5,
+  defaultSpeedRumbleBoostAccel: 15.5,
   /** Pusher cleat surface friction. */
   cleatFriction: 0.55,
   /** Main inclined conveyor bed friction. */
-  beltFriction: 0.05,
+  beltFriction: 0.04,
   /** Entry funnel plate friction. */
-  funnelFriction: 0.03,
+  funnelFriction: 0.025,
   /** Covered exit drop ramp friction. */
-  exitRampFriction: 0.04,
+  exitRampFriction: 0.03,
   /** Conveyor side-wall friction. */
   wallFriction: 0.01,
 } as const);
@@ -139,7 +139,7 @@ export const EMERGENCY_MARBLE_TUNING = Object.freeze({
   /** Vertical clearance above track normal when spawning upstream. */
   dropHeightOffset: 0.32,
   /** Pure-physics forward launch speed (m/s) applied via tangential impulse at spawn. */
-  spawnForwardSpeed: 5.6,
+  spawnForwardSpeed: 7.5,
   /** Lateral jitter step (meters) across consecutive respawns to avoid identical misses. */
   lateralJitterStep: 0.08,
   /** Speed threshold (m/s) below which the Emergency Marble itself counts as stalled. */
@@ -205,7 +205,7 @@ export const VISUAL_FX_TUNING = Object.freeze({
   /** Spark point sprite size (world units). */
   sparkSize: 0.24,
   /** Marble speed (m/s) above which high-speed steep-descent trails appear. */
-  trailSpeedThreshold: 11.5,
+  trailSpeedThreshold: 13.5,
   /** Minimum speed (m/s) for the Fastest Lap holder to display their purple-accented trail. */
   trailFastestLapMinSpeed: 4.2,
   /** Number of ribbon history segments pre-allocated per marble trail. */

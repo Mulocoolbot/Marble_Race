@@ -1,9 +1,12 @@
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { createElement } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { App } from '../../App';
 import { CountrySchema, RegionConfigSchema } from '../../types/tournament';
-import { COUNTRIES, getCountriesByRegion, getCountryCountsByRegion } from '../countries';
+import { COUNTRIES, COUNTRY_BY_CODE, getCountriesByRegion, getCountryCountsByRegion } from '../countries';
+import { getOfficialFlagUrl, OFFICIAL_FLAG_ASSET_COUNT } from '../flagAssets';
 import { REGIONS, getRegionQualifierCount } from '../regions';
 
 describe('Marble GP — 195 Countries Database', () => {
@@ -85,6 +88,31 @@ describe('Marble GP — 195 Countries Database', () => {
       byCode.get('POL')?.marblePattern,
     ]);
     expect(similarFlagPatterns.size).toBe(3);
+  });
+
+  it('maps 195/195 countries to unique lowercase ISO 3166-1 alpha-2 codes with real flag-icons SVG files', () => {
+    const iso2Set = new Set<string>();
+    const flagDir = resolve(process.cwd(), 'node_modules/flag-icons/flags/4x3');
+
+    expect(OFFICIAL_FLAG_ASSET_COUNT).toBeGreaterThanOrEqual(195);
+
+    for (const country of COUNTRIES) {
+      expect(country.iso2).toMatch(/^[a-z]{2}$/);
+      expect(iso2Set.has(country.iso2)).toBe(false);
+      iso2Set.add(country.iso2);
+
+      const svgPath = resolve(flagDir, `${country.iso2}.svg`);
+      expect(existsSync(svgPath)).toBe(true);
+      expect(getOfficialFlagUrl(country.iso2)).toBeTruthy();
+    }
+
+    expect(iso2Set.size).toBe(195);
+    expect(COUNTRY_BY_CODE.IDN?.iso2).toBe('id');
+    expect(COUNTRY_BY_CODE.JPN?.iso2).toBe('jp');
+    expect(COUNTRY_BY_CODE.BRA?.iso2).toBe('br');
+    expect(COUNTRY_BY_CODE.GBR?.iso2).toBe('gb');
+    expect(COUNTRY_BY_CODE.VAT?.iso2).toBe('va');
+    expect(COUNTRY_BY_CODE.PSE?.iso2).toBe('ps');
   });
 
   it('validates all 4 RegionConfig entries and rejects inconsistent group sums', () => {

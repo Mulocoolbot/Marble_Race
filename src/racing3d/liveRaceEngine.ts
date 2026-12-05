@@ -27,8 +27,10 @@ import {
 import {
   createEmergencyMarbleMesh,
   createMarbleMesh,
+  preloadCountryFlagTextures,
   type BuiltMarbleMesh,
 } from './marbleFactory';
+import { advanceMarbleRollQuaternion } from './marbleRolling';
 import { YELLOW_FLAG_TUNING } from './physicsTuning';
 import {
   createRaceSimulationController,
@@ -37,9 +39,11 @@ import {
   type RaceTelemetrySnapshot,
 } from './raceController';
 import type { ReplayFrame, ReplayMarblePose } from './replayBuffer';
+import { buildStadiumDecor } from './stadiumDecor';
 import { buildStadiumBackdrop, STADIUM_THEMES } from './stadiumThemes';
 import { buildTrackVisuals } from './trackBuilder';
-import { PHYSICS_DT, type TrackBlueprint } from './trackTypes';
+import { samplePointAtT } from './trackSpline';
+import { MARBLE_RADIUS, PHYSICS_DT, type TrackBlueprint } from './trackTypes';
 import {
   createRaceVisualEffects,
   type VisualEffectsParticipantSpec,
@@ -178,6 +182,7 @@ function ensureRapierInit(): Promise<void> {
 function buildFallbackCountry(code: CountryCode): Country {
   return {
     code,
+    iso2: code.slice(0, 2).toLowerCase(),
     name: code,
     region: 'europe',
     flagColors: ['#3F3F46', '#F4F4F5'],
@@ -268,6 +273,7 @@ export async function createLiveRaceEngine(
   scene.fog = fog;
 
   const stadiumBackdrop = buildStadiumBackdrop(theme, controller.sampled.bounds);
+  const stadiumDecor = buildStadiumDecor(theme, controller.sampled, blueprint);
   const trackVisuals = buildTrackVisuals(blueprint, controller.sampled, theme);
   const weatherVisuals = createWeatherVisuals(
     normalizeLiveWeather(options.weather),
@@ -278,6 +284,7 @@ export async function createLiveRaceEngine(
   scene.add(
     stadiumBackdrop.lights,
     stadiumBackdrop.group,
+    stadiumDecor.group,
     trackVisuals.group,
     weatherVisuals.group,
   );
@@ -302,13 +309,16 @@ export async function createLiveRaceEngine(
   scene.add(gateMesh);
 
   // Participant marble meshes + pooled 3D Visual FX (sparks & speed/FL trails)
+  void preloadCountryFlagTextures(options.participantCodes, 1200);
   const marbleMeshes = new Map<CountryCode, BuiltMarbleMesh>();
+  const marbleRollQuats = new Map<CountryCode, THREE.Quaternion>();
   const fxParticipants: VisualEffectsParticipantSpec[] = [];
   const participantPrimaryColor = new Map<CountryCode, string>();
   for (const code of options.participantCodes) {
     const country = COUNTRY_BY_CODE[code] ?? buildFallbackCountry(code);
     const built = createMarbleMesh(country);
     marbleMeshes.set(code, built);
+    marbleRollQuats.set(code, new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.PI * 0.5));
     scene.add(built.mesh);
     fxParticipants.push({
       code,
@@ -323,6 +333,7 @@ export async function createLiveRaceEngine(
 
   // Emergency Marble mesh (hidden until Yellow Flag activates)
   const emergencyVisual = createEmergencyMarbleMesh();
+  const emergencyRollQuat = new THREE.Quaternion();
   emergencyVisual.mesh.visible = false;
   scene.add(emergencyVisual.mesh);
 
@@ -360,10 +371,13 @@ export async function createLiveRaceEngine(
     gateMat.dispose();
     weatherVisuals.dispose();
     trackVisuals.dispose();
+    stadiumDecor.dispose();
     stadiumBackdrop.dispose();
     visualEffects.dispose();
+    scene.remove(emergencyVisual.mesh);
     emergencyVisual.dispose();
     for (const built of marbleMeshes.values()) {
+      scene.remove(built.mesh);
       built.dispose();
     }
     marbleMeshes.clear();
@@ -409,6 +423,7 @@ export async function createLiveRaceEngine(
 
   let completionNotified = false;
   let lastTime = performance.now();
+  let elapsedSec = 0;
   let accumulator = 0;
   let lastHudEmitTime = 0;
 
@@ -457,9 +472,10 @@ export async function createLiveRaceEngine(
     for (const code of options.participantCodes) {
       const tr = byCode.get(code);
       if (tr) {
+        const rq = marbleRollQuats.get(code);
         marbles[code] = {
           position: tr.position,
-          quaternion: tr.quaternion,
+          quaternion: rq ? [rq.x, rq.y, rq.z, rq.w] : tr.quaternion,
           visible: true,
           speed: Math.hypot(tr.velocity[0], tr.velocity[1], tr.velocity[2]),
         };
@@ -540,6 +556,44 @@ export async function createLiveRaceEngine(
   };
 
   const activeLiveSet = new Set<CountryCode>();
+  let prevEmergencyPos: [number, number, number] | null = null;
+  const WORLD_UP_TUPLE = [0, 1, 0] as const;
+
+  const advanceRollingOrientations = (
+    frameDt: number,
+    snapshot: RaceTelemetrySnapshot,
+    transforms: readonly ReturnType<RaceSimulationController['getMarbleTransforms']>[number][],
+  ): void => {
+    if (frameDt <= 0) return;
+
+    for (const tr of transforms) {
+      const rq = marbleRollQuats.get(tr.code);
+      if (!rq) continue;
+      const sampleUp = samplePointAtT(controller.sampled, tr.sampleT).up;
+      advanceMarbleRollQuaternion(rq, tr.velocity, sampleUp, frameDt, MARBLE_RADIUS);
+    }
+
+    if (snapshot.emergencyMarble.active && snapshot.emergencyMarble.position) {
+      const emPos = snapshot.emergencyMarble.position;
+      if (prevEmergencyPos) {
+        const emVel: [number, number, number] = [
+          (emPos[0] - prevEmergencyPos[0]) / frameDt,
+          (emPos[1] - prevEmergencyPos[1]) / frameDt,
+          (emPos[2] - prevEmergencyPos[2]) / frameDt,
+        ];
+        advanceMarbleRollQuaternion(
+          emergencyRollQuat,
+          emVel,
+          WORLD_UP_TUPLE,
+          frameDt,
+          MARBLE_RADIUS * 1.12,
+        );
+      }
+      prevEmergencyPos = [emPos[0], emPos[1], emPos[2]];
+    } else {
+      prevEmergencyPos = null;
+    }
+  };
 
   const syncLiveTransforms = (
     snapshot: RaceTelemetrySnapshot,
@@ -553,12 +607,17 @@ export async function createLiveRaceEngine(
       if (built) {
         built.mesh.visible = true;
         built.mesh.position.set(tr.position[0], tr.position[1], tr.position[2]);
-        built.mesh.quaternion.set(
-          tr.quaternion[0],
-          tr.quaternion[1],
-          tr.quaternion[2],
-          tr.quaternion[3],
-        );
+        const rq = marbleRollQuats.get(tr.code);
+        if (rq) {
+          built.mesh.quaternion.copy(rq);
+        } else {
+          built.mesh.quaternion.set(
+            tr.quaternion[0],
+            tr.quaternion[1],
+            tr.quaternion[2],
+            tr.quaternion[3],
+          );
+        }
       }
     }
 
@@ -575,14 +634,7 @@ export async function createLiveRaceEngine(
         snapshot.emergencyMarble.position[1],
         snapshot.emergencyMarble.position[2],
       );
-      if (snapshot.emergencyMarble.quaternion) {
-        emergencyVisual.mesh.quaternion.set(
-          snapshot.emergencyMarble.quaternion[0],
-          snapshot.emergencyMarble.quaternion[1],
-          snapshot.emergencyMarble.quaternion[2],
-          snapshot.emergencyMarble.quaternion[3],
-        );
-      }
+      emergencyVisual.mesh.quaternion.copy(emergencyRollQuat);
     } else {
       emergencyVisual.mesh.visible = false;
     }
@@ -658,6 +710,7 @@ export async function createLiveRaceEngine(
       cameraManager.clearReplayBuffer();
       audioEngine.triggerBroadcastChime('lights_out');
       audioEngine.triggerCrowdReaction('roar');
+      stadiumDecor.triggerCheer(1.3, 3.2);
       hudDirty = true;
     }
 
@@ -740,6 +793,7 @@ export async function createLiveRaceEngine(
         isAllTimeRecord ? 5200 : 4200,
       );
       audioEngine.triggerBroadcastChime('fastest_lap');
+      stadiumDecor.triggerCheer(1.1, 2.5);
       prevFastestMs = snapshot.fastestLapMs;
     }
 
@@ -753,6 +807,7 @@ export async function createLiveRaceEngine(
       leaderCodeNow !== prevLeaderCode
     ) {
       audioEngine.triggerCrowdReaction('cheer');
+      stadiumDecor.triggerCheer(1.0, 2.2);
     }
     prevLeaderCode = leaderCodeNow;
 
@@ -786,6 +841,7 @@ export async function createLiveRaceEngine(
         5000,
       );
       audioEngine.triggerCrowdReaction('roar');
+      stadiumDecor.triggerCheer(1.4, 3.5);
     }
 
     // Red Flag / Finish
@@ -810,6 +866,7 @@ export async function createLiveRaceEngine(
     if (prevPhase !== 'FINISHED' && snapshot.phase === 'FINISHED') {
       audioEngine.triggerBroadcastChime('chequered');
       audioEngine.triggerCrowdReaction('applause');
+      stadiumDecor.triggerCheer(1.5, 4.5);
     }
 
     prevPhase = snapshot.phase;
@@ -849,6 +906,7 @@ export async function createLiveRaceEngine(
     const rawDt = Math.max(0, (now - lastTime) / 1000);
     const dt = Math.min(rawDt, MAX_FRAME_DT);
     lastTime = now;
+    elapsedSec += dt;
 
     accumulator += dt;
     let subSteps = 0;
@@ -901,7 +959,12 @@ export async function createLiveRaceEngine(
     const transforms = controller.getMarbleTransforms();
 
     weatherVisuals.update(dt, snapshot.weatherState);
+    stadiumDecor.update(dt, elapsedSec, {
+      phase: snapshot.phase,
+      countdownSec: snapshot.countdownSec,
+    });
     updateAtmosphere(snapshot);
+    advanceRollingOrientations(dt, snapshot, transforms);
     syncLiveTransforms(snapshot, transforms);
     visualEffects.update(
       dt,

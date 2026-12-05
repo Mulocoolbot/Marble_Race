@@ -213,18 +213,20 @@ export function createConveyorAndObstacleController(
   const funnelStart = toVec3(trackLastSample.position);
   const exitEnd = toVec3(trackFirstSample.position);
 
-  // Entry funnel bridging track end -> conveyor entry (asymmetric overlap, zero lip seam)
+  // Entry funnel bridging track end -> conveyor entry (recessed slightly so no upward lip catches marbles)
   const funnelWidth = beltWidth;
   const funnelDir = new THREE.Vector3().subVectors(entry, funnelStart).normalize();
-  addStaticBridgePlate(RAPIER, world, funnelStart, entry, funnelWidth, 1.25, {
+  const funnelStartSeated = funnelStart.clone().add(new THREE.Vector3(0, -0.03, 0));
+  const funnelEntrySeated = entry.clone().add(new THREE.Vector3(0, -0.02, 0));
+  addStaticBridgePlate(RAPIER, world, funnelStartSeated, funnelEntrySeated, funnelWidth, 1.25, {
     friction: CONVEYOR_PHYSICS_TUNING.funnelFriction,
     wallFriction: CONVEYOR_PHYSICS_TUNING.wallFriction,
-    overlapStart: 0.55,
+    overlapStart: 0.12,
     overlapEnd: 0.05,
   });
 
   // Entry bevel wedge smoothing the angle transition into the inclined conveyor bed
-  const bevelStart = entry.clone().addScaledVector(funnelDir, -0.35);
+  const bevelStart = entry.clone().addScaledVector(funnelDir, -0.35).add(new THREE.Vector3(0, -0.02, 0));
   const bevelEnd = entry.clone().addScaledVector(beltDir, 0.35);
   addStaticBridgePlate(RAPIER, world, bevelStart, bevelEnd, beltWidth, 0.5, {
     friction: CONVEYOR_PHYSICS_TUNING.funnelFriction,
@@ -485,9 +487,9 @@ export function createConveyorAndObstacleController(
       // 1. Entry funnel feed assist (keeps slow marbles feeding smoothly into conveyor mouth)
       tempRel.set(p.x - funnelStart.x, p.y - funnelStart.y, p.z - funnelStart.z);
       const sFunnel = tempRel.dot(funnelDir);
-      if (sFunnel >= -0.4 && sFunnel <= funnelLen + 0.4) {
+      if (sFunnel >= -2.5 && sFunnel <= funnelLen + 0.5) {
         const latFunnel = Math.abs(tempRel.dot(beltLateral));
-        if (latFunnel <= funnelWidth * 0.56 && Math.abs(p.y - entry.y) < 1.8) {
+        if (latFunnel <= funnelWidth * 0.62 && Math.abs(p.y - entry.y) < 2.2) {
           const forwardSpeed = tempVel.dot(funnelDir);
           if (forwardSpeed < CONVEYOR_PHYSICS_TUNING.funnelMinSpeed) {
             const boost =

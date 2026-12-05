@@ -44,6 +44,7 @@ export const WorldChampionPodium = memo(function WorldChampionPodium({
           return {
             rank: row.rank,
             countryCode: row.countryCode,
+            iso2: country?.iso2,
             countryName: country?.name ?? row.countryCode,
             racerName: racerRoster?.[row.countryCode],
             flagColors: country?.flagColors ?? FALLBACK_FLAG_COLORS,

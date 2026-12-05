@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { STADIUM_THEMES } from '../racing3d/stadiumThemes';
+import { sampleTrackBlueprint } from '../racing3d/trackSpline';
 import { getTrackForRound } from '../racing3d/tracks';
 
 export interface TrackThumbnailSvgProps {
@@ -9,7 +10,7 @@ export interface TrackThumbnailSvgProps {
 
 const VIEW_W = 180;
 const VIEW_H = 96;
-const PAD = 14;
+const PAD = 12;
 
 export function TrackThumbnailSvg({ globalRound, className = '' }: TrackThumbnailSvgProps) {
   const safeRound = Math.min(70, Math.max(1, Math.round(globalRound)));
@@ -17,17 +18,18 @@ export function TrackThumbnailSvg({ globalRound, className = '' }: TrackThumbnai
   const theme = STADIUM_THEMES[track.stadiumTheme];
 
   const geometry = useMemo(() => {
-    const pts = track.controlPoints;
+    const sampled = sampleTrackBlueprint(track, 2.4);
+    const pts = sampled.samples;
     if (pts.length === 0) {
-      return { pathD: 'M 20 48 L 160 48', startX: 20, startY: 48 };
+      return { pathD: 'M 20 48 L 160 48', conveyorD: '', startX: 20, startY: 48 };
     }
 
     let minX = Number.POSITIVE_INFINITY;
     let maxX = Number.NEGATIVE_INFINITY;
     let minZ = Number.POSITIVE_INFINITY;
     let maxZ = Number.NEGATIVE_INFINITY;
-    for (const cp of pts) {
-      const [x, , z] = cp.position;
+    for (const sp of pts) {
+      const [x, , z] = sp.position;
       if (x < minX) minX = x;
       if (x > maxX) maxX = x;
       if (z < minZ) minZ = z;
@@ -42,18 +44,25 @@ export function TrackThumbnailSvg({ globalRound, className = '' }: TrackThumbnai
     const offsetX = PAD + (availW - spanX * scale) * 0.5;
     const offsetY = PAD + (availH - spanZ * scale) * 0.5;
 
-    const mapped = pts.map((cp) => ({
-      x: Number((offsetX + (cp.position[0] - minX) * scale).toFixed(1)),
-      y: Number((offsetY + (cp.position[2] - minZ) * scale).toFixed(1)),
-    }));
+    const mapPt = (x: number, z: number) => ({
+      x: Number((offsetX + (x - minX) * scale).toFixed(1)),
+      y: Number((offsetY + (z - minZ) * scale).toFixed(1)),
+    });
 
+    const mapped = pts.map((sp) => mapPt(sp.position[0], sp.position[2]));
     const segments = mapped.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x} ${p.y}`);
-    segments.push('Z');
+
+    const convEntry = mapPt(track.conveyor.entryPoint[0], track.conveyor.entryPoint[2]);
+    const convExit = mapPt(track.conveyor.exitPoint[0], track.conveyor.exitPoint[2]);
+    const sfPt = mapPt(sampled.startFinishGate.position[0], sampled.startFinishGate.position[2]);
+    const lastPt = mapped[mapped.length - 1]!;
+    const firstPt = mapped[0]!;
 
     return {
       pathD: segments.join(' '),
-      startX: mapped[0]!.x,
-      startY: mapped[0]!.y,
+      conveyorD: `M ${lastPt.x} ${lastPt.y} L ${convEntry.x} ${convEntry.y} L ${convExit.x} ${convExit.y} L ${firstPt.x} ${firstPt.y}`,
+      startX: sfPt.x,
+      startY: sfPt.y,
     };
   }, [track]);
 
@@ -74,11 +83,22 @@ export function TrackThumbnailSvg({ globalRound, className = '' }: TrackThumbnai
         <line x1="60" y1="0" x2="60" y2={VIEW_H} stroke="#181D27" strokeWidth="1" />
         <line x1="120" y1="0" x2="120" y2={VIEW_H} stroke="#181D27" strokeWidth="1" />
 
+        {geometry.conveyorD ? (
+          <path
+            d={geometry.conveyorD}
+            fill="none"
+            stroke="#475569"
+            strokeWidth="1.4"
+            strokeDasharray="3 2.5"
+            strokeLinecap="round"
+          />
+        ) : null}
+
         <path
           d={geometry.pathD}
           fill="none"
           stroke="#273041"
-          strokeWidth="6.5"
+          strokeWidth="6.0"
           strokeLinecap="round"
           strokeLinejoin="round"
         />
@@ -86,14 +106,14 @@ export function TrackThumbnailSvg({ globalRound, className = '' }: TrackThumbnai
           d={geometry.pathD}
           fill="none"
           stroke={theme.bannerColor}
-          strokeWidth="2.4"
+          strokeWidth="2.2"
           strokeLinecap="round"
           strokeLinejoin="round"
         />
         <circle
           cx={geometry.startX}
           cy={geometry.startY}
-          r="4.2"
+          r="4.0"
           fill="#E10600"
           stroke="#F4F6FA"
           strokeWidth="1.5"

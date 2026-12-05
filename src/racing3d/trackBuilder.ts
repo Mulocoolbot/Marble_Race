@@ -26,6 +26,11 @@ import {
   type Vec3Tuple,
 } from './trackTypes';
 
+export const MARBLE_DIAMETER = MARBLE_RADIUS * 2;
+export const STANDARD_GUARDRAIL_HEIGHT = Number((MARBLE_DIAMETER * 1.05).toFixed(3));
+export const LOW_RISK_GUARDRAIL_HEIGHT = Number((MARBLE_DIAMETER * 0.6).toFixed(3));
+export const DANGER_GUARDRAIL_VISUAL_THRESHOLD = Number((MARBLE_DIAMETER * 0.82).toFixed(3));
+
 export function createPhysicsWorld(RAPIER: RapierModule): RAPIER_NS.World {
   const world = new RAPIER.World({ x: 0, y: PHYSICS_GRAVITY_Y, z: 0 });
   world.timestep = PHYSICS_DT;
@@ -448,15 +453,16 @@ function buildRoadbedAndKerbGeometry(
       const s1 = samples[i + 1]!;
       const h0 = sideSign === 1 ? s0.guardrailLeftHeight : s0.guardrailRightHeight;
       const h1 = sideSign === 1 ? s1.guardrailLeftHeight : s1.guardrailRightHeight;
-      const isDangerZone = h0 < 0.92 || h1 < 0.92;
+      const isDangerZone =
+        h0 < DANGER_GUARDRAIL_VISUAL_THRESHOLD || h1 < DANGER_GUARDRAIL_VISUAL_THRESHOLD;
       const col = new THREE.Color(isDangerZone ? 0xf59e0b : 0xd4d4d8);
 
       const wallCorners = (s: TrackSamplePoint, h: number) => {
         const upVec = new THREE.Vector3(...s.up);
         const rightVec = new THREE.Vector3(...s.right);
         const center = new THREE.Vector3(...s.position);
-        const innerOff = (s.width * 0.5 + 0.06) * sideSign;
-        const outerOff = (s.width * 0.5 + 0.28) * sideSign;
+        const innerOff = (s.width * 0.5 + 0.05) * sideSign;
+        const outerOff = (s.width * 0.5 + 0.22) * sideSign;
         const bIn = center.clone().addScaledVector(rightVec, innerOff).addScaledVector(upVec, -0.05);
         const tIn = center.clone().addScaledVector(rightVec, innerOff).addScaledVector(upVec, h);
         const tOut = center.clone().addScaledVector(rightVec, outerOff).addScaledVector(upVec, h);
@@ -768,7 +774,7 @@ export function buildTrackVisuals(
         new THREE.BoxGeometry(place.sample.width * 0.55, 0.04, len),
       );
       const stripMesh = new THREE.Mesh(stripGeo, rumbleMat);
-      stripMesh.position.copy(place.center).addScaledVector(place.up, 0.02);
+      stripMesh.position.copy(place.center).addScaledVector(place.up, 0.025);
       stripMesh.quaternion.copy(baseQuat);
       group.add(stripMesh);
     } else if (obs.type === 'rotating_sweeper') {
@@ -849,13 +855,13 @@ export function buildTrackVisuals(
     if (len < 0.05) return;
     const frame = buildOrthonormalFrame(span.clone().normalize(), 0);
     const mesh = new THREE.Mesh(
-      regGeo(new THREE.BoxGeometry(width, 0.28, len + 0.4)),
+      regGeo(new THREE.BoxGeometry(Math.max(1.2, width - 0.04), 0.28, len + 0.4)),
       regMat(new THREE.MeshStandardMaterial({ color: '#3F3F46', roughness: 0.7 })),
     );
     mesh.position
       .addVectors(from, to)
       .multiplyScalar(0.5)
-      .addScaledVector(frame.up, -0.14);
+      .addScaledVector(frame.up, -0.155);
     mesh.quaternion.copy(makeBasisQuaternion(frame.lateral, frame.up, frame.forward));
     group.add(mesh);
   };
@@ -951,31 +957,29 @@ export function buildTrackPhysics(
   blueprint: TrackBlueprint,
   sampled: SampledTrackData,
 ): BuiltTrackPhysics {
-  // 1. Roadbed trimesh collider (continuous smooth surface without internal seams)
+  // 1. Roadbed trimesh collider (continuous smooth surface with FIX_INTERNAL_EDGES to eliminate triangle seam bounces)
   const { vertices, indices } = buildTrackSurfaceVerticesAndIndices(sampled.samples, 0.08);
   const trackBody = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
-  const trackColliderDesc = RAPIER.ColliderDesc.trimesh(vertices, indices)
+  const trackColliderDesc = RAPIER.ColliderDesc.trimesh(
+    vertices,
+    indices,
+    RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES,
+  )
     .setFriction(WORLD_PHYSICS_TUNING.roadbedDefaultFriction)
     .setRestitution(WORLD_PHYSICS_TUNING.roadbedRestitution);
   const trackCollider = world.createCollider(trackColliderDesc, trackBody);
 
-  // 2. Guardrail solid cuboid segments (left & right)
-  const railThickness = 0.28;
+  // 2. Guardrail solid cuboid segments (left & right), aligned directly along each side's edge vector
+  // so outer curves never open gaps and inner curves never poke protruding corners into the lane.
+  const railThickness = 0.24;
   for (let i = 0; i < sampled.samples.length - 1; i += 1) {
     const s0 = sampled.samples[i]!;
     const s1 = sampled.samples[i + 1]!;
     const p0 = new THREE.Vector3(...s0.position);
     const p1 = new THREE.Vector3(...s1.position);
-    const segDir = new THREE.Vector3().subVectors(p1, p0);
-    const segLen = segDir.length();
-    if (segLen < 0.05) continue;
-    segDir.normalize();
-
+    const r0 = new THREE.Vector3(...s0.right);
+    const r1 = new THREE.Vector3(...s1.right);
     const bankAvg = (s0.bankAngleDeg + s1.bankAngleDeg) * 0.5;
-    const frame = buildOrthonormalFrame(segDir, bankAvg);
-    const segQuat = makeBasisQuaternion(frame.lateral, frame.up, frame.forward);
-    const mid = new THREE.Vector3().addVectors(p0, p1).multiplyScalar(0.5);
-    const widthAvg = (s0.width + s1.width) * 0.5;
 
     for (const sideSign of [1, -1] as const) {
       const h =
@@ -984,15 +988,24 @@ export function buildTrackPhysics(
           : (s0.guardrailRightHeight + s1.guardrailRightHeight) * 0.5;
       if (h < 0.06) continue;
 
-      const railPos = mid
-        .clone()
-        .addScaledVector(frame.lateral, sideSign * (widthAvg * 0.5 + railThickness * 0.45))
+      const e0 = p0.clone().addScaledVector(r0, sideSign * (s0.width * 0.5 + railThickness * 0.45));
+      const e1 = p1.clone().addScaledVector(r1, sideSign * (s1.width * 0.5 + railThickness * 0.45));
+      const edgeVec = new THREE.Vector3().subVectors(e1, e0);
+      const edgeLen = edgeVec.length();
+      if (edgeLen < 0.04) continue;
+      edgeVec.normalize();
+
+      const frame = buildOrthonormalFrame(edgeVec, bankAvg);
+      const segQuat = makeBasisQuaternion(frame.lateral, frame.up, frame.forward);
+      const railPos = new THREE.Vector3()
+        .addVectors(e0, e1)
+        .multiplyScalar(0.5)
         .addScaledVector(frame.up, h * 0.5 - 0.06);
 
       const railCol = RAPIER.ColliderDesc.cuboid(
         railThickness * 0.5,
         h * 0.5 + 0.06,
-        segLen * 0.5 + 0.12,
+        edgeLen * 0.5 + 0.08,
       )
         .setTranslation(railPos.x, railPos.y, railPos.z)
         .setRotation({ x: segQuat.x, y: segQuat.y, z: segQuat.z, w: segQuat.w })

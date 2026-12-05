@@ -49,7 +49,7 @@ export function getTrackGeometryFingerprint(track: TrackBlueprint): string {
   const obsSig = track.obstacles
     .map((o) => `${o.type}@${o.t}:${o.lateralRatio}`)
     .join(',');
-  return `${segSig}#${obsSig}#${cpSig}`;
+  return `${track.archetype}#${segSig}#${obsSig}#${cpSig}`;
 }
 
 export { TRACKS_PART_1, TRACKS_PART_2, TRACKS_PART_3, TRACKS_PART_4 };

@@ -16,6 +16,7 @@
     "@dimforge/rapier3d-compat": "^0.21.0",
     "@tailwindcss/vite": "^4.3.5",
     "firebase": "^13.4.0",
+    "flag-icons": "^7.6.0",
     "kokoro-js": "^1.2.1",
     "lucide-react": "^1.86.0",
     "react": "^19.3.1",
