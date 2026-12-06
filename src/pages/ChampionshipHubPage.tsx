@@ -3,8 +3,9 @@ import {
   AlertCircle,
   CheckCircle2,
   Lock,
-  Sparkles,
+  Settings,
   X,
+  Zap,
 } from 'lucide-react';
 import { NextRacePanel } from '../components/NextRacePanel';
 import { RecordingControls } from '../components/RecordingControls';
@@ -56,6 +57,7 @@ export interface ChampionshipHubPageProps {
   readonly onRetryPendingRaceSave: () => Promise<void>;
   readonly onDiscardPendingRaceSave: () => void;
   readonly onBackToSlots: () => void;
+  readonly onOpenSettings?: () => void;
   readonly onClearNotice: () => void;
 }
 
@@ -149,6 +151,7 @@ export function ChampionshipHubPage({
   onRetryPendingRaceSave,
   onDiscardPendingRaceSave,
   onBackToSlots,
+  onOpenSettings,
   onClearNotice,
 }: ChampionshipHubPageProps) {
   const slotNumber = SLOT_ID_TO_NUMBER[slotId];
@@ -270,6 +273,16 @@ export function ChampionshipHubPage({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onOpenSettings && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                aria-label="Audio Settings"
+                className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-[#2C3342] bg-[#171B24] text-[#F4F6FA] transition-all duration-150 ease-out hover:border-[#3E475B] hover:bg-[#1E2430] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
+              >
+                <Settings className="h-4 w-4 text-[#9BA5B7]" aria-hidden="true" />
+              </button>
+            )}
             <RecordingControls
               variant="header"
               eventLabel={seasonName}
@@ -435,7 +448,7 @@ export function ChampionshipHubPage({
                     activeRegionConfig.hasFastestLapBonus &&
                     fastestLapInfo.bonusRecipientCode && (
                       <div className="inline-flex items-center gap-2 rounded-xl border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-3 py-2 text-xs font-medium text-[#FDE68A]">
-                        <Sparkles className="h-3.5 w-3.5 text-[#F59E0B]" aria-hidden="true" />
+                        <Zap className="h-3.5 w-3.5 text-[#F59E0B]" aria-hidden="true" />
                         <span>
                           Fastest Lap Bonus:{' '}
                           <strong className="text-white">

@@ -1,3 +1,4 @@
+import { Settings } from 'lucide-react';
 import { MarbleGpLogo } from '../components/brand/MarbleGpLogo';
 import { ProfilePopover } from '../components/ProfilePopover';
 import type { AuthUser } from '../services/authService';
@@ -6,11 +7,8 @@ export interface HomePageProps {
   readonly user: AuthUser | null;
   readonly authLoading: boolean;
   readonly authBusy: boolean;
-  readonly anthemMuted: boolean;
-  readonly anthemVolume: number;
   readonly onStart: () => void;
-  readonly onToggleAnthemMute: () => void;
-  readonly onChangeAnthemVolume: (volume: number) => void;
+  readonly onOpenSettings: () => void;
   readonly onOpenAuthModal: () => void;
   readonly onSignOut: () => Promise<void>;
 }
@@ -19,11 +17,8 @@ export function HomePage({
   user,
   authLoading,
   authBusy,
-  anthemMuted,
-  anthemVolume,
   onStart,
-  onToggleAnthemMute,
-  onChangeAnthemVolume,
+  onOpenSettings,
   onOpenAuthModal,
   onSignOut,
 }: HomePageProps) {
@@ -45,15 +40,22 @@ export function HomePage({
         }}
       />
 
-      <div className="fixed top-5 right-5 z-30 sm:top-6 sm:right-6">
+      <div className="fixed top-5 right-5 z-30 flex items-center gap-2.5 sm:top-6 sm:right-6">
+        <button
+          type="button"
+          data-testid="menu-settings-button"
+          onClick={onOpenSettings}
+          aria-label="Audio Settings"
+          className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-[#2C3342] bg-[#11141B]/90 text-[#F4F6FA] shadow-[0_2px_10px_rgba(0,0,0,0.45)] transition-all duration-150 ease-out hover:border-[#E10600]/70 hover:bg-[#171B24] active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
+        >
+          <Settings className="h-5 w-5 text-[#F4F6FA]" aria-hidden="true" />
+        </button>
+
         <ProfilePopover
           user={user}
           authLoading={authLoading}
           authBusy={authBusy}
-          anthemMuted={anthemMuted}
-          anthemVolume={anthemVolume}
-          onToggleAnthemMute={onToggleAnthemMute}
-          onChangeAnthemVolume={onChangeAnthemVolume}
+          onOpenSettings={onOpenSettings}
           onOpenAuthModal={onOpenAuthModal}
           onSignOut={onSignOut}
         />

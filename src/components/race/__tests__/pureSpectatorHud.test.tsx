@@ -157,11 +157,8 @@ describe('Sprint 11 — Pure Spectator HUD, POV Badge, Commentator Identity & Lo
         engineError={null}
         hud={makeHudSnapshot()}
         racerRoster={{ IDN: 'Raka Putra', JPN: 'Haruto Sato' }}
+        onOpenSettings={vi.fn()}
         onExitArena={vi.fn()}
-        onToggleMute={vi.fn()}
-        onChangeVolumes={vi.fn()}
-        onResetVolumes={vi.fn()}
-        onToggleTts={vi.fn()}
       />,
     );
 
@@ -183,8 +180,12 @@ describe('Sprint 11 — Pure Spectator HUD, POV Badge, Commentator Identity & Lo
     expect(identityBadge).toHaveTextContent('Trackside Analyst');
     expect(screen.getByText('Kokoro WASM')).toBeInTheDocument();
 
-    // Audio spectator controls remain available
-    expect(screen.getByRole('button', { name: /Mute Race Audio/i })).toBeInTheDocument();
+    // Centralized Settings button replaces scattered audio/mixer controls in HUD
+    expect(screen.getByTestId('hud-settings-button')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Mute Race Audio/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Open Audio Mixer/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/GREEN FLAG/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Conveyor Active/i)).not.toBeInTheDocument();
   });
 
   it('renders Alex Mercer identity badge in LiveSubtitleBar and determinate progress in LogoLoadingScreen', () => {
@@ -307,11 +308,14 @@ describe('Sprint 11 — Pure Spectator HUD, POV Badge, Commentator Identity & Lo
     expect(screen.queryByRole('button', { name: /Spectator/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Incident Replay/i })).not.toBeInTheDocument();
 
-    // Pure spectator controls are present
+    // Pure spectator controls are present (audio controls centralized inside SettingsModal)
     expect(screen.getByRole('button', { name: /Exit Arena/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Mute Race Audio/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Disable Commentator Voice/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Open Audio Mixer/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Open Audio Settings/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Mute Race Audio/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Disable Commentator Voice/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Open Audio Mixer/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/GREEN FLAG/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Conveyor Active/i)).not.toBeInTheDocument();
 
     // Keyboard shortcut audit: Space / p / 1 / 2 / Escape do NOT pause, speed up, or switch cameras
     const arenaSection = screen.getByRole('region', { name: 'Live 3D Race Arena' });
@@ -366,11 +370,8 @@ describe('Sprint 11 — Pure Spectator HUD, POV Badge, Commentator Identity & Lo
         engineError={null}
         hud={qualHud}
         racerRoster={{ IDN: 'Raka Putra', JPN: 'Haruto Sato', BRA: 'Lucas Silva' }}
+        onOpenSettings={vi.fn()}
         onExitArena={vi.fn()}
-        onToggleMute={vi.fn()}
-        onChangeVolumes={vi.fn()}
-        onResetVolumes={vi.fn()}
-        onToggleTts={vi.fn()}
       />,
     );
 

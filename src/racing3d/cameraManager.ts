@@ -150,6 +150,32 @@ const TRACKSIDE_MIN_DWELL_SEC = CAMERA_DIRECTOR_TUNING.tracksideMinDwellSec;
 const SPECTATOR_MIN_DWELL_SEC = CAMERA_DIRECTOR_TUNING.spectatorMinDwellSec;
 const FRUSTUM_CHECK_INTERVAL_MS = 200;
 
+export function computePipPixelRectForViewport(
+  viewWidth: number,
+  viewHeight: number,
+  pipCorner: PipCorner,
+): { x: number; y: number; w: number; h: number } {
+  const safeW = Math.max(320, viewWidth);
+  const safeH = Math.max(240, viewHeight);
+  const margin = safeW < 480 ? 8 : 12;
+  const maxW = Math.max(1, safeW - margin * 2);
+  const maxH = Math.max(1, Math.round(safeH * 0.32));
+  const minPipW = safeW < 480 ? 128 : 156;
+  const targetFrac = safeW < 480 ? 0.34 : 0.28;
+  let pipW = Math.round(clamp(safeW * targetFrac, minPipW, Math.min(320, maxW)));
+  let pipH = Math.max(1, Math.round(pipW * (9 / 16)));
+  if (pipH > maxH) {
+    pipH = maxH;
+    pipW = Math.max(1, Math.min(maxW, Math.round(pipH * (16 / 9))));
+  }
+  const x = pipCorner === 'bottom-right' ? Math.max(margin, safeW - pipW - margin) : margin;
+  // WebGL viewport/scissor y = 0 is at the bottom edge of the canvas; lift PiP above the mobile subtitle bar on narrow screens
+  const mobileSubtitleClearance = safeW < 768 ? 120 : 0;
+  const maxY = Math.max(margin, safeH - pipH - 108);
+  const y = Math.min(margin + mobileSubtitleClearance, maxY);
+  return { x, y, w: pipW, h: pipH };
+}
+
 function dampAlpha(lambda: number, dt: number): number {
   return 1 - Math.exp(-lambda * Math.max(0.001, dt));
 }
@@ -523,23 +549,8 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
     return bestPair;
   };
 
-  const computePipPixelRect = (): { x: number; y: number; w: number; h: number } => {
-    const margin = viewWidth < 480 ? 8 : 12;
-    const maxW = Math.max(1, viewWidth - margin * 2);
-    const maxH = Math.max(1, Math.round(viewHeight * 0.32));
-    const minPipW = viewWidth < 480 ? 128 : 156;
-    const targetFrac = viewWidth < 480 ? 0.34 : 0.28;
-    let pipW = Math.round(clamp(viewWidth * targetFrac, minPipW, Math.min(320, maxW)));
-    let pipH = Math.max(1, Math.round(pipW * (9 / 16)));
-    if (pipH > maxH) {
-      pipH = maxH;
-      pipW = Math.max(1, Math.min(maxW, Math.round(pipH * (16 / 9))));
-    }
-    const x = pipCorner === 'bottom-right' ? Math.max(margin, viewWidth - pipW - margin) : margin;
-    // WebGL viewport/scissor y = 0 is at the bottom edge of the canvas
-    const y = margin;
-    return { x, y, w: pipW, h: pipH };
-  };
+  const computePipPixelRect = (): { x: number; y: number; w: number; h: number } =>
+    computePipPixelRectForViewport(viewWidth, viewHeight, pipCorner);
 
   const getPipRectNormalized = (): PipRectNormalized => {
     if (!replayActive || !pipVisible) {

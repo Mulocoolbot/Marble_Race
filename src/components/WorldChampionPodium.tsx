@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { Award, Sparkles, Trophy } from 'lucide-react';
+import { Award, Trophy } from 'lucide-react';
 import { COUNTRY_BY_CODE } from '../data/countries';
 import {
   createPodiumScene,
@@ -136,7 +136,7 @@ export const WorldChampionPodium = memo(function WorldChampionPodium({
         <div className="pointer-events-none absolute inset-x-3 top-3 flex flex-wrap items-center justify-between gap-2">
           <span className="mgp-skew-pill inline-flex bg-[#0D1016]/90 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-[0.14em] text-[#F4F6FA] ring-1 ring-[#2C3342]">
             <span className="inline-flex items-center gap-1.5">
-              <Sparkles className="h-3 w-3 text-amber-300" aria-hidden="true" />
+              <Trophy className="h-3 w-3 text-amber-300" aria-hidden="true" />
               <span>3D Championship Ceremony</span>
             </span>
           </span>

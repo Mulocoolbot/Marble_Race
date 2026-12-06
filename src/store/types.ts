@@ -138,7 +138,35 @@ export interface CareerSlice {
   loadUserHallOfFame(): Promise<void>;
 }
 
-export type GameStoreState = AuthSlice & UiSlice & SlotSlice & SeasonSlice & CareerSlice;
+export interface AudioSettingsPreferences {
+  readonly masterMuted: boolean;
+  readonly masterVolume: number;
+  readonly commentatorEnabled: boolean;
+  readonly commentatorVolume: number;
+  readonly anthemEnabled: boolean;
+  readonly anthemVolume: number;
+  readonly crowdVolume: number;
+  readonly marbleSfxVolume: number;
+}
+
+export interface AudioSettingsSlice {
+  readonly audioSettings: AudioSettingsPreferences;
+  readonly settingsModalOpen: boolean;
+  openSettingsModal(): void;
+  closeSettingsModal(): void;
+  updateAudioSettings(partial: Partial<AudioSettingsPreferences>): void;
+  toggleMasterMute(): void;
+  toggleCommentatorEnabled(): void;
+  toggleAnthemEnabled(): void;
+  resetAudioSettings(): void;
+}
+
+export type GameStoreState = AuthSlice &
+  UiSlice &
+  SlotSlice &
+  SeasonSlice &
+  CareerSlice &
+  AudioSettingsSlice;
 
 export interface GameStoreDeps {
   readonly isFirebaseConfigured?: boolean;

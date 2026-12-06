@@ -56,7 +56,7 @@ export const BroadcastLeaderboard = memo(function BroadcastLeaderboard({
       aria-label="Live Broadcast Leaderboard"
       className={`mgp-broadcast-bar flex flex-col overflow-hidden rounded-2xl border ${
         isOverlay
-          ? 'border-[#2C3342]/90 bg-[#0A0C10]/82 shadow-[0_12px_32px_rgba(0,0,0,0.6)] backdrop-blur-sm'
+          ? 'max-h-[calc(100vh-15.5rem)] border-[#2C3342]/90 bg-[#0A0C10]/82 shadow-[0_12px_32px_rgba(0,0,0,0.6)] backdrop-blur-sm sm:max-h-[calc(100vh-12rem)]'
           : 'border-[#242A36] bg-[#0D1016]'
       }`}
     >
@@ -86,7 +86,7 @@ export const BroadcastLeaderboard = memo(function BroadcastLeaderboard({
       ) : (
         <ul
           className={`divide-y divide-[#1A202B] overflow-y-auto px-2 py-1.5 ${
-            isOverlay ? 'max-h-[36vh] sm:max-h-[calc(100vh-14rem)]' : 'max-h-[340px] sm:max-h-[440px] lg:max-h-[590px]'
+            isOverlay ? 'min-h-0 flex-1' : 'max-h-[340px] sm:max-h-[440px] lg:max-h-[590px]'
           }`}
         >
           {entries.map((entry, idx) => {

@@ -1,4 +1,4 @@
-import { ArrowRight, Flag, Globe2, Trophy } from 'lucide-react';
+import { ArrowRight, Flag, Globe2, Settings, Trophy } from 'lucide-react';
 import { MarbleGpLogo } from '../components/brand/MarbleGpLogo';
 import { TopRightBackButton } from '../components/TopRightBackButton';
 
@@ -6,6 +6,7 @@ export interface MainMenuPageProps {
   readonly onBeginChampionship: () => void;
   readonly onOpenHallOfFame: () => void;
   readonly onOpenCountries: () => void;
+  readonly onOpenSettings?: () => void;
   readonly onBack: () => void;
 }
 
@@ -13,6 +14,7 @@ export function MainMenuPage({
   onBeginChampionship,
   onOpenHallOfFame,
   onOpenCountries,
+  onOpenSettings,
   onBack,
 }: MainMenuPageProps) {
   return (
@@ -20,7 +22,17 @@ export function MainMenuPage({
       aria-label="Main Menu"
       className="relative flex min-h-screen w-full flex-col items-center justify-center px-4 py-16 sm:px-6"
     >
-      <div className="fixed top-5 right-5 z-30 sm:top-6 sm:right-6">
+      <div className="fixed top-5 right-5 z-30 flex items-center gap-2.5 sm:top-6 sm:right-6">
+        {onOpenSettings && (
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            aria-label="Audio Settings"
+            className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-[#2C3342] bg-[#171B24] text-[#F4F6FA] transition-all duration-150 ease-out hover:border-[#3E475B] hover:bg-[#1E2430] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
+          >
+            <Settings className="h-4 w-4 text-[#9BA5B7]" aria-hidden="true" />
+          </button>
+        )}
         <TopRightBackButton onClick={onBack} />
       </div>
 

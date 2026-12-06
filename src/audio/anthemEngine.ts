@@ -728,7 +728,7 @@ export function createAnthemEngine(): AnthemEngine {
 
     setMuted(nextMuted) {
       muted = nextMuted;
-      if (!nextMuted) {
+      if (!nextMuted && (unlocked || masterBus.getState().unlocked)) {
         unlockImpl();
       }
       applyVolumeGain();

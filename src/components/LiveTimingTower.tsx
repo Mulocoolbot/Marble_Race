@@ -47,7 +47,7 @@ export const LiveTimingTower = memo(function LiveTimingTower({
   return (
     <aside
       aria-label="Live Timing Tower"
-      className="mgp-broadcast-bar flex flex-col overflow-hidden rounded-2xl border border-[#242A36] bg-[#0D1016]"
+      className="mgp-broadcast-bar flex max-h-[calc(100vh-15.5rem)] w-full max-w-[272px] flex-col overflow-hidden rounded-2xl border border-[#242A36] bg-[#0D1016] sm:max-h-[calc(100vh-12rem)]"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#242A36] bg-[#11141B] px-3 py-2.5 sm:px-4 sm:py-3">
         <div className="flex min-w-0 items-center gap-2">
@@ -70,7 +70,7 @@ export const LiveTimingTower = memo(function LiveTimingTower({
       {entries.length === 0 ? (
         <div className="p-4 text-xs text-[#9BA5B7]">Waiting for grid telemetry...</div>
       ) : (
-        <ul className="max-h-[340px] divide-y divide-[#1A202B] overflow-y-auto px-2 py-1 sm:max-h-[440px] lg:max-h-[540px]">
+        <ul className="min-h-0 flex-1 divide-y divide-[#1A202B] overflow-y-auto px-2 py-1">
           {entries.map((entry, idx) => {
             const country = COUNTRY_BY_CODE[entry.code];
             const racerName = racerRoster?.[entry.code] ?? country?.name ?? entry.code;

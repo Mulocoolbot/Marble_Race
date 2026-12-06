@@ -42,6 +42,8 @@ export interface AudioFrameTelemetry {
 
 export interface RaceAudioEngineOptions {
   readonly onStateChange?: () => void;
+  readonly initialMuted?: boolean;
+  readonly initialVolumes?: Partial<AudioChannelVolumes>;
 }
 
 export interface CommentatorAudioPlaybackHandle {
@@ -171,17 +173,29 @@ export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): Rac
   const activeCommentatorSources = new Set<AudioBufferSourceNode>();
 
   let unlocked = false;
-  let muted = false;
+  let muted = options.initialMuted ?? false;
   let paused = false;
   let disposed = false;
   let collisionWindowStartMs = 0;
   let collisionsInWindow = 0;
 
   let volumes: AudioChannelVolumes = {
-    master: DEFAULT_MASTER_GAIN,
-    commentator: DEFAULT_COMMENTATOR_GAIN,
-    crowd: DEFAULT_CROWD_GAIN,
-    marbleSfx: DEFAULT_MARBLE_SFX_GAIN,
+    master:
+      options.initialVolumes?.master !== undefined
+        ? clampUnitGain(options.initialVolumes.master)
+        : DEFAULT_MASTER_GAIN,
+    commentator:
+      options.initialVolumes?.commentator !== undefined
+        ? clampUnitGain(options.initialVolumes.commentator)
+        : DEFAULT_COMMENTATOR_GAIN,
+    crowd:
+      options.initialVolumes?.crowd !== undefined
+        ? clampUnitGain(options.initialVolumes.crowd)
+        : DEFAULT_CROWD_GAIN,
+    marbleSfx:
+      options.initialVolumes?.marbleSfx !== undefined
+        ? clampMarbleSfxGain(options.initialVolumes.marbleSfx)
+        : DEFAULT_MARBLE_SFX_GAIN,
   };
 
   const stopAllCommentatorSources = (): void => {
@@ -350,6 +364,16 @@ export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): Rac
     }
   };
 
+  const unsubscribeBus = masterBus.subscribe((busState) => {
+    if (!disposed && busState.unlocked && !unlocked) {
+      unlockImpl();
+    }
+  });
+
+  if (masterBus.getState().unlocked) {
+    unlockImpl();
+  }
+
   return {
     unlock: unlockImpl,
 
@@ -398,7 +422,7 @@ export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): Rac
 
     getEffectiveCommentatorVolume() {
       if (muted) return 0;
-      return clampUnitGain(volumes.master * volumes.commentator);
+      return clampUnitGain(volumes.master * volumes.commentator * masterBus.getEffectiveMasterGain());
     },
 
     setCommentatorSpeaking(speaking) {
@@ -673,6 +697,7 @@ export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): Rac
     dispose() {
       if (disposed) return;
       disposed = true;
+      unsubscribeBus();
       stopAllCommentatorSources();
       for (const src of activeSources) {
         try {

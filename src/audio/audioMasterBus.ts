@@ -3,6 +3,8 @@ export interface AudioMasterBusState {
   readonly unlocked: boolean;
   readonly hasMediaStream: boolean;
   readonly sampleRate: number | null;
+  readonly masterGain: number;
+  readonly masterMuted: boolean;
 }
 
 export interface AudioPcmPlaybackHandle {
@@ -18,6 +20,10 @@ export interface AudioMasterBus {
   connectSource(node: AudioNode): boolean;
   primeOnGesture(): void;
   unlock(): Promise<boolean>;
+  setMasterGain(gain: number): void;
+  setMasterMuted(muted: boolean): void;
+  getEffectiveMasterGain(): number;
+  subscribe(listener: (state: AudioMasterBusState) => void): () => void;
   getAudioStream(): MediaStream | null;
   playPcm(
     samples: Float32Array,
@@ -56,7 +62,43 @@ export function createAudioMasterBus(): AudioMasterBus {
   let masterCompressor: DynamicsCompressorNode | null = null;
   let mediaStreamDest: MediaStreamAudioDestinationNode | null = null;
   const activeConsumers = new Set<object>();
+  const listeners = new Set<(state: AudioMasterBusState) => void>();
+  let unlocked = false;
+  let masterGainValue = 1.0;
+  let masterMuted = false;
+  let inFlightResume: Promise<boolean> | null = null;
   let disposed = false;
+
+  const getEffectiveGain = (): number => (masterMuted ? 0 : masterGainValue);
+
+  const buildState = (): AudioMasterBusState => ({
+    supported: getAudioContextCtor() !== null,
+    unlocked: unlocked || ctx?.state === 'running',
+    hasMediaStream: mediaStreamDest !== null,
+    sampleRate: ctx ? ctx.sampleRate : null,
+    masterGain: masterGainValue,
+    masterMuted,
+  });
+
+  const notify = (): void => {
+    const snap = buildState();
+    for (const listener of listeners) {
+      listener(snap);
+    }
+  };
+
+  const applyMasterInputGain = (): void => {
+    if (!ctx || !inputBus) return;
+    const target = getEffectiveGain();
+    const param = inputBus.gain;
+    if (typeof param.setTargetAtTime === 'function') {
+      param.setTargetAtTime(target, ctx.currentTime, 0.02);
+    } else if (typeof param.setValueAtTime === 'function') {
+      param.setValueAtTime(target, ctx.currentTime);
+    } else {
+      param.value = target;
+    }
+  };
 
   const resetGraphRefs = (): void => {
     disconnectSafe([inputBus, masterCompressor, mediaStreamDest]);
@@ -65,6 +107,8 @@ export function createAudioMasterBus(): AudioMasterBus {
     mediaStreamDest = null;
     ctx = null;
     createdWithCtor = null;
+    inFlightResume = null;
+    unlocked = false;
   };
 
   const ensureInitialized = (): boolean => {
@@ -88,7 +132,7 @@ export function createAudioMasterBus(): AudioMasterBus {
     try {
       const nextCtx = new activeCtor();
       const gain = nextCtx.createGain();
-      gain.gain.value = 1.0;
+      gain.gain.value = getEffectiveGain();
 
       const compressor = nextCtx.createDynamicsCompressor();
       compressor.threshold.value = -10;
@@ -105,11 +149,54 @@ export function createAudioMasterBus(): AudioMasterBus {
       inputBus = gain;
       masterCompressor = compressor;
       mediaStreamDest = null;
+      if (nextCtx.state === 'running') {
+        unlocked = true;
+      }
       return true;
     } catch {
       resetGraphRefs();
       return false;
     }
+  };
+
+  const resumeSharedContext = (): Promise<boolean> => {
+    if (!ensureInitialized() || !ctx) {
+      return Promise.resolve(false);
+    }
+    const currentCtx = ctx;
+    if (currentCtx.state === 'running') {
+      if (!unlocked) {
+        unlocked = true;
+        notify();
+      }
+      return Promise.resolve(true);
+    }
+    if (currentCtx.state !== 'suspended') {
+      return Promise.resolve(false);
+    }
+    if (inFlightResume) {
+      return inFlightResume;
+    }
+    const run = Promise.resolve()
+      .then(() => currentCtx.resume())
+      .then(() => {
+        if (!disposed && ctx === currentCtx && (currentCtx.state as AudioContextState) === 'running') {
+          if (!unlocked) {
+            unlocked = true;
+            notify();
+          }
+          return true;
+        }
+        return false;
+      })
+      .catch(() => false)
+      .finally(() => {
+        if (inFlightResume === run) {
+          inFlightResume = null;
+        }
+      });
+    inFlightResume = run;
+    return run;
   };
 
   const ensureMediaStreamDest = (): MediaStreamAudioDestinationNode | null => {
@@ -166,23 +253,35 @@ export function createAudioMasterBus(): AudioMasterBus {
     },
 
     primeOnGesture() {
-      if (!ensureInitialized() || !ctx) return;
-      if (ctx.state === 'suspended') {
-        void ctx.resume().catch(() => {});
-      }
+      void resumeSharedContext();
     },
 
-    async unlock() {
-      if (!ensureInitialized() || !ctx) return false;
-      if (ctx.state === 'running') return true;
-      if (ctx.state === 'suspended') {
-        try {
-          await ctx.resume();
-        } catch {
-          return false;
-        }
-      }
-      return (ctx.state as AudioContextState) === 'running';
+    unlock() {
+      return resumeSharedContext();
+    },
+
+    setMasterGain(gain) {
+      const clamped = Number.isFinite(gain) ? Math.max(0, Math.min(1, gain)) : masterGainValue;
+      if (clamped === masterGainValue) return;
+      masterGainValue = clamped;
+      applyMasterInputGain();
+      notify();
+    },
+
+    setMasterMuted(muted) {
+      if (muted === masterMuted) return;
+      masterMuted = muted;
+      applyMasterInputGain();
+      notify();
+    },
+
+    getEffectiveMasterGain: getEffectiveGain,
+
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
     },
 
     getAudioStream() {
@@ -243,19 +342,13 @@ export function createAudioMasterBus(): AudioMasterBus {
       };
     },
 
-    getState() {
-      return {
-        supported: getAudioContextCtor() !== null,
-        unlocked: ctx?.state === 'running',
-        hasMediaStream: mediaStreamDest !== null,
-        sampleRate: ctx ? ctx.sampleRate : null,
-      };
-    },
+    getState: buildState,
 
     dispose() {
       if (disposed) return;
       disposed = true;
       activeConsumers.clear();
+      listeners.clear();
       const currentCtx = ctx;
       resetGraphRefs();
       if (currentCtx && currentCtx.state !== 'closed') {
@@ -279,4 +372,53 @@ export function resetAudioMasterBusForTest(): void {
     sharedAudioMasterBus.dispose();
     sharedAudioMasterBus = null;
   }
+}
+
+export interface AudioUnlockEventTarget {
+  addEventListener(type: string, listener: EventListenerOrEventListenerObject, options?: AddEventListenerOptions | boolean): void;
+  removeEventListener(type: string, listener: EventListenerOrEventListenerObject, options?: EventListenerOptions | boolean): void;
+}
+
+const UNLOCK_EVENTS = ['pointerdown', 'keydown', 'click', 'touchend'] as const;
+
+export function installGlobalAudioUnlock(
+  onUnlocked?: () => void,
+  target?: AudioUnlockEventTarget,
+): () => void {
+  const eventTarget = target ?? (typeof window !== 'undefined' ? window : undefined);
+  if (!eventTarget) {
+    return () => {};
+  }
+
+  let settled = false;
+  let cleanedUp = false;
+
+  const removeListeners = () => {
+    for (const evt of UNLOCK_EVENTS) {
+      eventTarget.removeEventListener(evt, handleGesture, true);
+    }
+  };
+
+  const handleGesture = () => {
+    if (settled || cleanedUp) return;
+
+    const bus = getAudioMasterBus();
+    void bus.unlock().then((ok) => {
+      if (cleanedUp || settled) return;
+      if (ok || bus.getState().unlocked) {
+        settled = true;
+        removeListeners();
+        onUnlocked?.();
+      }
+    });
+  };
+
+  for (const evt of UNLOCK_EVENTS) {
+    eventTarget.addEventListener(evt, handleGesture, { passive: true, capture: true });
+  }
+
+  return () => {
+    cleanedUp = true;
+    removeListeners();
+  };
 }

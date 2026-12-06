@@ -36,7 +36,7 @@ export function LiveSubtitleBar({
     <div
       aria-label="Live Commentary Subtitle"
       aria-live="polite"
-      className={`flex flex-col gap-2 rounded-2xl border border-[#242A36] border-l-4 border-l-[#E10600] bg-[#0D1016]/88 px-3.5 py-2.5 text-[#F4F6FA] backdrop-blur-sm sm:px-4 sm:py-3 ${className}`.trim()}
+      className={`flex flex-col gap-1.5 rounded-2xl border border-[#242A36] border-l-4 border-l-[#E10600] bg-[#0D1016]/88 px-3 py-2 text-[#F4F6FA] backdrop-blur-sm sm:px-3.5 sm:py-2.5 ${className}`.trim()}
     >
       <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
@@ -77,7 +77,7 @@ export function LiveSubtitleBar({
         </span>
       </div>
 
-      <p className="line-clamp-3 text-xs leading-relaxed font-medium text-[#F4F6FA] sm:line-clamp-2 sm:text-sm">
+      <p className="line-clamp-2 text-xs leading-relaxed font-medium text-[#F4F6FA] sm:text-sm">
         {line
           ? line.text
           : 'Commentary booth standing by — Alex Mercer & Elena Vance live at the circuit.'}

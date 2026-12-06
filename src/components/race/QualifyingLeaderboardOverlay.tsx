@@ -44,7 +44,7 @@ export const QualifyingLeaderboardOverlay = memo(function QualifyingLeaderboardO
     <aside
       aria-label="Live Qualifying Leaderboard"
       data-testid="qualifying-leaderboard-overlay"
-      className="flex flex-col overflow-hidden rounded-2xl border border-[#2C3342] bg-[#0A0C10]/85 text-[#F4F6FA] shadow-[0_12px_32px_rgba(0,0,0,0.6)] backdrop-blur-sm"
+      className="flex max-h-[calc(100vh-15.5rem)] flex-col overflow-hidden rounded-2xl border border-[#2C3342] bg-[#0A0C10]/85 text-[#F4F6FA] shadow-[0_12px_32px_rgba(0,0,0,0.6)] backdrop-blur-sm sm:max-h-[calc(100vh-12rem)]"
     >
       <div className="flex items-center justify-between gap-2 border-b border-[#242A36] bg-[#11141B]/90 px-3 py-2">
         <div className="flex items-center gap-1.5">
@@ -90,7 +90,7 @@ export const QualifyingLeaderboardOverlay = memo(function QualifyingLeaderboardO
         </div>
       )}
 
-      <ul className="max-h-[34vh] divide-y divide-[#1A202B] overflow-y-auto px-2 py-1 sm:max-h-[calc(100vh-17rem)]">
+      <ul className="min-h-0 flex-1 divide-y divide-[#1A202B] overflow-y-auto px-2 py-1">
         {entries.map((entry) => {
           const country = COUNTRY_BY_CODE[entry.code];
           const racerName = racerRoster?.[entry.code] ?? country?.name ?? entry.code;

@@ -15,6 +15,36 @@
 }
 
 @layer base {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #2A3040 #0A0C10;
+  }
+
+  ::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: #0A0C10;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background-color: #2A3040;
+    border-radius: 9999px;
+    border: 1px solid #0A0C10;
+    transition: background-color 150ms ease-out;
+  }
+
+  ::-webkit-scrollbar-thumb:hover,
+  ::-webkit-scrollbar-thumb:active {
+    background-color: #E10600;
+  }
+
+  ::-webkit-scrollbar-corner {
+    background: #0A0C10;
+  }
+
   html {
     color-scheme: dark;
     background-color: var(--mgp-bg);

@@ -3,10 +3,10 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  Dices,
   FastForward,
   RefreshCw,
   Shuffle,
-  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -370,7 +370,7 @@ export function GroupDrawPage({
           />
           <div className="mx-auto flex max-w-md flex-col items-center gap-6">
             <div className="relative flex h-20 w-20 items-center justify-center rounded-full border border-[#E10600]/50 bg-[#0D1016] shadow-[0_0_32px_rgba(225,6,0,0.22)]">
-              <Sparkles className="h-8 w-8 text-[#F59E0B]" aria-hidden="true" />
+              <Dices className="h-8 w-8 text-[#F59E0B]" aria-hidden="true" />
             </div>
 
             <h3 className="text-2xl font-extrabold italic uppercase tracking-tight text-[#F4F6FA]">

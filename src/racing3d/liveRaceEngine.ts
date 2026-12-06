@@ -1,5 +1,6 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
+import { getAudioMasterBus } from '../audio/audioMasterBus';
 import {
   createCommentatorEngine,
   type CommentatorState,
@@ -95,6 +96,14 @@ export interface LiveRaceEngineOptions {
   readonly signal?: AbortSignal;
   readonly rendererFactory?: () => THREE.WebGLRenderer;
   readonly neuralTtsOptions?: Partial<NeuralTtsEngineOptions>;
+  readonly initialAudioSettings?: {
+    readonly masterMuted: boolean;
+    readonly masterVolume: number;
+    readonly commentatorEnabled: boolean;
+    readonly commentatorVolume: number;
+    readonly crowdVolume: number;
+    readonly marbleSfxVolume: number;
+  };
   readonly onLoadingProgress?: (progress: NeuralTtsLoadProgress) => void;
   readonly onTelemetry?: (snapshot: RaceTelemetrySnapshot) => void;
   readonly onHudUpdate?: (hud: LiveHudSnapshot) => void;
@@ -340,10 +349,22 @@ export async function createLiveRaceEngine(
   scene.add(emergencyVisual.mesh);
 
   const audioEngine = createRaceAudioEngine({
+    initialMuted: options.initialAudioSettings?.masterMuted,
+    initialVolumes: options.initialAudioSettings
+      ? {
+          master: options.initialAudioSettings.masterVolume,
+          commentator: options.initialAudioSettings.commentatorVolume,
+          crowd: options.initialAudioSettings.crowdVolume,
+          marbleSfx: options.initialAudioSettings.marbleSfxVolume,
+        }
+      : undefined,
     onStateChange: () => {
       hudDirty = true;
     },
   });
+  if (getAudioMasterBus().getState().unlocked) {
+    audioEngine.unlock();
+  }
   let hudDirty = true;
   let currentLeaderLap = 1;
 
@@ -418,6 +439,10 @@ export async function createLiveRaceEngine(
       hudDirty = true;
     },
   });
+  if (options.initialAudioSettings) {
+    commentator.setMuted(options.initialAudioSettings.masterMuted);
+    commentator.setTtsEnabled(options.initialAudioSettings.commentatorEnabled);
+  }
 
   if (options.skipTrackIntro) {
     controller.startQualifying();

@@ -1,5 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getAnthemEngine } from './audio/anthemEngine';
+import { getAudioMasterBus, installGlobalAudioUnlock } from './audio/audioMasterBus';
 import { getVideoRecorder } from './services/videoRecorder';
 import { AuthModal } from './components/AuthModal';
 import { LogoLoadingScreen } from './components/brand/LogoLoadingScreen';
@@ -7,6 +8,7 @@ import { LogoWipeTransition } from './components/brand/LogoWipeTransition';
 import { ChampionshipOpeningModal } from './components/cinematic/ChampionshipOpeningModal';
 import { PostRaceResultFlow } from './components/race/PostRaceResultFlow';
 import { PreRoundStandingsView } from './components/race/PreRoundStandingsView';
+import { SettingsModal } from './components/SettingsModal';
 import {
   captureRankMap,
   findStandingForRace,
@@ -31,6 +33,7 @@ import {
 } from './racing3d/weatherWeights';
 import type { GameView } from './store/types';
 import {
+  useAudioSettingsSlice,
   useAuthSlice,
   useCareerSlice,
   useGameStore,
@@ -97,6 +100,8 @@ export function App() {
   const slot = useSlotSlice();
   const season = useSeasonSlice();
   const career = useCareerSlice();
+  const audioSettingsSlice = useAudioSettingsSlice();
+  const { audioSettings } = audioSettingsSlice;
 
   useEffect(() => {
     const unsubscribe = useGameStore.getState().initAuth();
@@ -129,15 +134,26 @@ export function App() {
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
 
-    const handleFirstGesture = () => {
-      if (useGameStore.getState().currentView === 'live_race') {
+    return installGlobalAudioUnlock(() => {
+      const storeState = useGameStore.getState();
+      if (storeState.currentView === 'live_race') {
         return;
       }
       anthemEngine.unlock();
-      if (shouldPlayMenuAnthem && !anthemEngine.getState().playing) {
+      const prefs = storeState.audioSettings;
+      if (
+        !prefs.masterMuted &&
+        prefs.anthemEnabled &&
+        !anthemEngine.getState().playing &&
+        anthemEngine.getState().mode !== 'opening'
+      ) {
         anthemEngine.startMenuAnthem(0.9);
       }
-    };
+    });
+  }, [anthemEngine]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
 
     const handlePageHide = () => {
       anthemEngine.stop();
@@ -147,28 +163,39 @@ export function App() {
     const handleVisibilityChange = () => {
       if (typeof document !== 'undefined' && document.hidden) {
         anthemEngine.fadeOut(0.35);
-      } else if (
-        shouldPlayMenuAnthem &&
-        anthemEngine.getState().unlocked &&
-        useGameStore.getState().currentView !== 'live_race'
-      ) {
-        anthemEngine.fadeIn(0.6);
+      } else {
+        const prefs = useGameStore.getState().audioSettings;
+        if (
+          shouldPlayMenuAnthem &&
+          !prefs.masterMuted &&
+          prefs.anthemEnabled &&
+          (anthemEngine.getState().unlocked || getAudioMasterBus().getState().unlocked) &&
+          useGameStore.getState().currentView !== 'live_race'
+        ) {
+          anthemEngine.fadeIn(0.6);
+        }
       }
     };
 
-    window.addEventListener('pointerdown', handleFirstGesture, { passive: true });
-    window.addEventListener('keydown', handleFirstGesture, { passive: true });
     window.addEventListener('pagehide', handlePageHide);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
-      window.removeEventListener('pointerdown', handleFirstGesture);
-      window.removeEventListener('keydown', handleFirstGesture);
       window.removeEventListener('pagehide', handlePageHide);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [anthemEngine, shouldPlayMenuAnthem]);
 
   useEffect(() => {
+    const masterBus = getAudioMasterBus();
+    masterBus.setMasterMuted(audioSettings.masterMuted);
+    masterBus.setMasterGain(audioSettings.masterVolume);
+
+    const effectiveMuted = audioSettings.masterMuted || !audioSettings.anthemEnabled;
+    anthemEngine.setVolume(audioSettings.anthemVolume);
+    if (anthemEngine.getState().muted !== effectiveMuted) {
+      anthemEngine.setMuted(effectiveMuted);
+    }
+
     if (pendingOpening !== null) {
       return;
     }
@@ -176,12 +203,18 @@ export function App() {
       anthemEngine.fadeOut(0.45);
       return;
     }
-    if (shouldPlayMenuAnthem && anthemState.unlocked) {
+    const isUnlocked = anthemState.unlocked || masterBus.getState().unlocked;
+    if (shouldPlayMenuAnthem && !effectiveMuted && isUnlocked && !anthemState.playing) {
       anthemEngine.fadeIn(0.9);
     }
   }, [
     anthemEngine,
+    anthemState.playing,
     anthemState.unlocked,
+    audioSettings.anthemEnabled,
+    audioSettings.anthemVolume,
+    audioSettings.masterMuted,
+    audioSettings.masterVolume,
     pendingOpening,
     shouldPlayMenuAnthem,
     ui.currentView,
@@ -346,18 +379,6 @@ export function App() {
     navigateTo('slots');
   }, [closeAuthModal, navigateTo]);
 
-  const handleToggleAnthemMute = useCallback(() => {
-    anthemEngine.toggleMute();
-  }, [anthemEngine]);
-
-  const handleChangeAnthemVolume = useCallback(
-    (vol: number) => {
-      anthemEngine.unlock();
-      anthemEngine.setVolume(vol);
-    },
-    [anthemEngine],
-  );
-
   const handleStartNewChampionshipOpening = useCallback(
     (slotId: SaveSlotId, seasonName: string) => {
       anthemEngine.unlock();
@@ -492,11 +513,8 @@ export function App() {
             user={auth.user}
             authLoading={auth.authLoading}
             authBusy={auth.authBusy}
-            anthemMuted={anthemState.muted}
-            anthemVolume={anthemState.volume}
             onStart={handleGoMainMenu}
-            onToggleAnthemMute={handleToggleAnthemMute}
-            onChangeAnthemVolume={handleChangeAnthemVolume}
+            onOpenSettings={audioSettingsSlice.openSettingsModal}
             onOpenAuthModal={auth.openAuthModal}
             onSignOut={auth.signOutUser}
           />
@@ -507,6 +525,7 @@ export function App() {
             onBeginChampionship={ui.handleStartClick}
             onOpenHallOfFame={handleOpenHallOfFame}
             onOpenCountries={handleOpenCountries}
+            onOpenSettings={audioSettingsSlice.openSettingsModal}
             onBack={handleGoHome}
           />
         )}
@@ -585,6 +604,7 @@ export function App() {
               onRetryPendingRaceSave={season.retryPendingRaceSave}
               onDiscardPendingRaceSave={season.discardPendingRaceSave}
               onBackToSlots={handleBackToSlots}
+              onOpenSettings={audioSettingsSlice.openSettingsModal}
               onClearNotice={ui.clearNotice}
             />
           ))}
@@ -612,6 +632,7 @@ export function App() {
                   ]?.fastestLapMs ?? null
                 }
                 isSaving={season.saveSyncStatus === 'saving'}
+                onOpenSettings={audioSettingsSlice.openSettingsModal}
                 onSubmitResult={season.submitLiveRaceResult}
                 onCancel={season.cancelLiveRace}
               />
@@ -668,6 +689,17 @@ export function App() {
         onSignOut={auth.signOutUser}
         onProceedToSlots={handleProceedToSlots}
         onClearError={auth.clearAuthError}
+      />
+
+      <SettingsModal
+        isOpen={audioSettingsSlice.settingsModalOpen}
+        settings={audioSettings}
+        onClose={audioSettingsSlice.closeSettingsModal}
+        onUpdate={audioSettingsSlice.updateAudioSettings}
+        onToggleMasterMute={audioSettingsSlice.toggleMasterMute}
+        onToggleCommentator={audioSettingsSlice.toggleCommentatorEnabled}
+        onToggleAnthem={audioSettingsSlice.toggleAnthemEnabled}
+        onResetDefaults={audioSettingsSlice.resetAudioSettings}
       />
 
       <ChampionshipOpeningModal

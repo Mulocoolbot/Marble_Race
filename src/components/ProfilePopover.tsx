@@ -1,15 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { LogIn, LogOut, Music, User, Volume2, VolumeX } from 'lucide-react';
+import { LogIn, LogOut, Settings, User } from 'lucide-react';
 import type { AuthUser } from '../services/authService';
 
 export interface ProfilePopoverProps {
   readonly user: AuthUser | null;
   readonly authLoading: boolean;
   readonly authBusy: boolean;
-  readonly anthemMuted: boolean;
-  readonly anthemVolume: number;
-  readonly onToggleAnthemMute: () => void;
-  readonly onChangeAnthemVolume: (volume: number) => void;
+  readonly onOpenSettings: () => void;
   readonly onOpenAuthModal: () => void;
   readonly onSignOut: () => Promise<void>;
 }
@@ -18,10 +15,7 @@ export function ProfilePopover({
   user,
   authLoading,
   authBusy,
-  anthemMuted,
-  anthemVolume,
-  onToggleAnthemMute,
-  onChangeAnthemVolume,
+  onOpenSettings,
   onOpenAuthModal,
   onSignOut,
 }: ProfilePopoverProps) {
@@ -49,7 +43,6 @@ export function ProfilePopover({
   }, [open]);
 
   const displayName = user?.displayName?.trim() || 'Player';
-  const volumePct = Math.round(anthemVolume * 100);
 
   return (
     <div ref={rootRef} className="relative">
@@ -133,47 +126,22 @@ export function ProfilePopover({
               </div>
             )}
 
-            <div className="space-y-2 rounded-xl border border-[#242A36] bg-[#0D1016] p-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#9BA5B7]">
-                  <Music className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Menu Anthem</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={onToggleAnthemMute}
-                  aria-pressed={anthemMuted}
-                  aria-label={anthemMuted ? 'Unmute Anthem Audio' : 'Mute Anthem Audio'}
-                  className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-all duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] ${
-                    anthemMuted
-                      ? 'border-[#E10600]/60 bg-[#E10600]/15 text-[#FFD4D2]'
-                      : 'border-[#2C3342] bg-[#171B24] text-[#F4F6FA] hover:bg-[#1E2430]'
-                  }`}
-                >
-                  {anthemMuted ? (
-                    <VolumeX className="h-3.5 w-3.5 text-[#E10600]" aria-hidden="true" />
-                  ) : (
-                    <Volume2 className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-                  )}
-                  <span>{anthemMuted ? 'Off' : 'On'}</span>
-                </button>
-              </div>
-
-              <label className="flex items-center gap-2 text-[11px] text-[#9BA5B7]">
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={volumePct}
-                  aria-label="Anthem Volume"
-                  onChange={(event) => onChangeAnthemVolume(Number(event.target.value) / 100)}
-                  className="h-1.5 flex-1 cursor-pointer accent-[#E10600]"
-                />
-                <span className="tabular-nums w-8 text-right font-mono font-semibold text-[#F4F6FA]">
-                  {volumePct}%
-                </span>
-              </label>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                onOpenSettings();
+              }}
+              className="inline-flex min-h-[44px] w-full items-center justify-between gap-2 rounded-xl border border-[#242A36] bg-[#0D1016] px-3.5 text-xs font-bold text-[#F4F6FA] transition-all duration-150 ease-out hover:border-[#E10600]/60 hover:bg-[#171B24] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Settings className="h-4 w-4 text-[#9BA5B7]" aria-hidden="true" />
+                <span>Audio Settings</span>
+              </span>
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#6E788B]">
+                Mixer
+              </span>
+            </button>
 
             {user && (
               <button

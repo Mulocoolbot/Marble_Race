@@ -6,7 +6,6 @@ import {
 import { getAnthemEngine } from '../audio/anthemEngine';
 import { getAudioMasterBus } from '../audio/audioMasterBus';
 import type { NeuralTtsLoadProgress } from '../audio/neuralTtsEngine';
-import type { AudioChannelVolumes } from '../audio/raceAudioEngine';
 import { BroadcastHud } from '../components/race/BroadcastHud';
 import type { RaceExecutionRequest } from '../engine/raceAdapter';
 import { getVideoRecorder } from '../services/videoRecorder';
@@ -17,6 +16,7 @@ import {
 } from '../racing3d/liveRaceEngine';
 import { getTrackForRace } from '../racing3d/tracks';
 import { normalizeLiveWeather } from '../racing3d/weatherSystem';
+import { useAudioSettingsSlice, useGameStore } from '../store/useGameStore';
 import type { SaveSlotId } from '../types/saveSlot';
 import type { CountryCode, RaceResultInput, SeasonStandings, StandingRow } from '../types/tournament';
 
@@ -26,6 +26,7 @@ export interface LiveRacePageProps {
   readonly seasonStandings?: SeasonStandings;
   readonly existingTrackRecordMs?: number | null;
   readonly isSaving: boolean;
+  readonly onOpenSettings?: () => void;
   readonly onSubmitResult: (result: RaceResultInput) => void;
   readonly onCancel: () => void;
 }
@@ -74,6 +75,7 @@ export default function LiveRacePage({
   seasonStandings,
   existingTrackRecordMs = null,
   isSaving,
+  onOpenSettings,
   onSubmitResult,
   onCancel,
 }: LiveRacePageProps) {
@@ -81,6 +83,12 @@ export default function LiveRacePage({
   const engineRef = useRef<LiveRaceEngine | null>(null);
   const submittedRef = useRef(false);
   const submitTimerRef = useRef<number | null>(null);
+  const onSubmitResultRef = useRef(onSubmitResult);
+  const { audioSettings, openSettingsModal } = useAudioSettingsSlice();
+
+  useEffect(() => {
+    onSubmitResultRef.current = onSubmitResult;
+  }, [onSubmitResult]);
 
   const track = useMemo(() => getTrackForRace(request.race), [request.race]);
   const liveWeather = useMemo(
@@ -128,6 +136,10 @@ export default function LiveRacePage({
       racerRoster: request.racerRoster,
       seasonStatsByCode,
       existingTrackRecordMs,
+      initialAudioSettings: {
+        ...useGameStore.getState().audioSettings,
+        masterVolume: 1.0,
+      },
       signal: abortController.signal,
       onLoadingProgress: (progress) => {
         if (!abortController.signal.aborted) {
@@ -150,7 +162,7 @@ export default function LiveRacePage({
               if (abortController.signal.aborted) return;
               submitTimerRef.current = window.setTimeout(() => {
                 if (!abortController.signal.aborted) {
-                  onSubmitResult(result);
+                  onSubmitResultRef.current(result);
                 }
               }, 350);
             });
@@ -230,32 +242,24 @@ export default function LiveRacePage({
       engineRef.current = null;
       cancelGlobalSpeechSynthesis();
     };
-  }, [existingTrackRecordMs, liveWeather, onSubmitResult, request, seasonStatsByCode, track]);
+  }, [existingTrackRecordMs, liveWeather, request, seasonStatsByCode, track]);
 
-  const handleToggleMute = useCallback(() => {
-    ensureAudioUnlocked();
-    const currentlyMuted = hud?.audio.muted ?? false;
-    engineRef.current?.setMuted(!currentlyMuted);
-  }, [ensureAudioUnlocked, hud?.audio.muted]);
+  useEffect(() => {
+    const masterBus = getAudioMasterBus();
+    masterBus.setMasterMuted(audioSettings.masterMuted);
+    masterBus.setMasterGain(audioSettings.masterVolume);
 
-  const handleChangeVolumes = useCallback(
-    (partial: Partial<AudioChannelVolumes>) => {
-      ensureAudioUnlocked();
-      engineRef.current?.setAudioVolumes(partial);
-    },
-    [ensureAudioUnlocked],
-  );
-
-  const handleResetVolumes = useCallback(() => {
-    ensureAudioUnlocked();
-    engineRef.current?.resetAudioVolumes();
-  }, [ensureAudioUnlocked]);
-
-  const handleToggleTts = useCallback(() => {
-    ensureAudioUnlocked();
-    const enabled = hud?.commentary.ttsEnabled ?? true;
-    engineRef.current?.setTtsEnabled(!enabled);
-  }, [ensureAudioUnlocked, hud?.commentary.ttsEnabled]);
+    const engine = engineRef.current;
+    if (!engine || engineStatus !== 'ready') return;
+    engine.setMuted(audioSettings.masterMuted);
+    engine.setTtsEnabled(audioSettings.commentatorEnabled);
+    engine.setAudioVolumes({
+      master: 1.0,
+      commentator: audioSettings.commentatorVolume,
+      crowd: audioSettings.crowdVolume,
+      marbleSfx: audioSettings.marbleSfxVolume,
+    });
+  }, [audioSettings, engineStatus]);
 
   const handleExitArena = useCallback(() => {
     cancelGlobalSpeechSynthesis();
@@ -297,11 +301,8 @@ export default function LiveRacePage({
         recordingEventLabel={recordingEventLabel}
         getRecordingCanvas={getRecordingCanvas}
         getRecordingAudioStream={getRecordingAudioStream}
+        onOpenSettings={onOpenSettings ?? openSettingsModal}
         onExitArena={handleExitArena}
-        onToggleMute={handleToggleMute}
-        onChangeVolumes={handleChangeVolumes}
-        onResetVolumes={handleResetVolumes}
-        onToggleTts={handleToggleTts}
       />
     </section>
   );

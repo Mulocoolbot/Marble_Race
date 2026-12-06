@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../App';
 import { COUNTRIES } from '../../data/countries';
@@ -43,10 +43,9 @@ describe('Sprint 16 — Fullscreen Game UI Overhaul & Recording-Safe Privacy', (
     vi.restoreAllMocks();
   });
 
-  it('1. HomePage renders ONLY Marble GP logo, START button, and top-right Profile icon + safe Profile Popover', async () => {
+  it('1. HomePage renders ONLY Marble GP logo, START button, and top-right Settings + Profile icon + safe Profile Popover', async () => {
     const onStart = vi.fn();
-    const onToggleMute = vi.fn();
-    const onChangeVol = vi.fn();
+    const onOpenSettings = vi.fn();
     const onOpenAuth = vi.fn();
     const onSignOut = vi.fn(async () => {});
 
@@ -55,11 +54,8 @@ describe('Sprint 16 — Fullscreen Game UI Overhaul & Recording-Safe Privacy', (
         user={TEST_USER}
         authLoading={false}
         authBusy={false}
-        anthemMuted={false}
-        anthemVolume={0.55}
         onStart={onStart}
-        onToggleAnthemMute={onToggleMute}
-        onChangeAnthemVolume={onChangeVol}
+        onOpenSettings={onOpenSettings}
         onOpenAuthModal={onOpenAuth}
         onSignOut={onSignOut}
       />,
@@ -67,26 +63,31 @@ describe('Sprint 16 — Fullscreen Game UI Overhaul & Recording-Safe Privacy', (
 
     expect(screen.getByRole('img', { name: 'Marble GP' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'START' })).toBeInTheDocument();
+    expect(screen.getByTestId('menu-settings-button')).toBeInTheDocument();
     const profileBtn = screen.getByRole('button', { name: 'Profile' });
     expect(profileBtn).toBeInTheDocument();
 
-    // No extra buttons, info cards, or sandbox links on HomePage
-    expect(screen.getAllByRole('button')).toHaveLength(2);
+    // Top-right Settings + Profile + center START only
+    expect(screen.getAllByRole('button')).toHaveLength(3);
     expect(screen.queryByText(/Championship Format/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/3D Track Sandbox/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Official Entries by Qualification Region/i)).not.toBeInTheDocument();
     expect(container.querySelector('footer')).toBeNull();
 
-    // Open Profile Popover -> shows displayName, Anthem toggle, Logout, NEVER uid or email
+    // Open Profile Popover -> shows displayName, Audio Settings link, Logout, NEVER uid or email
     fireEvent.click(profileBtn);
     const popover = screen.getByRole('dialog', { name: 'Profile Menu' });
     expect(popover).toHaveTextContent('Raka Driver');
     expect(popover.textContent).not.toContain(TEST_USER.uid);
     expect(popover.textContent).not.toContain(TEST_USER.email!);
 
-    fireEvent.click(screen.getByRole('button', { name: /Mute Anthem Audio/i }));
-    expect(onToggleMute).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(popover).getByRole('button', { name: /Audio Settings/i }));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
 
+    fireEvent.click(screen.getByTestId('menu-settings-button'));
+    expect(onOpenSettings).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(profileBtn);
     fireEvent.click(screen.getByRole('button', { name: 'Logout' }));
     expect(onSignOut).toHaveBeenCalledTimes(1);
 

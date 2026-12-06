@@ -26,12 +26,14 @@ import {
   loadSlot as defaultLoadSlot,
   saveSlot as defaultSaveSlot,
 } from '../services/saveSlotService';
+import { createAudioSettingsSlice } from './slices/audioSettingsSlice';
 import { createAuthSlice } from './slices/authSlice';
 import { createCareerSlice } from './slices/careerSlice';
 import { createSeasonSlice } from './slices/seasonSlice';
 import { createSlotSlice } from './slices/slotSlice';
 import { createUiSlice } from './slices/uiSlice';
 import type {
+  AudioSettingsSlice,
   AuthSlice,
   CareerSlice,
   GameStoreDeps,
@@ -91,6 +93,7 @@ export function createGameStore(deps: GameStoreDeps = {}) {
     ...createSlotSlice(resolved, runtime)(set, get, api),
     ...createSeasonSlice(resolved, runtime)(set, get, api),
     ...createCareerSlice(resolved, runtime)(set, get, api),
+    ...createAudioSettingsSlice()(set, get, api),
   }));
 }
 
@@ -182,6 +185,22 @@ export function useCareerSlice(): CareerSlice {
       hallOfFameLoading: state.hallOfFameLoading,
       hallOfFameError: state.hallOfFameError,
       loadUserHallOfFame: state.loadUserHallOfFame,
+    })),
+  );
+}
+
+export function useAudioSettingsSlice(): AudioSettingsSlice {
+  return useGameStore(
+    useShallow((state) => ({
+      audioSettings: state.audioSettings,
+      settingsModalOpen: state.settingsModalOpen,
+      openSettingsModal: state.openSettingsModal,
+      closeSettingsModal: state.closeSettingsModal,
+      updateAudioSettings: state.updateAudioSettings,
+      toggleMasterMute: state.toggleMasterMute,
+      toggleCommentatorEnabled: state.toggleCommentatorEnabled,
+      toggleAnthemEnabled: state.toggleAnthemEnabled,
+      resetAudioSettings: state.resetAudioSettings,
     })),
   );
 }
