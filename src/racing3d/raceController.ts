@@ -27,6 +27,7 @@ import {
   createMarbleRigidBody,
   createPhysicsWorld,
   createStartGateBarrier,
+  QUALIFYING_MARBLE_COLLISION_GROUPS,
   type BuiltTrackPhysics,
   type StartGateController,
 } from './trackBuilder';
@@ -100,6 +101,7 @@ export interface QualifyingEntrySnapshot {
   readonly code: CountryCode;
   readonly rank: number | null;
   readonly status: 'pending' | 'running' | 'finished' | 'dnf';
+  readonly startTimeMs?: number | null;
   readonly qualifyingTimeMs: number | null;
   readonly gapToPoleMs: number | null;
 }
@@ -108,6 +110,7 @@ export interface QualifyingSessionSnapshot {
   readonly mode: 'solo';
   readonly currentRunnerCode: CountryCode | null;
   readonly currentRunnerIndex: number;
+  readonly activeRunnerCodes?: readonly CountryCode[];
   readonly totalRunners: number;
   readonly completedCount: number;
   readonly currentRunElapsedMs: number;
@@ -241,6 +244,12 @@ interface MarbleRuntime {
   qualifyingTimeSec: number | null;
   qualifyingTimeMs: number | null;
   qualifyingDnf: boolean;
+  qualifyingSpawnedAtSec: number | null;
+  qualifyingStartSec: number | null;
+  qualifyingStartTimeMs: number | null;
+  qualifyingReleased: boolean;
+  qualifyingTriggeredNext: boolean;
+  qualStuckAnchorProgressM: number;
   stuckTimerSec: number;
   progressWindowStartSec: number;
   progressWindowStartM: number;
@@ -533,10 +542,6 @@ export function createRaceSimulationController(
   const weather = normalizeLiveWeather(config.weather);
   const scenario: RaceScenario = config.scenario ?? 'normal';
   const gridCountdownSec = config.gridCountdownSec ?? RACE_PACING_TUNING.gridCountdownSec;
-  const soloQualifyingTimeoutSec =
-    config.soloQualifyingTimeoutSec ?? RACE_PACING_TUNING.soloQualifyingTimeoutSec;
-  const soloTransitionDelaySec =
-    config.soloQualifyingTransitionSec ?? RACE_PACING_TUNING.soloQualifyingTransitionSec;
   const deferPhaseTransitions = config.deferPhaseTransitions ?? false;
   const finishGraceSec = config.finishGraceSec ?? RACE_PACING_TUNING.finishGraceSec;
   const stuckSpeedThreshold = config.stuckSpeedThreshold ?? YELLOW_FLAG_TUNING.stuckSpeedThreshold;
@@ -587,13 +592,12 @@ export function createRaceSimulationController(
   let finalLapConveyorStopped = false;
   let pendingTransition: PendingPhaseTransition | null = null;
 
-  // Solo 1-by-1 Qualifying state
+  // Staggered Sector-2 Qualifying state
   let qualifyingOrder: CountryCode[] = [...participantCodes];
-  let soloRunnerIndex = 0;
-  let soloRunnerActive = false;
-  let soloRunStartSec = 0;
-  let soloGateOpenSec: number | null = null;
-  let soloTransitionTimerSec = 0;
+  let nextQualifyingSpawnIndex = 0;
+  let gateHoldRunnerCode: CountryCode | null = null;
+  let pendingQualifyingLaunches = 0;
+  let focusedQualifyingRunnerCode: CountryCode | null = null;
 
   // Emergency Marble state (100% pure Rapier3D physics)
   let emergencyBody: RAPIER_NS.RigidBody | null = null;
@@ -681,6 +685,12 @@ export function createRaceSimulationController(
       qualifyingTimeSec: null,
       qualifyingTimeMs: null,
       qualifyingDnf: false,
+      qualifyingSpawnedAtSec: null,
+      qualifyingStartSec: null,
+      qualifyingStartTimeMs: null,
+      qualifyingReleased: false,
+      qualifyingTriggeredNext: false,
+      qualStuckAnchorProgressM: lapDist,
       stuckTimerSec: 0,
       progressWindowStartSec: 0,
       progressWindowStartM: lapDist,
@@ -928,13 +938,23 @@ export function createRaceSimulationController(
       rankByCode.set(rt.code, idx + 1);
     });
 
-    const runningRt = qualifyingOrder
+    const runningRts = qualifyingOrder
       .map((code) => runtimes.get(code))
-      .find((rt) => rt?.soloState === 'running') ?? null;
+      .filter((rt): rt is MarbleRuntime => Boolean(rt && rt.soloState === 'running'))
+      .sort((a, b) => b.progressM - a.progressM);
+    const furthestRunningRt = runningRts[0] ?? null;
+    let primaryRunningRt = furthestRunningRt;
+    if (furthestRunningRt && focusedQualifyingRunnerCode) {
+      const prevFocused = runningRts.find((r) => r.code === focusedQualifyingRunnerCode);
+      if (prevFocused && furthestRunningRt.progressM - prevFocused.progressM < 1.5) {
+        primaryRunningRt = prevFocused;
+      }
+    }
+    focusedQualifyingRunnerCode = primaryRunningRt?.code ?? null;
 
     const orderedRuntimes: MarbleRuntime[] = [
       ...finishedList,
-      ...(runningRt ? [runningRt] : []),
+      ...runningRts,
       ...qualifyingOrder
         .map((code) => runtimes.get(code))
         .filter((rt): rt is MarbleRuntime => Boolean(rt && rt.soloState === 'pending')),
@@ -952,21 +972,27 @@ export function createRaceSimulationController(
         code: rt.code,
         rank,
         status: rt.soloState,
+        startTimeMs: rt.qualifyingStartTimeMs,
         qualifyingTimeMs: qMs,
         gapToPoleMs,
       };
     });
 
-    const currentRunnerCode = runningRt?.code ?? qualifyingOrder[soloRunnerIndex] ?? null;
+    const fallbackIdx = Math.min(nextQualifyingSpawnIndex, Math.max(0, qualifyingOrder.length - 1));
+    const currentRunnerCode = primaryRunningRt?.code ?? qualifyingOrder[fallbackIdx] ?? null;
+    const currentRunnerIndex = currentRunnerCode
+      ? Math.max(0, qualifyingOrder.indexOf(currentRunnerCode))
+      : fallbackIdx;
     const currentRunElapsedMs =
-      runningRt && soloRunnerActive && soloGateOpenSec !== null
-        ? Math.max(0, Math.round((phaseClockSec - soloGateOpenSec) * 1000))
+      primaryRunningRt && primaryRunningRt.qualifyingReleased && primaryRunningRt.qualifyingStartSec !== null
+        ? Math.max(0, Math.round((phaseClockSec - primaryRunningRt.qualifyingStartSec) * 1000))
         : 0;
 
     return {
       mode: 'solo',
       currentRunnerCode,
-      currentRunnerIndex: Math.min(soloRunnerIndex, Math.max(0, qualifyingOrder.length - 1)),
+      currentRunnerIndex,
+      activeRunnerCodes: runningRts.map((r) => r.code),
       totalRunners: qualifyingOrder.length,
       completedCount: finishedList.length + orderedRuntimes.filter((r) => r.soloState === 'dnf').length,
       currentRunElapsedMs,
@@ -1191,7 +1217,7 @@ export function createRaceSimulationController(
         const crossTime = clockSec - (1 - sfCross.fraction) * dt;
         rt.lap = 1;
         rt.nextCheckpointIndex = 0;
-        if (!isQualifying || soloGateOpenSec === null) {
+        if (!isQualifying || rt.qualifyingStartSec === null) {
           rt.lapStartSec = crossTime;
         }
       }
@@ -1210,7 +1236,8 @@ export function createRaceSimulationController(
       if (finishCross && finishCross.crossed) {
         const crossTime = clockSec - (1 - finishCross.fraction) * dt;
         const startAnchorSec =
-          soloGateOpenSec ?? (rt.lapStartSec > 0 ? rt.lapStartSec : soloRunStartSec);
+          rt.qualifyingStartSec ??
+          (rt.lapStartSec > 0 ? rt.lapStartSec : (rt.qualifyingSpawnedAtSec ?? clockSec));
         const qualMs = Math.max(1, Math.round((crossTime - startAnchorSec) * 1000));
         rt.lastLapMs = qualMs;
         rt.bestLapMs = qualMs;
@@ -1293,23 +1320,21 @@ export function createRaceSimulationController(
     rt.lastPos = pos;
   };
 
-  const spawnSoloQualifier = (index: number): void => {
-    const code = qualifyingOrder[index];
-    if (!code) return;
-    const rt = runtimes.get(code);
-    if (!rt) return;
-
-    despawnEmergencyMarble();
-    pendingImpacts.length = 0;
-    for (const other of runtimes.values()) {
-      if (other.body) {
-        world.removeRigidBody(other.body);
-        other.body = null;
-      }
+  const spawnNextQualifier = (): boolean => {
+    if (nextQualifyingSpawnIndex >= qualifyingOrder.length) {
+      return false;
     }
+    const index = nextQualifyingSpawnIndex;
+    const code = qualifyingOrder[index];
+    if (!code) return false;
+    const rt = runtimes.get(code);
+    if (!rt) return false;
 
+    nextQualifyingSpawnIndex += 1;
     const pos = sampled.startSpawnPoints[0] ?? rt.gridSpawnPos;
-    const body = createMarbleRigidBody(RAPIER, world, pos);
+    const body = createMarbleRigidBody(RAPIER, world, pos, {
+      collisionGroups: QUALIFYING_MARBLE_COLLISION_GROUPS,
+    });
     const lapDist = signedGateDistance(pos, sampled.startFinishGate).signedForward;
 
     rt.body = body;
@@ -1325,15 +1350,21 @@ export function createRaceSimulationController(
     rt.lapProgressM = lapDist;
     rt.progressM = lapDist;
     rt.totalLapProgress = lapDist / metrics.totalLoopLength;
+    rt.qualifyingSpawnedAtSec = phaseClockSec;
+    rt.qualifyingStartSec = null;
+    rt.qualifyingStartTimeMs = null;
+    rt.qualifyingReleased = false;
+    rt.qualifyingTriggeredNext = false;
+    rt.qualStuckAnchorProgressM = lapDist;
     rt.stuckTimerSec = 0;
     rt.isStuck = false;
+    rt.dnfReason = null;
+    rt.dnfLap = null;
     rt.lastSampleT = Math.max(0.004, sampled.startFinishGate.t - 0.01);
 
-    soloRunnerIndex = index;
-    soloRunnerActive = true;
-    soloRunStartSec = phaseClockSec;
-    soloGateOpenSec = null;
+    gateHoldRunnerCode = code;
     startGate.resetClosed();
+    return true;
   };
 
   const refreshQualifyingDisplayOrder = (): void => {
@@ -1344,8 +1375,9 @@ export function createRaceSimulationController(
   };
 
   const completeQualifyingPhase = (): void => {
-    soloRunnerActive = false;
-    soloGateOpenSec = null;
+    gateHoldRunnerCode = null;
+    pendingQualifyingLaunches = 0;
+    focusedQualifyingRunnerCode = null;
     if (deferPhaseTransitions) {
       pendingTransition = { from: 'QUALIFYING_SPRINT', to: 'GRID_READY' };
     } else {
@@ -1353,16 +1385,20 @@ export function createRaceSimulationController(
     }
   };
 
-  const finishActiveSoloRunner = (
+  const finalizeQualifyingRunner = (
     rt: MarbleRuntime,
     outcome: 'finished' | 'dnf',
     qualMs: number | null,
+    dnfReason: DnfReason | null,
   ): void => {
     if (rt.body) {
       world.removeRigidBody(rt.body);
       rt.body = null;
     }
-    soloGateOpenSec = null;
+    if (gateHoldRunnerCode === rt.code) {
+      gateHoldRunnerCode = null;
+      startGate.setOpen(true);
+    }
     if (outcome === 'finished' && qualMs !== null) {
       rt.status = 'finished';
       rt.soloState = 'finished';
@@ -1380,19 +1416,9 @@ export function createRaceSimulationController(
       rt.qualifyingTimeSec = null;
       rt.status = 'dnf';
       rt.soloState = 'dnf';
-    }
-
-    soloRunnerIndex += 1;
-    soloRunnerActive = false;
-    refreshQualifyingDisplayOrder();
-
-    if (soloRunnerIndex >= qualifyingOrder.length) {
-      completeQualifyingPhase();
-    } else if (soloTransitionDelaySec <= 0) {
-      spawnSoloQualifier(soloRunnerIndex);
-      refreshQualifyingDisplayOrder();
-    } else {
-      soloTransitionTimerSec = soloTransitionDelaySec;
+      rt.dnfReason = dnfReason ?? 'out_of_bounds';
+      rt.dnfLap = 1;
+      rt.dnfProgressM = rt.progressM;
     }
   };
 
@@ -1404,37 +1430,30 @@ export function createRaceSimulationController(
       return syncState;
     }
 
-    if (!soloRunnerActive) {
-      trackPhysics.setConveyorStopped(false);
-      const syncState = trackPhysics.step(dt, []);
-      world.step();
-      soloTransitionTimerSec -= dt;
-      if (soloTransitionTimerSec <= 0) {
-        if (soloRunnerIndex < qualifyingOrder.length) {
-          spawnSoloQualifier(soloRunnerIndex);
-          refreshQualifyingDisplayOrder();
-        } else {
-          completeQualifyingPhase();
-        }
+    if (gateHoldRunnerCode) {
+      const holdRt = runtimes.get(gateHoldRunnerCode);
+      if (!holdRt || !holdRt.body || holdRt.soloState !== 'running') {
+        gateHoldRunnerCode = null;
+      } else if (holdRt.lap >= 1) {
+        holdRt.qualifyingReleased = true;
+        holdRt.qualifyingStartSec =
+          holdRt.lapStartSec > 0 ? holdRt.lapStartSec : phaseClockSec;
+        holdRt.qualifyingStartTimeMs = Math.round(holdRt.qualifyingStartSec * 1000);
+        gateHoldRunnerCode = null;
+        startGate.setOpen(true);
+      } else if (
+        phaseClockSec - (holdRt.qualifyingSpawnedAtSec ?? phaseClockSec) >= 0.25 &&
+        !startGate.isOpen()
+      ) {
+        startGate.setOpen(true);
+        holdRt.qualifyingReleased = true;
+        holdRt.qualifyingStartSec = phaseClockSec;
+        holdRt.qualifyingStartTimeMs = Math.round(phaseClockSec * 1000);
+        holdRt.lapStartSec = phaseClockSec;
+        holdRt.qualStuckAnchorProgressM = holdRt.progressM;
+        gateHoldRunnerCode = null;
       }
-      return syncState;
     }
-
-    const activeCode = qualifyingOrder[soloRunnerIndex];
-    const rt = activeCode ? runtimes.get(activeCode) : undefined;
-    if (!rt || !rt.body) {
-      completeQualifyingPhase();
-      trackPhysics.setConveyorStopped(false);
-      return trackPhysics.step(dt, []);
-    }
-
-    const holdElapsed = phaseClockSec - soloRunStartSec;
-    if (holdElapsed >= 0.25 && !startGate.isOpen()) {
-      startGate.setOpen(true);
-      soloGateOpenSec = phaseClockSec;
-      rt.lapStartSec = phaseClockSec;
-    }
-    const runElapsed = soloGateOpenSec !== null ? phaseClockSec - soloGateOpenSec : 0;
 
     const bodies = getActiveMarbleBodies();
     trackPhysics.setConveyorStopped(false);
@@ -1442,61 +1461,123 @@ export function createRaceSimulationController(
     weatherController.applyStep(dt, phaseClockSec, bodies, trackPhysics, sampled);
     world.step();
 
-    const p = rt.body.translation();
-    const pos: Vec3Tuple = [p.x, p.y, p.z];
+    const activeRunners = qualifyingOrder
+      .map((code) => runtimes.get(code))
+      .filter((rt): rt is MarbleRuntime => Boolean(rt && rt.soloState === 'running' && rt.body));
 
-    if (trackPhysics.isOutOfBounds(pos)) {
-      finishActiveSoloRunner(rt, 'dnf', null);
-      return syncState;
-    }
+    const sector2CpThreshold = Math.min(2, Math.max(1, sampled.checkpoints.length));
 
-    updateMarbleProgression(rt, pos, phaseClockSec, dt, true);
+    for (const rt of activeRunners) {
+      if (!rt.body) continue;
+      const p = rt.body.translation();
+      const pos: Vec3Tuple = [p.x, p.y, p.z];
 
-    if (rt.status === 'finished') {
-      finishActiveSoloRunner(rt, 'finished', rt.qualifyingTimeMs);
-      return syncState;
-    }
-
-    // Fallback: if runner enters conveyor zone after clearing all checkpoints, finish without climbing belt
-    if (
-      soloGateOpenSec !== null &&
-      rt.nextCheckpointIndex >= sampled.checkpoints.length &&
-      trackPhysics.isMarbleInConveyorZone(pos)
-    ) {
-      const startAnchorSec =
-        soloGateOpenSec ?? (rt.lapStartSec > 0 ? rt.lapStartSec : soloRunStartSec);
-      const fallbackMs = Math.max(1, Math.round((phaseClockSec - startAnchorSec) * 1000));
-      finishActiveSoloRunner(rt, 'finished', fallbackMs);
-      return syncState;
-    }
-
-    const v = rt.body.linvel();
-    const velTuple: Vec3Tuple = [v.x, v.y, v.z];
-    recordImpactIfSignificant(rt, pos, velTuple, phaseClockSec);
-
-    if (soloGateOpenSec !== null && runElapsed >= soloQualifyingTimeoutSec) {
-      finishActiveSoloRunner(rt, 'dnf', null);
-      return syncState;
-    }
-
-    if (
-      soloGateOpenSec !== null &&
-      runElapsed >= RACE_PACING_TUNING.soloQualifyingStuckGraceSec &&
-      !trackPhysics.isMarbleInConveyorZone(pos)
-    ) {
-      const speed = Math.hypot(v.x, v.y, v.z);
-      if (speed < stuckSpeedThreshold) {
-        rt.stuckTimerSec += dt;
-        if (rt.stuckTimerSec >= RACE_PACING_TUNING.soloQualifyingStuckConfirmSec) {
-          finishActiveSoloRunner(rt, 'dnf', null);
-          return syncState;
+      if (trackPhysics.isOutOfBounds(pos)) {
+        finalizeQualifyingRunner(rt, 'dnf', null, 'out_of_bounds');
+        if (!rt.qualifyingTriggeredNext) {
+          rt.qualifyingTriggeredNext = true;
+          pendingQualifyingLaunches += 1;
         }
-      } else {
-        rt.stuckTimerSec = 0;
+        continue;
+      }
+
+      updateMarbleProgression(rt, pos, phaseClockSec, dt, true);
+
+      if (rt.status === 'finished') {
+        finalizeQualifyingRunner(rt, 'finished', rt.qualifyingTimeMs, null);
+        if (!rt.qualifyingTriggeredNext) {
+          rt.qualifyingTriggeredNext = true;
+          pendingQualifyingLaunches += 1;
+        }
+        continue;
+      }
+
+      // Fallback: if runner enters conveyor zone after clearing all checkpoints, finish without climbing belt
+      if (
+        rt.qualifyingReleased &&
+        rt.nextCheckpointIndex >= sampled.checkpoints.length &&
+        trackPhysics.isMarbleInConveyorZone(pos)
+      ) {
+        const startAnchorSec =
+          rt.qualifyingStartSec ??
+          (rt.lapStartSec > 0 ? rt.lapStartSec : (rt.qualifyingSpawnedAtSec ?? phaseClockSec));
+        const fallbackMs = Math.max(1, Math.round((phaseClockSec - startAnchorSec) * 1000));
+        finalizeQualifyingRunner(rt, 'finished', fallbackMs, null);
+        if (!rt.qualifyingTriggeredNext) {
+          rt.qualifyingTriggeredNext = true;
+          pendingQualifyingLaunches += 1;
+        }
+        continue;
+      }
+
+      const v = rt.body.linvel();
+      const velTuple: Vec3Tuple = [v.x, v.y, v.z];
+      recordImpactIfSignificant(rt, pos, velTuple, phaseClockSec);
+
+      // Staggered Sector-2 launch: as soon as runner i crosses Sector 2, spawn runner i+1
+      if (!rt.qualifyingTriggeredNext && rt.lap >= 1 && rt.nextCheckpointIndex >= sector2CpThreshold) {
+        rt.qualifyingTriggeredNext = true;
+        pendingQualifyingLaunches += 1;
+      }
+
+      // Purely real stuck DNF check (no hard lap-duration timeout)
+      const runElapsed =
+        rt.qualifyingReleased && rt.qualifyingStartSec !== null
+          ? phaseClockSec - rt.qualifyingStartSec
+          : 0;
+      if (
+        rt.qualifyingReleased &&
+        runElapsed >= RACE_PACING_TUNING.soloQualifyingStuckGraceSec &&
+        !trackPhysics.isMarbleInConveyorZone(pos)
+      ) {
+        const speed = Math.hypot(v.x, v.y, v.z);
+        const forwardProgressGain = rt.progressM - rt.qualStuckAnchorProgressM;
+        if (forwardProgressGain >= 0.35) {
+          rt.qualStuckAnchorProgressM = rt.progressM;
+          rt.stuckTimerSec = 0;
+        } else if (speed < stuckSpeedThreshold) {
+          rt.stuckTimerSec += dt;
+          if (rt.stuckTimerSec >= RACE_PACING_TUNING.soloQualifyingStuckConfirmSec) {
+            finalizeQualifyingRunner(rt, 'dnf', null, 'stuck_timeout');
+            if (!rt.qualifyingTriggeredNext) {
+              rt.qualifyingTriggeredNext = true;
+              pendingQualifyingLaunches += 1;
+            }
+            continue;
+          }
+        } else {
+          rt.stuckTimerSec = 0;
+        }
       }
     }
 
+    const remainingActiveCount = qualifyingOrder.filter(
+      (code) => runtimes.get(code)?.soloState === 'running',
+    ).length;
+
+    if (
+      (pendingQualifyingLaunches > 0 || remainingActiveCount === 0) &&
+      gateHoldRunnerCode === null &&
+      nextQualifyingSpawnIndex < qualifyingOrder.length
+    ) {
+      if (spawnNextQualifier() && pendingQualifyingLaunches > 0) {
+        pendingQualifyingLaunches -= 1;
+      }
+    }
+
+    const allDone =
+      nextQualifyingSpawnIndex >= qualifyingOrder.length &&
+      qualifyingOrder.every((code) => {
+        const state = runtimes.get(code)?.soloState;
+        return state === 'finished' || state === 'dnf';
+      });
+
     refreshQualifyingDisplayOrder();
+
+    if (allDone) {
+      completeQualifyingPhase();
+    }
+
     return syncState;
   };
 
@@ -1829,11 +1910,10 @@ export function createRaceSimulationController(
     despawnEmergencyMarble();
     qualifyingOrder = initialOrder;
     qualifyingGrid = [...initialOrder];
-    soloRunnerIndex = 0;
-    soloRunnerActive = false;
-    soloRunStartSec = 0;
-    soloGateOpenSec = null;
-    soloTransitionTimerSec = 0;
+    nextQualifyingSpawnIndex = 0;
+    gateHoldRunnerCode = null;
+    pendingQualifyingLaunches = 0;
+    focusedQualifyingRunnerCode = null;
     finalLapConveyorStopped = false;
     pendingTransition = null;
 
@@ -1860,7 +1940,7 @@ export function createRaceSimulationController(
     leaderTimeBuckets = [];
     pendingImpacts.length = 0;
 
-    spawnSoloQualifier(0);
+    spawnNextQualifier();
     refreshQualifyingDisplayOrder();
   };
 

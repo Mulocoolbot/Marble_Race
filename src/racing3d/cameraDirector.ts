@@ -86,6 +86,15 @@ export interface CameraDirector {
   reset(): void;
 }
 
+export function isReplayEligibleIncident(kind: ActiveIncidentInfo['kind']): boolean {
+  return (
+    kind === 'dnf_oob' ||
+    kind === 'yellow_flag' ||
+    kind === 'emergency_marble' ||
+    kind === 'red_flag'
+  );
+}
+
 export function getBroadcastPovBadge(pov: CameraPovMode, isReplayActive = false): string {
   if (isReplayActive || pov === 'incident_replay') return 'REPLAY';
   switch (pov) {
@@ -234,18 +243,6 @@ export function createCameraDirector(
         return commitShot(nowSec, 'drone', 'track_intro_flyover', null);
       }
 
-      // 2. Red Flag Critical Preemption (always allowed to interrupt dwell time)
-      if (phase === 'RED_FLAGGED' || input.flagStatus === 'RED') {
-        wasReplayActive = false;
-        return commitShot(
-          nowSec,
-          input.phaseClockSec < 3.5 ? 'trackside' : 'drone',
-          'finish_celebration',
-          leaderCode,
-        );
-      }
-
-      // 2b. Steady FINISH_CAM Critical Preemption (supersedes late DNFs / replays on Final Lap & post-finish crossing)
       const isFinalLap =
         input.totalLaps > 1
           ? input.leaderCompletedLaps >= input.totalLaps - 1
@@ -256,6 +253,46 @@ export function createCameraDirector(
           Boolean(input.leaderFinished) ||
           input.flagStatus === 'CHEQUERED');
 
+      // 2. Red Flag Critical Preemption (always allowed to interrupt dwell time & cooldown)
+      if (phase === 'RED_FLAGGED' || input.flagStatus === 'RED') {
+        if (input.isReplayActive && !isFinalLap) {
+          wasReplayActive = true;
+          return commitShot(
+            nowSec,
+            'incident_replay',
+            'incident_replay',
+            input.activeIncident?.primaryCode ?? leaderCode,
+            false,
+            input.activeIncident,
+          );
+        }
+        if (
+          input.hasPendingIncident &&
+          input.activeIncident?.kind === 'red_flag' &&
+          input.replayAvailable &&
+          !isFinalLap
+        ) {
+          wasReplayActive = true;
+          incidentCooldownUntilSec = nowSec + config.incidentReplayCooldownSec;
+          return commitShot(
+            nowSec,
+            'incident_replay',
+            'incident_replay',
+            input.activeIncident.primaryCode ?? leaderCode,
+            true,
+            input.activeIncident,
+          );
+        }
+        wasReplayActive = false;
+        return commitShot(
+          nowSec,
+          input.phaseClockSec < 3.5 ? 'trackside' : 'drone',
+          'finish_celebration',
+          leaderCode,
+        );
+      }
+
+      // 2b. Steady FINISH_CAM Critical Preemption (supersedes late DNFs / replays on Final Lap & post-finish crossing)
       if (phase === 'RACING_10_LAPS' && (finishCamLocked || nearFinishApproach)) {
         finishCamLocked = true;
         wasReplayActive = false;
@@ -265,6 +302,14 @@ export function createCameraDirector(
       if (phase === 'FINISHED' && finishCamLocked && input.phaseClockSec < 4.5) {
         wasReplayActive = false;
         return commitShot(nowSec, 'finish_cam', 'finish_cam_lock', leaderCode);
+      }
+
+      // 2c. Disable Incident Replay 100% on Lap 10 (Final Lap)
+      if (phase === 'RACING_10_LAPS' && isFinalLap) {
+        if (wasReplayActive || input.isReplayActive) {
+          wasReplayActive = false;
+          return commitShot(nowSec, 'follow_leader', 'final_lap_lock', leaderCode);
+        }
       }
 
       // 3. Active Instant Replay or Urgent Incident (Critical Preemption)
@@ -283,49 +328,33 @@ export function createCameraDirector(
       const justFinishedReplay = wasReplayActive && !input.isReplayActive;
       if (justFinishedReplay) {
         wasReplayActive = false;
-        const isFinalLapNow =
-          phase === 'RACING_10_LAPS' &&
-          (input.totalLaps > 1
-            ? input.leaderCompletedLaps >= input.totalLaps - 1
-            : input.leaderSampleT >= 0.72 || Boolean(input.leaderFinished));
-        if (!isFinalLapNow && phase === 'RACING_10_LAPS') {
+        incidentCooldownUntilSec = Math.max(
+          incidentCooldownUntilSec,
+          nowSec + config.incidentReplayCooldownSec,
+        );
+        if (!isFinalLap && phase === 'RACING_10_LAPS') {
           return commitShot(nowSec, 'follow_leader', 'follow_leader_base', leaderCode);
         }
       }
 
       if (
+        phase === 'RACING_10_LAPS' &&
+        !isFinalLap &&
         input.hasPendingIncident &&
         input.activeIncident &&
+        isReplayEligibleIncident(input.activeIncident.kind) &&
         (nowSec >= incidentCooldownUntilSec || input.activeIncident.kind === 'red_flag')
       ) {
         const inc = input.activeIncident;
-        const isUrgent =
-          inc.kind === 'yellow_flag' ||
-          inc.kind === 'emergency_marble' ||
-          inc.kind === 'dnf_oob' ||
-          inc.kind === 'dnf_stuck' ||
-          inc.kind === 'red_flag' ||
-          inc.kind === 'collision';
-        if (isUrgent) {
-          if (input.replayAvailable && inc.kind !== 'red_flag') {
-            incidentCooldownUntilSec = nowSec + config.incidentReplayCooldownSec;
-            wasReplayActive = true;
-            return commitShot(
-              nowSec,
-              'incident_replay',
-              'incident_replay',
-              inc.primaryCode ?? leaderCode,
-              true,
-              inc,
-            );
-          }
-          incidentCooldownUntilSec = nowSec + Math.max(4.5, effectiveMinDwellSec);
+        if (input.replayAvailable) {
+          incidentCooldownUntilSec = nowSec + config.incidentReplayCooldownSec;
+          wasReplayActive = true;
           return commitShot(
             nowSec,
-            'trackside',
-            'incident_trackside',
+            'incident_replay',
+            'incident_replay',
             inc.primaryCode ?? leaderCode,
-            false,
+            true,
             inc,
           );
         }
@@ -349,7 +378,9 @@ export function createCameraDirector(
 
       // 6. Solo Qualifying -> Steady Follow Cam on active runner
       if (phase === 'QUALIFYING_SPRINT') {
-        return commitShot(nowSec, 'follow_leader', 'qualifying_follow', leaderCode);
+        const activeQualCode =
+          input.leaderboard.find((e) => e.status === 'qualifying')?.code ?? leaderCode;
+        return commitShot(nowSec, 'follow_leader', 'qualifying_follow', activeQualCode);
       }
 
       // 7. Main Race — Final Lap steady lock & normal dwell-protected switches

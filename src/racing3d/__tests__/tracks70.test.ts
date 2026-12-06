@@ -15,6 +15,7 @@ import {
   buildTrackVisuals,
   createMarbleRigidBody,
   createPhysicsWorld,
+  detectSharpCornerEntryWedges,
 } from '../trackBuilder';
 import { createLapProgressTracker, sampleTrackBlueprint } from '../trackSpline';
 import {
@@ -144,6 +145,30 @@ describe('Sprint 6 — 3D Physics Core & 70 Unique Modular Tracks', () => {
       expect(built.mesh.geometry).toBeInstanceOf(THREE.SphereGeometry);
       built.dispose();
     }
+  });
+
+  it('detects sharp corners across the 70 tracks and places racing-line entry wedges leaving >= 2.1m clear lane width', () => {
+    let totalWedges = 0;
+    for (const track of ALL_TRACKS) {
+      const sampled = sampleTrackBlueprint(track);
+      const wedges = detectSharpCornerEntryWedges(sampled, track.obstacles);
+      totalWedges += wedges.length;
+      for (const w of wedges) {
+        expect(w.innerSideSign).toBe(w.turnDirection === 'left' ? 1 : -1);
+        expect(w.remainingWidthM).toBeGreaterThanOrEqual(2.4);
+        expect(w.maxProtrusionM).toBeGreaterThanOrEqual(0.45);
+        expect(w.maxProtrusionM).toBeLessThanOrEqual(0.68);
+      }
+    }
+    expect(totalWedges).toBeGreaterThan(20);
+
+    const hairpinTrack = ALL_TRACKS.find((t) => t.archetype === 'double_hairpin_backstraight')!;
+    const sampled = sampleTrackBlueprint(hairpinTrack);
+    const visuals = buildTrackVisuals(hairpinTrack, sampled, STADIUM_THEMES[hairpinTrack.stadiumTheme]);
+    const wedgeGroup = visuals.group.getObjectByName('corner-entry-wedges');
+    expect(wedgeGroup).toBeTruthy();
+    expect(wedgeGroup!.children.length).toBeGreaterThan(0);
+    visuals.dispose();
   });
 
   it(

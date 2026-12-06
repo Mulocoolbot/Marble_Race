@@ -149,6 +149,19 @@ export interface TrackBounds {
   readonly max: Vec3Tuple;
 }
 
+export interface CornerEntryWedgeSpec {
+  readonly id: string;
+  readonly cornerT: number;
+  readonly entryT: number;
+  readonly turnDirection: 'left' | 'right';
+  readonly innerSideSign: 1 | -1;
+  readonly turnAngleDeg: number;
+  readonly lengthM: number;
+  readonly maxProtrusionM: number;
+  readonly heightM: number;
+  readonly remainingWidthM: number;
+}
+
 export interface SampledTrackData {
   readonly samples: readonly TrackSamplePoint[];
   readonly totalLength: number;

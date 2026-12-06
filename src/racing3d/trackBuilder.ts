@@ -20,6 +20,7 @@ import {
   MARBLE_RADIUS,
   PHYSICS_DT,
   PHYSICS_GRAVITY_Y,
+  type CornerEntryWedgeSpec,
   type SampledTrackData,
   type TrackBlueprint,
   type TrackObstacle,
@@ -39,11 +40,14 @@ export function createPhysicsWorld(RAPIER: RapierModule): RAPIER_NS.World {
   return world;
 }
 
+export const QUALIFYING_MARBLE_COLLISION_GROUPS = (0x0002 << 16) | 0xfffd;
+
 export interface MarbleBodyOptions {
   readonly radius?: number;
   readonly mass?: number;
   readonly friction?: number;
   readonly restitution?: number;
+  readonly collisionGroups?: number;
 }
 
 export function createMarbleRigidBody(
@@ -64,13 +68,14 @@ export function createMarbleRigidBody(
       .setAngularDamping(WORLD_PHYSICS_TUNING.marbleAngularDamping)
       .setCcdEnabled(true),
   );
-  world.createCollider(
-    RAPIER.ColliderDesc.ball(radius)
-      .setMass(mass)
-      .setFriction(friction)
-      .setRestitution(restitution),
-    body,
-  );
+  const colliderDesc = RAPIER.ColliderDesc.ball(radius)
+    .setMass(mass)
+    .setFriction(friction)
+    .setRestitution(restitution);
+  if (options.collisionGroups !== undefined) {
+    colliderDesc.setCollisionGroups(options.collisionGroups);
+  }
+  world.createCollider(colliderDesc, body);
   return body;
 }
 
@@ -177,6 +182,299 @@ function makeBasisQuaternion(
   forward: THREE.Vector3,
 ): THREE.Quaternion {
   return new THREE.Quaternion().setFromRotationMatrix(makeBasisMatrix(lateral, up, forward));
+}
+
+export function detectSharpCornerEntryWedges(
+  sampled: SampledTrackData,
+  obstacles: readonly TrackObstacle[] = [],
+): readonly CornerEntryWedgeSpec[] {
+  const samples = sampled.samples;
+  const n = samples.length;
+  if (n < 16 || sampled.totalLength < 20) {
+    return [];
+  }
+
+  const avgStepM = sampled.totalLength / Math.max(1, n - 1);
+  const halfWin = Math.max(2, Math.round(4.0 / Math.max(0.25, avgStepM)));
+  const signedYaws = new Float64Array(n);
+
+  for (let i = halfWin; i < n - halfWin; i += 1) {
+    const prev = samples[i - halfWin]!.tangent;
+    const next = samples[i + halfWin]!.tangent;
+    const px = prev[0];
+    const pz = prev[2];
+    const nx = next[0];
+    const nz = next[2];
+    const pLen = Math.hypot(px, pz);
+    const nLen = Math.hypot(nx, nz);
+    if (pLen < 1e-4 || nLen < 1e-4) continue;
+    const vpx = px / pLen;
+    const vpz = pz / pLen;
+    const vnx = nx / nLen;
+    const vnz = nz / nLen;
+    const crossY = vpz * vnx - vpx * vnz;
+    const dotXZ = Math.max(-1, Math.min(1, vpx * vnx + vpz * vnz));
+    signedYaws[i] = THREE.MathUtils.radToDeg(Math.atan2(crossY, dotXZ));
+  }
+
+  const localPeakRadius = Math.max(3, Math.round(7.0 / Math.max(0.25, avgStepM)));
+  const candidates: Array<{
+    readonly index: number;
+    readonly arc: number;
+    readonly yawDeg: number;
+    readonly absYaw: number;
+  }> = [];
+
+  for (let i = halfWin; i < n - halfWin; i += 1) {
+    const s = samples[i]!;
+    if (s.t < 0.1 || s.t > 0.88) continue;
+    const yawDeg = signedYaws[i]!;
+    const absYaw = Math.abs(yawDeg);
+    const minAngle = s.slopeZone === 'hairpin' ? 45 : 65;
+    if (absYaw < minAngle) continue;
+
+    let isPeak = true;
+    for (let k = Math.max(halfWin, i - localPeakRadius); k <= Math.min(n - halfWin - 1, i + localPeakRadius); k += 1) {
+      if (Math.abs(signedYaws[k]!) > absYaw) {
+        isPeak = false;
+        break;
+      }
+    }
+    if (isPeak) {
+      candidates.push({ index: i, arc: s.arcLength, yawDeg, absYaw });
+    }
+  }
+
+  candidates.sort((a, b) => b.absYaw - a.absYaw);
+  const selectedPeaks: typeof candidates = [];
+  for (const cand of candidates) {
+    const tooClose = selectedPeaks.some((kept) => Math.abs(kept.arc - cand.arc) < 12.0);
+    if (!tooClose) {
+      selectedPeaks.push(cand);
+    }
+  }
+  selectedPeaks.sort((a, b) => a.arc - b.arc);
+
+  const sfArc = sampled.startFinishGate.t * sampled.totalLength;
+  const dfArc = RACE_PACING_TUNING.downhillFinishGateT * sampled.totalLength;
+  const obstacleArcs = obstacles.map((o) => o.t * sampled.totalLength);
+
+  const wedges: CornerEntryWedgeSpec[] = [];
+  let seq = 0;
+
+  for (const peak of selectedPeaks) {
+    const entryArc = peak.arc - 4.4;
+    const entryT = entryArc / sampled.totalLength;
+    if (entryT < 0.08 || entryT > 0.86) continue;
+    if (Math.abs(entryArc - sfArc) < 3.5 || Math.abs(entryArc - dfArc) < 3.5) continue;
+    if (obstacleArcs.some((oArc) => Math.abs(entryArc - oArc) < 4.5)) continue;
+
+    const entrySample = samplePointAtT(sampled, entryT);
+    if (entrySample.isSplitPath) continue;
+
+    const innerSideSign: 1 | -1 = peak.yawDeg >= 0 ? 1 : -1;
+    const peakSample = samples[peak.index]!;
+    const cornerExitArc = peak.arc + 24.0;
+    let hasLowOuterWall = false;
+    for (let j = 0; j < n; j += 1) {
+      const sj = samples[j]!;
+      if (sj.arcLength < entryArc || sj.arcLength > cornerExitArc) continue;
+      if (
+        sj.guardrailLeftHeight < DANGER_GUARDRAIL_VISUAL_THRESHOLD ||
+        sj.guardrailRightHeight < DANGER_GUARDRAIL_VISUAL_THRESHOLD
+      ) {
+        hasLowOuterWall = true;
+        break;
+      }
+    }
+    if (hasLowOuterWall) {
+      continue;
+    }
+
+    const minClearWidth = Math.max(2.4, entrySample.width * 0.76);
+    const maxAllowedProtrusion = entrySample.width - minClearWidth;
+    if (maxAllowedProtrusion < 0.42) continue;
+
+    const maxProtrusionM = Number(
+      Math.min(0.68, Math.max(0.45, Math.min(entrySample.width * 0.17, maxAllowedProtrusion))).toFixed(3),
+    );
+    const remainingWidthM = Number((entrySample.width - maxProtrusionM).toFixed(3));
+    const turnDirection: 'left' | 'right' = innerSideSign === 1 ? 'left' : 'right';
+
+    seq += 1;
+    wedges.push({
+      id: `wedge-${seq}`,
+      cornerT: Number(peakSample.t.toFixed(4)),
+      entryT: Number(entryT.toFixed(4)),
+      turnDirection,
+      innerSideSign,
+      turnAngleDeg: Number(peak.absYaw.toFixed(1)),
+      lengthM: 3.8,
+      maxProtrusionM,
+      heightM: STANDARD_GUARDRAIL_HEIGHT,
+      remainingWidthM,
+    });
+  }
+
+  return wedges;
+}
+
+function buildCornerEntryWedgePrism(
+  sampled: SampledTrackData,
+  wedge: CornerEntryWedgeSpec,
+  mode: 'visual' | 'physics' = 'visual',
+): { vertices: Float32Array; indices: Uint32Array; uvs: Float32Array } {
+  const halfLenT =
+    sampled.totalLength > 0 ? (wedge.lengthM * 0.5) / sampled.totalLength : 0.01;
+  const tStart = Math.max(0.02, Math.min(0.96, wedge.entryT - halfLenT));
+  const tPeak = Math.max(0.02, Math.min(0.97, wedge.entryT + halfLenT * 0.55));
+  const tEnd = Math.max(0.02, Math.min(0.98, wedge.entryT + halfLenT));
+
+  const sStart = samplePointAtT(sampled, tStart);
+  const sPeak = samplePointAtT(sampled, tPeak);
+  const sEnd = samplePointAtT(sampled, tEnd);
+
+  // Extrude strictly along world Y (0, 1, 0) so every side wall has normal.y === 0 (zero ski-jump launches)
+  const makeBasePoint = (
+    s: TrackSamplePoint,
+    lateralOffset: number,
+  ): readonly [number, number, number] => [
+    s.position[0] + s.right[0] * lateralOffset,
+    s.position[1] + s.right[1] * lateralOffset,
+    s.position[2] + s.right[2] * lateralOffset,
+  ];
+
+  const bStart = makeBasePoint(sStart, wedge.innerSideSign * (sStart.width * 0.5 + 0.06));
+  const bPeak = makeBasePoint(sPeak, wedge.innerSideSign * (sPeak.width * 0.5 - wedge.maxProtrusionM));
+  const bEnd = makeBasePoint(sEnd, wedge.innerSideSign * (sEnd.width * 0.5 + 0.06));
+
+  const makeEdgePair = (
+    base: readonly [number, number, number],
+    botY: number,
+    topY: number,
+  ) => ({
+    bot: [base[0], botY, base[2]] as const,
+    top: [base[0], topY, base[2]] as const,
+  });
+
+  const minBaseY = Math.min(bStart[1], bPeak[1], bEnd[1]);
+  const maxBaseY = Math.max(bStart[1], bPeak[1], bEnd[1]);
+  const physicsBotY = minBaseY - 0.15;
+  const physicsTopY = maxBaseY + Math.max(wedge.heightM, 0.8);
+
+  const pStart =
+    mode === 'physics'
+      ? makeEdgePair(bStart, physicsBotY, physicsTopY)
+      : makeEdgePair(bStart, bStart[1] - 0.08, bStart[1] + wedge.heightM);
+  const pPeak =
+    mode === 'physics'
+      ? makeEdgePair(bPeak, physicsBotY, physicsTopY)
+      : makeEdgePair(bPeak, bPeak[1] - 0.08, bPeak[1] + wedge.heightM);
+  const pEnd =
+    mode === 'physics'
+      ? makeEdgePair(bEnd, physicsBotY, physicsTopY)
+      : makeEdgePair(bEnd, bEnd[1] - 0.08, bEnd[1] + wedge.heightM);
+
+  const pts = [pStart.bot, pPeak.bot, pEnd.bot, pStart.top, pPeak.top, pEnd.top] as const;
+  const vertices = new Float32Array(6 * 3);
+  let cx = 0;
+  let cy = 0;
+  let cz = 0;
+  for (let i = 0; i < 6; i += 1) {
+    const p = pts[i]!;
+    vertices[i * 3] = p[0];
+    vertices[i * 3 + 1] = p[1];
+    vertices[i * 3 + 2] = p[2];
+    cx += p[0] / 6;
+    cy += p[1] / 6;
+    cz += p[2] / 6;
+  }
+
+  const uvs = new Float32Array([
+    0, 0,
+    1.2, 0,
+    2, 0,
+    0, 1,
+    1.2, 1,
+    2, 1,
+  ]);
+
+  const rawTris: ReadonlyArray<readonly [number, number, number]> = [
+    [3, 4, 5],
+    [0, 1, 2],
+    [0, 1, 4],
+    [0, 4, 3],
+    [1, 2, 5],
+    [1, 5, 4],
+    [2, 0, 3],
+    [2, 3, 5],
+  ];
+  const indices = new Uint32Array(rawTris.length * 3);
+  const vA = new THREE.Vector3();
+  const vB = new THREE.Vector3();
+  const vC = new THREE.Vector3();
+  const e1 = new THREE.Vector3();
+  const e2 = new THREE.Vector3();
+  const nrm = new THREE.Vector3();
+  const outDir = new THREE.Vector3();
+
+  let ptr = 0;
+  for (const [i0, i1, i2] of rawTris) {
+    vA.set(vertices[i0 * 3]!, vertices[i0 * 3 + 1]!, vertices[i0 * 3 + 2]!);
+    vB.set(vertices[i1 * 3]!, vertices[i1 * 3 + 1]!, vertices[i1 * 3 + 2]!);
+    vC.set(vertices[i2 * 3]!, vertices[i2 * 3 + 1]!, vertices[i2 * 3 + 2]!);
+    e1.subVectors(vB, vA);
+    e2.subVectors(vC, vA);
+    nrm.crossVectors(e1, e2);
+    outDir.set((vA.x + vB.x + vC.x) / 3 - cx, (vA.y + vB.y + vC.y) / 3 - cy, (vA.z + vB.z + vC.z) / 3 - cz);
+    if (nrm.dot(outDir) >= 0) {
+      indices[ptr++] = i0;
+      indices[ptr++] = i1;
+      indices[ptr++] = i2;
+    } else {
+      indices[ptr++] = i0;
+      indices[ptr++] = i2;
+      indices[ptr++] = i1;
+    }
+  }
+
+  return { vertices, indices, uvs };
+}
+
+function createCornerWedgeTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') {
+    return null;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return null;
+  }
+
+  ctx.fillStyle = '#F8FAFC';
+  ctx.fillRect(0, 0, 256, 128);
+
+  ctx.fillStyle = '#DC2626';
+  for (let x = -128; x < 384; x += 64) {
+    ctx.beginPath();
+    ctx.moveTo(x, 128);
+    ctx.lineTo(x + 32, 128);
+    ctx.lineTo(x + 96, 0);
+    ctx.lineTo(x + 64, 0);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  ctx.fillStyle = '#F59E0B';
+  ctx.fillRect(0, 0, 256, 14);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 function buildTrackSurfaceVerticesAndIndices(
@@ -634,6 +932,37 @@ export function buildTrackVisuals(
     new THREE.Mesh(kerbGeo, kerbMat),
     new THREE.Mesh(guardrailGeo, railMat),
   );
+
+  // 1b. Sharp-Corner Racing-Line Entry Wedges (Apex Assist)
+  const cornerWedges = detectSharpCornerEntryWedges(sampled, blueprint.obstacles);
+  if (cornerWedges.length > 0) {
+    const wedgeTex = createCornerWedgeTexture();
+    if (wedgeTex) {
+      textures.push(wedgeTex);
+    }
+    const wedgeMat = regMat(
+      new THREE.MeshStandardMaterial({
+        color: wedgeTex ? '#FFFFFF' : '#DC2626',
+        map: wedgeTex,
+        roughness: 0.42,
+        metalness: 0.12,
+      }),
+    );
+    const wedgeGroup = new THREE.Group();
+    wedgeGroup.name = 'corner-entry-wedges';
+    for (const wedge of cornerWedges) {
+      const prism = buildCornerEntryWedgePrism(sampled, wedge);
+      const geo = regGeo(new THREE.BufferGeometry());
+      geo.setAttribute('position', new THREE.BufferAttribute(prism.vertices, 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(prism.uvs, 2));
+      geo.setIndex(Array.from(prism.indices));
+      geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(geo, wedgeMat);
+      mesh.name = `corner-entry-wedge-${wedge.id}`;
+      wedgeGroup.add(mesh);
+    }
+    group.add(wedgeGroup);
+  }
 
   // 2. Start/Finish archway + checkered line
   const sf = sampled.startFinishGate;
@@ -1133,6 +1462,19 @@ export function buildTrackPhysics(
     sweepers,
     rumbles,
   );
+
+  // 5. Sharp-Corner Racing-Line Entry Wedge colliders (placed last to preserve base track collider ordering)
+  const cornerWedges = detectSharpCornerEntryWedges(sampled, blueprint.obstacles);
+  for (const wedge of cornerWedges) {
+    const prism = buildCornerEntryWedgePrism(sampled, wedge, 'physics');
+    const wedgeDesc =
+      RAPIER.ColliderDesc.convexHull(prism.vertices) ??
+      RAPIER.ColliderDesc.trimesh(prism.vertices, prism.indices);
+    wedgeDesc
+      .setFriction(0.012)
+      .setRestitution(0.03);
+    world.createCollider(wedgeDesc, trackBody);
+  }
 
   const oobFloorY = sampled.bounds.min[1] - 4.5;
 

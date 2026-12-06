@@ -2,13 +2,16 @@
 import { describe, expect, it } from 'vitest';
 import {
   createCameraDirector,
+  DEFAULT_CAMERA_DIRECTOR_CONFIG,
   findTop5TightDuel,
   getBroadcastPovBadge,
   MIN_CAMERA_DWELL_MS,
   type CameraDirectorInput,
 } from '../cameraDirector';
 import { createCameraManager } from '../cameraManager';
+import { CAMERA_DIRECTOR_TUNING } from '../physicsTuning';
 import type { MarbleLeaderboardEntry, RaceTelemetrySnapshot } from '../raceController';
+import type { ReplayFrame } from '../replayBuffer';
 import { sampleTrackBlueprint } from '../trackSpline';
 import { getTrackForRound } from '../tracks';
 
@@ -436,5 +439,306 @@ describe('Sprint 11 — AI Broadcast Camera Director', () => {
     expect(loneSurvivorFinish.broadcastBadge).toBe('FINISH CAM');
     expect(loneSurvivorFinish.targetRacerCode).toBe('IDN');
     expect(loneSurvivorFinish.shouldTriggerReplay).toBe(false);
+  });
+
+  it('triggers Incident Replay ONLY for DNF OOB, Yellow Flag, and Red Flag, never normal collisions', () => {
+    const director = createCameraDirector();
+    director.evaluate(makeInput({ nowSec: 20, raceClockSec: 15 }));
+
+    // Normal marble-to-marble collision must NOT trigger Incident Replay
+    const collisionDecision = director.evaluate(
+      makeInput({
+        nowSec: 22,
+        raceClockSec: 17,
+        hasPendingIncident: true,
+        replayAvailable: true,
+        activeIncident: {
+          kind: 'collision',
+          primaryCode: 'JPN',
+          secondaryCodes: ['BRA'],
+          position: [2, 3, 4],
+          lap: 3,
+          startedAtSec: 17,
+        },
+      }),
+    );
+    expect(collisionDecision.shouldTriggerReplay).toBe(false);
+    expect(collisionDecision.pov).toBe('follow_leader');
+
+    // stuck_timeout DNF must NOT trigger Incident Replay either (only OOB DNF, Yellow Flag, Red Flag)
+    const stuckDnfDecision = director.evaluate(
+      makeInput({
+        nowSec: 23,
+        raceClockSec: 18,
+        hasPendingIncident: true,
+        replayAvailable: true,
+        activeIncident: {
+          kind: 'dnf_stuck',
+          primaryCode: 'AUS',
+          secondaryCodes: [],
+          position: [2, 3, 4],
+          lap: 3,
+          startedAtSec: 18,
+        },
+      }),
+    );
+    expect(stuckDnfDecision.shouldTriggerReplay).toBe(false);
+
+    // Out-of-Bounds DNF DOES trigger Incident Replay
+    const oobDecision = director.evaluate(
+      makeInput({
+        nowSec: 24,
+        raceClockSec: 19,
+        hasPendingIncident: true,
+        replayAvailable: true,
+        activeIncident: {
+          kind: 'dnf_oob',
+          primaryCode: 'BRA',
+          secondaryCodes: [],
+          position: [0, -12, 0],
+          lap: 3,
+          startedAtSec: 19,
+        },
+      }),
+    );
+    expect(oobDecision.shouldTriggerReplay).toBe(true);
+    expect(oobDecision.pov).toBe('incident_replay');
+  });
+
+  it('enforces 25-30s Global Replay Cooldown after replay ends, allows Red Flag bypass, and disables replay on Lap 10', () => {
+    expect(DEFAULT_CAMERA_DIRECTOR_CONFIG.incidentReplayCooldownSec).toBeGreaterThanOrEqual(25);
+    expect(DEFAULT_CAMERA_DIRECTOR_CONFIG.incidentReplayCooldownSec).toBeLessThanOrEqual(30);
+    expect(CAMERA_DIRECTOR_TUNING.incidentReplayDurationSec).toBeGreaterThanOrEqual(3.5);
+    expect(CAMERA_DIRECTOR_TUNING.incidentReplayDurationSec).toBeLessThanOrEqual(4.0);
+
+    const director = createCameraDirector();
+    director.evaluate(makeInput({ nowSec: 20, raceClockSec: 15 }));
+
+    // Trigger first Yellow Flag replay at t=21
+    const first = director.evaluate(
+      makeInput({
+        nowSec: 21,
+        raceClockSec: 16,
+        hasPendingIncident: true,
+        replayAvailable: true,
+        activeIncident: {
+          kind: 'yellow_flag',
+          primaryCode: 'BRA',
+          secondaryCodes: [],
+          position: [1, 2, 3],
+          lap: 3,
+          startedAtSec: 16,
+        },
+      }),
+    );
+    expect(first.shouldTriggerReplay).toBe(true);
+
+    // Replay plays and ends at t=24.8 -> cooldown starts AFTER replay ends (+28s -> until 52.8)
+    director.evaluate(
+      makeInput({
+        nowSec: 23,
+        raceClockSec: 18,
+        isReplayActive: true,
+      }),
+    );
+    director.evaluate(
+      makeInput({
+        nowSec: 24.8,
+        raceClockSec: 19.8,
+        isReplayActive: false,
+      }),
+    );
+
+    // At t=40 (15.2s after replay finished < 28s cooldown) -> second DNF OOB replay is BLOCKED
+    const blocked = director.evaluate(
+      makeInput({
+        nowSec: 40,
+        raceClockSec: 35,
+        hasPendingIncident: true,
+        replayAvailable: true,
+        activeIncident: {
+          kind: 'dnf_oob',
+          primaryCode: 'AUS',
+          secondaryCodes: [],
+          position: [0, -10, 0],
+          lap: 5,
+          startedAtSec: 35,
+        },
+      }),
+    );
+    expect(blocked.shouldTriggerReplay).toBe(false);
+    expect(blocked.pov).not.toBe('incident_replay');
+
+    // Red Flag bypasses active cooldown
+    const redFlagBypass = director.evaluate(
+      makeInput({
+        nowSec: 42,
+        raceClockSec: 37,
+        phase: 'RED_FLAGGED',
+        flagStatus: 'RED',
+        hasPendingIncident: true,
+        replayAvailable: true,
+        activeIncident: {
+          kind: 'red_flag',
+          primaryCode: 'IDN',
+          secondaryCodes: [],
+          position: [2, 3, 4],
+          lap: 5,
+          startedAtSec: 37,
+        },
+      }),
+    );
+    expect(redFlagBypass.shouldTriggerReplay).toBe(true);
+    expect(redFlagBypass.pov).toBe('incident_replay');
+
+    // On Lap 10 (Final Lap), replay is 100% disabled even if cooldown expired and Yellow Flag fires
+    const lap10Director = createCameraDirector();
+    lap10Director.evaluate(makeInput({ nowSec: 20, raceClockSec: 15 }));
+    const lap10Blocked = lap10Director.evaluate(
+      makeInput({
+        nowSec: 95,
+        raceClockSec: 90,
+        leaderCompletedLaps: 9,
+        totalLaps: 10,
+        leaderSampleT: 0.35,
+        hasPendingIncident: true,
+        replayAvailable: true,
+        activeIncident: {
+          kind: 'yellow_flag',
+          primaryCode: 'BRA',
+          secondaryCodes: [],
+          position: [1, 2, 3],
+          lap: 10,
+          startedAtSec: 90,
+        },
+      }),
+    );
+    expect(lap10Blocked.shouldTriggerReplay).toBe(false);
+    expect(lap10Blocked.pov).toBe('follow_leader');
+    expect(lap10Blocked.reason).toBe('final_lap_lock');
+  });
+
+  it('caps CameraManager incident replay duration to 3.5-4.0s and drops normal collisions', () => {
+    const track = getTrackForRound(1);
+    const sampled = sampleTrackBlueprint(track);
+    const camMgr = createCameraManager({
+      blueprint: track,
+      sampled,
+      width: 1280,
+      height: 720,
+      autoReplayOnIncident: true,
+      enableAutoDirector: true,
+    });
+
+    const baseSnap: RaceTelemetrySnapshot = {
+      phase: 'RACING_10_LAPS',
+      flagStatus: 'GREEN',
+      raceClockSec: 15,
+      phaseClockSec: 15,
+      countdownSec: 0,
+      totalLaps: 10,
+      leaderCompletedLaps: 2,
+      loopLengthM: 180,
+      weatherState: {
+        weather: 'clear',
+        trackFriction: 0.018,
+        windAccelX: 0,
+        windAccelZ: 0,
+        gustIntensity: 0,
+        stormSeverity: 0,
+        extremeStormDurationSec: 0,
+        shouldTriggerRedFlag: false,
+      },
+      conveyorStopped: false,
+      startGateOpen: true,
+      qualifyingGrid: ['IDN', 'JPN'],
+      leaderboard: [makeEntry('IDN', 1, 0), makeEntry('JPN', 2, 0.85)],
+      fastestLapCode: 'IDN',
+      fastestLapMs: 14000,
+      emergencyMarble: {
+        active: false,
+        targetCode: null,
+        position: null,
+        quaternion: null,
+        respawnCount: 0,
+      },
+      redFlagReason: null,
+      activeStuckCodes: [],
+      result: null,
+      calculatedPoints: null,
+    };
+
+    const pos = sampled.samples[20]!.position;
+    for (let i = 0; i < 120; i += 1) {
+      const frame: ReplayFrame = {
+        simTimeSec: 10 + i * 0.05,
+        marbles: {
+          IDN: { position: pos, quaternion: [0, 0, 0, 1], visible: true, speed: 12 },
+          JPN: { position: pos, quaternion: [0, 0, 0, 1], visible: true, speed: 12 },
+        },
+        emergency: { active: false, position: null, quaternion: null },
+        startGate: { position: [0, 0, 0], quaternion: [0, 0, 0, 1] },
+      };
+      camMgr.recordFrame(frame);
+    }
+
+    const transforms = [
+      {
+        code: 'IDN',
+        position: pos,
+        quaternion: [0, 0, 0, 1] as const,
+        velocity: [0, 0, 10] as const,
+        sampleT: 0.25,
+        status: 'racing' as const,
+        isStuck: false,
+      },
+    ];
+
+    // Normal collision is ignored
+    camMgr.notifyIncident({
+      kind: 'collision',
+      primaryCode: 'IDN',
+      secondaryCodes: ['JPN'],
+      position: pos,
+      lap: 3,
+      startedAtSec: 15,
+    });
+    const afterCollision = camMgr.update({
+      dt: 0.1,
+      wallNowMs: 1000,
+      snapshot: baseSnap,
+      transforms,
+    });
+    expect(afterCollision.isReplayActive).toBe(false);
+
+    // DNF OOB starts concise 3.75s replay
+    camMgr.notifyIncident({
+      kind: 'dnf_oob',
+      primaryCode: 'JPN',
+      secondaryCodes: [],
+      position: pos,
+      lap: 3,
+      startedAtSec: 15.5,
+    });
+    const replayStart = camMgr.update({
+      dt: 0.1,
+      wallNowMs: 1100,
+      snapshot: baseSnap,
+      transforms,
+    });
+    expect(replayStart.isReplayActive).toBe(true);
+
+    // Advance 3.8s -> replay must have ended within 3.5-4.0s
+    let wallMs = 1100;
+    for (let step = 0; step < 38; step += 1) {
+      wallMs += 100;
+      camMgr.update({
+        dt: 0.1,
+        wallNowMs: wallMs,
+        snapshot: baseSnap,
+        transforms,
+      });
+    }
+    expect(camMgr.getFocusContext().isReplayActive).toBe(false);
   });
 });

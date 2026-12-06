@@ -309,23 +309,125 @@ export function createMarbleMesh(
   };
 }
 
+export const EMERGENCY_MARBLE_COLORS = ['#09090B', '#FFFFFF'] as const;
+
+function drawEmergencyBwCheckeredPattern(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+): void {
+  ctx.fillStyle = EMERGENCY_MARBLE_COLORS[1];
+  ctx.fillRect(0, 0, w, h);
+
+  // Polar jet-black safety-car racing caps with crisp white pinstripes
+  const bandTop = Math.round(h * 0.19);
+  const bandBot = Math.round(h * 0.81);
+  ctx.fillStyle = EMERGENCY_MARBLE_COLORS[0];
+  ctx.fillRect(0, 0, w, bandTop);
+  ctx.fillRect(0, bandBot, w, h - bandBot);
+
+  ctx.fillStyle = EMERGENCY_MARBLE_COLORS[1];
+  ctx.fillRect(0, Math.round(bandTop * 0.55), w, 6);
+  ctx.fillRect(0, bandBot + Math.round((h - bandBot) * 0.45) - 3, w, 6);
+
+  // High-contrast Black & White checkered safety-car equatorial grid
+  const cols = 12;
+  const rows = 4;
+  const cellW = w / cols;
+  const cellH = (bandBot - bandTop) / rows;
+  for (let r = 0; r < rows; r += 1) {
+    for (let c = 0; c < cols; c += 1) {
+      ctx.fillStyle =
+        (r + c) % 2 === 0 ? EMERGENCY_MARBLE_COLORS[0] : EMERGENCY_MARBLE_COLORS[1];
+      ctx.fillRect(c * cellW, bandTop + r * cellH, cellW + 0.5, cellH + 0.5);
+    }
+  }
+}
+
+function getOrCreateEmergencyBwCanvasEntry(): FlagCanvasCacheEntry | null {
+  if (typeof document === 'undefined') {
+    return null;
+  }
+  const cacheKey = 'emr:bw-checkered';
+  const existing = flagCanvasCache.get(cacheKey);
+  if (existing) {
+    return existing;
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = FLAG_CANVAS_W;
+  canvas.height = FLAG_CANVAS_H;
+
+  let ctx: CanvasRenderingContext2D | null = null;
+  try {
+    ctx = canvas.getContext('2d');
+  } catch {
+    return null;
+  }
+  if (!ctx) {
+    return null;
+  }
+
+  drawEmergencyBwCheckeredPattern(ctx, canvas.width, canvas.height);
+
+  const entry: FlagCanvasCacheEntry = {
+    canvas,
+    flagLoaded: false,
+    loading: false,
+    textures: new Set(),
+    loadPromises: [],
+  };
+  flagCanvasCache.set(cacheKey, entry);
+  return entry;
+}
+
 /**
- * Creates a high-visibility yellow/black hazard Emergency Marble mesh.
+ * Creates a high-contrast Black & White checkered Safety-Car Emergency Marble mesh.
  */
 export function createEmergencyMarbleMesh(
   radius = MARBLE_RADIUS * EMERGENCY_MARBLE_TUNING.radiusMultiplier,
 ): BuiltMarbleMesh {
-  const built = createMarbleMesh(
-    {
-      code: 'EMR',
-      flagColors: ['#FACC15', '#18181B', '#F59E0B'],
-      marblePattern: 'tri',
+  const geometry = new THREE.SphereGeometry(radius, 32, 24);
+  const entry = getOrCreateEmergencyBwCanvasEntry();
+  let texture: THREE.CanvasTexture | null = null;
+
+  if (entry) {
+    texture = new THREE.CanvasTexture(entry.canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.wrapT = THREE.ClampToEdgeWrapping;
+    entry.textures.add(texture);
+  }
+
+  const material = new THREE.MeshPhysicalMaterial({
+    color: texture ? '#FFFFFF' : EMERGENCY_MARBLE_COLORS[0],
+    map: texture,
+    roughness: 0.14,
+    metalness: 0.05,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.06,
+  });
+
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.name = 'marble-emergency';
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+
+  let meshDisposed = false;
+
+  return {
+    mesh,
+    dispose() {
+      if (meshDisposed) return;
+      meshDisposed = true;
+      geometry.dispose();
+      material.dispose();
+      if (texture) {
+        entry?.textures.delete(texture);
+        texture.dispose();
+      }
     },
-    radius,
-    { skipFlagSvg: true },
-  );
-  built.mesh.name = 'marble-emergency';
-  return built;
+  };
 }
 
 export function getMarbleTextureCacheStats(): {

@@ -175,10 +175,12 @@ export const CAMERA_DIRECTOR_TUNING = Object.freeze({
   cutawayIntervalSec: 14.0,
   /** Hold duration (seconds) for grandstand/drone cutaway shots. */
   cutawayHoldSec: 5.8,
-  /** Cooldown (seconds) between automatic incident replay interruptions. */
-  incidentReplayCooldownSec: 10.0,
-  /** Cooldown (seconds) for direct CameraManager auto-replay fallback. */
-  autoReplayCooldownSec: 12.0,
+  /** Cooldown (seconds) between automatic incident replay interruptions (28s strict). */
+  incidentReplayCooldownSec: 28.0,
+  /** Cooldown (seconds) for direct CameraManager auto-replay fallback (28s strict). */
+  autoReplayCooldownSec: 28.0,
+  /** Wall-clock duration (seconds) for concise incident replay clips (3.5-4.0s). */
+  incidentReplayDurationSec: 3.75,
   /** Playback speed multiplier during Instant Replay. */
   replayPlaybackSpeed: 0.6,
   /** Minimum dwell time (seconds) on a trackside camera mount before switching. */
@@ -235,14 +237,14 @@ export const RACE_PACING_TUNING = Object.freeze({
   qualifyingTimeoutSec: 70.0,
   /** Grace window (seconds) after first qualifier finishes 1 lap. */
   qualifyingFinishGraceSec: 18.0,
-  /** Per-runner timeout (seconds) during Solo 1-by-1 Qualifying. */
+  /** Per-runner timeout (seconds) — deprecated; qualifying DNF uses OOB or real >=5s stall only. */
   soloQualifyingTimeoutSec: 24.0,
   /** Short handover delay (seconds) between consecutive Solo Qualifying runners. */
   soloQualifyingTransitionSec: 0.45,
   /** Grace period (seconds) before Solo Qualifying stuck checks begin. */
   soloQualifyingStuckGraceSec: 2.0,
   /** Continuous stall duration (seconds) before Solo Qualifying marks a runner DNF. */
-  soloQualifyingStuckConfirmSec: 4.5,
+  soloQualifyingStuckConfirmSec: 5.0,
   /** Normalized spline coordinate for the downhill finish gate before the conveyor funnel. */
   downhillFinishGateT: 0.96,
   /** Grace window (seconds) after race leader crosses the finish line. */
@@ -313,6 +315,15 @@ export function validatePhysicsTuning(): {
   }
   if (!(CAMERA_DIRECTOR_TUNING.duelHoldMinSec < CAMERA_DIRECTOR_TUNING.duelHoldMaxSec)) {
     issues.push('CAMERA_DIRECTOR_TUNING.duelHoldMinSec must be < duelHoldMaxSec.');
+  }
+  if (CAMERA_DIRECTOR_TUNING.incidentReplayCooldownSec < 25) {
+    issues.push('CAMERA_DIRECTOR_TUNING.incidentReplayCooldownSec must be >= 25.');
+  }
+  if (
+    CAMERA_DIRECTOR_TUNING.incidentReplayDurationSec < 3.5 ||
+    CAMERA_DIRECTOR_TUNING.incidentReplayDurationSec > 4.0
+  ) {
+    issues.push('CAMERA_DIRECTOR_TUNING.incidentReplayDurationSec must be within 3.5..4.0 seconds.');
   }
   if (!(VISUAL_FX_TUNING.sparkPoolSize > 0)) {
     issues.push('VISUAL_FX_TUNING.sparkPoolSize must be positive.');

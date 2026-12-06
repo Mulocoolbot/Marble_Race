@@ -786,4 +786,155 @@ describe('Sprint 7 — Weather System, Qualifying, Yellow Flag, Emergency Marble
       ctrl.dispose();
     }
   });
+
+  it('never falsely DNFs a qualifying marble rolling > 35 seconds, and only DNFs if genuinely stalled >= 5s', () => {
+    const track = getTrackForRound(1);
+    const ctrl = createRaceSimulationController(RAPIER, {
+      blueprint: track,
+      participantCodes: ['IDN', 'JPN'],
+      gridCountdownSec: 3.0,
+      stuckSpeedThreshold: 0.4,
+      seed: 'qual-no-false-dnf-35s',
+    });
+
+    try {
+      ctrl.startQualifying();
+      const runner0 = ctrl.getSnapshot().qualifyingState!.currentRunnerCode!;
+      const runner1 = ['IDN', 'JPN'].find((c) => c !== runner0)!;
+
+      // Open gate
+      stepSeconds(ctrl, 0.35);
+      expect(ctrl.getSnapshot().startGateOpen).toBe(true);
+
+      // Keep runner0 actively moving slowly along Sector 1 for 38 simulated seconds (> 23s old timeout!)
+      const sp5 = ctrl.sampled.samples[5]!;
+      const sp18 = ctrl.sampled.samples[18]!;
+      for (let sec = 0; sec < 38; sec += 1) {
+        const useB = sec % 2 === 1;
+        const sp = useB ? sp18 : sp5;
+        ctrl.forcePositionForTest?.(
+          runner0,
+          [sp.position[0], sp.position[1] + 0.25, sp.position[2]],
+          [sp.tangent[0] * 3.0, sp.tangent[1] * 3.0, sp.tangent[2] * 3.0],
+        );
+        stepSeconds(ctrl, 1.0);
+      }
+
+      // Runner 0 MUST still be actively qualifying (not falsely DNF'd after 38s!)
+      const midSnap = ctrl.getSnapshot();
+      const entry0 = midSnap.qualifyingState!.entries.find((e) => e.code === runner0)!;
+      expect(entry0.status).toBe('running');
+
+      // Now finish runner0 cleanly across checkpoints + downhill finish gate
+      const sf = ctrl.sampled.startFinishGate;
+      ctrl.forcePositionForTest?.(
+        runner0,
+        [sf.position[0] - sf.tangent[0] * 0.35, sf.position[1] + 0.25, sf.position[2] - sf.tangent[2] * 0.35],
+        [sf.tangent[0] * 16, sf.tangent[1] * 16, sf.tangent[2] * 16],
+      );
+      stepSeconds(ctrl, 0.12);
+      const df = ctrl.getDownhillFinishGate();
+      for (const gate of [...ctrl.sampled.checkpoints, df]) {
+        ctrl.forcePositionForTest?.(
+          runner0,
+          [gate.position[0] - gate.tangent[0] * 0.35, gate.position[1] + 0.25, gate.position[2] - gate.tangent[2] * 0.35],
+          [gate.tangent[0] * 16, gate.tangent[1] * 16, gate.tangent[2] * 16],
+        );
+        stepSeconds(ctrl, 0.12);
+      }
+
+      const afterFinishSnap = ctrl.getSnapshot();
+      const finished0 = afterFinishSnap.qualifyingState!.entries.find((e) => e.code === runner0)!;
+      expect(finished0.status).toBe('finished');
+      expect(finished0.qualifyingTimeMs).toBeGreaterThan(35_000);
+
+      // Runner 1 starts: stall it continuously for >= 5s -> genuine stuck DNF
+      stepSeconds(ctrl, 2.3);
+      const sp22 = ctrl.sampled.samples[22]!;
+      const stallPos: Vec3Tuple = [
+        sp22.position[0] + sp22.up[0] * 0.23,
+        sp22.position[1] + sp22.up[1] * 0.23,
+        sp22.position[2] + sp22.up[2] * 0.23,
+      ];
+      for (let i = 0; i < 330; i += 1) {
+        if (ctrl.getPhase() !== 'QUALIFYING_SPRINT') break;
+        ctrl.forcePositionForTest?.(runner1, stallPos, [0, 0, 0]);
+        ctrl.step(PHYSICS_DT);
+      }
+      expect(ctrl.getPhase()).toBe('GRID_READY');
+      // Runner 0 qualified P1, stalled Runner 1 placed behind in P2
+      expect(ctrl.getSnapshot().qualifyingGrid).toEqual([runner0, runner1]);
+    } finally {
+      ctrl.dispose();
+    }
+  });
+
+  it('launches next qualifying marble immediately when active runner crosses Sector 2 or DNFs before Sector 2', () => {
+    const track = getTrackForRound(1);
+    const ctrl = createRaceSimulationController(RAPIER, {
+      blueprint: track,
+      participantCodes: ['IDN', 'JPN', 'AUS'],
+      gridCountdownSec: 0.1,
+      seed: 'qual-sector2-stagger',
+    });
+
+    try {
+      ctrl.startQualifying();
+      stepSeconds(ctrl, 0.35);
+
+      const q0 = ctrl.getSnapshot().qualifyingState!;
+      const code0 = q0.activeRunnerCodes?.[0] ?? q0.currentRunnerCode!;
+      expect(ctrl.getMarbleTransforms()).toHaveLength(1);
+
+      // Cross Start/Finish and Sector 1 -> still only 1 marble on track
+      const sf = ctrl.sampled.startFinishGate;
+      const cp1 = ctrl.sampled.checkpoints[0]!;
+      const cp2 = ctrl.sampled.checkpoints[1]!; // Sector 2
+
+      for (const gate of [sf, cp1]) {
+        ctrl.forcePositionForTest?.(
+          code0,
+          [gate.position[0] - gate.tangent[0] * 0.35, gate.position[1] + 0.25, gate.position[2] - gate.tangent[2] * 0.35],
+          [gate.tangent[0] * 16, gate.tangent[1] * 16, gate.tangent[2] * 16],
+        );
+        stepSeconds(ctrl, 0.12);
+      }
+      expect(ctrl.getMarbleTransforms()).toHaveLength(1);
+
+      // Cross Sector 2 -> runner 1 immediately spawns while runner 0 is STILL active!
+      ctrl.forcePositionForTest?.(
+        code0,
+        [cp2.position[0] - cp2.tangent[0] * 0.35, cp2.position[1] + 0.25, cp2.position[2] - cp2.tangent[2] * 0.35],
+        [cp2.tangent[0] * 16, cp2.tangent[1] * 16, cp2.tangent[2] * 16],
+      );
+      stepSeconds(ctrl, 0.12);
+
+      const staggeredSnap = ctrl.getSnapshot().qualifyingState!;
+      expect(staggeredSnap.activeRunnerCodes).toHaveLength(2);
+      expect(ctrl.getMarbleTransforms()).toHaveLength(2);
+      const code1 = staggeredSnap.activeRunnerCodes!.find((c) => c !== code0)!;
+      expect(code1).toBeTruthy();
+
+      // Release runner 1's start gate & record its independent startTimeMs
+      stepSeconds(ctrl, 0.3);
+      const releasedSnap = ctrl.getSnapshot().qualifyingState!;
+      const entry0 = releasedSnap.entries.find((e) => e.code === code0)!;
+      const entry1 = releasedSnap.entries.find((e) => e.code === code1)!;
+      expect(entry0.startTimeMs).not.toBeNull();
+      expect(entry1.startTimeMs).not.toBeNull();
+      expect(entry1.startTimeMs!).toBeGreaterThan(entry0.startTimeMs!);
+
+      // Runner 1 DNFs before reaching Sector 2 -> runner 2 spawns immediately without waiting
+      ctrl.forcePositionForTest?.(code1, [0, ctrl.sampled.bounds.min[1] - 25, 0]);
+      ctrl.step(PHYSICS_DT);
+
+      const afterDnfSnap = ctrl.getSnapshot().qualifyingState!;
+      const code2 = afterDnfSnap.activeRunnerCodes!.find((c) => c !== code0)!;
+      expect(code2).toBeTruthy();
+      expect(code2).not.toBe(code1);
+      expect(afterDnfSnap.entries.find((e) => e.code === code1)?.status).toBe('dnf');
+    } finally {
+      ctrl.dispose();
+    }
+  });
 });

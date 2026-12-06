@@ -3,6 +3,7 @@ import type { CountryCode } from '../types/tournament';
 import {
   createCameraDirector,
   getBroadcastPovBadge,
+  isReplayEligibleIncident,
   type CameraDirector,
   type DirectorShotReason,
 } from './cameraDirector';
@@ -145,6 +146,7 @@ interface SectorMount {
 }
 
 const REPLAY_PLAYBACK_SPEED = CAMERA_DIRECTOR_TUNING.replayPlaybackSpeed;
+const REPLAY_MAX_DURATION_SEC = CAMERA_DIRECTOR_TUNING.incidentReplayDurationSec;
 const AUTO_REPLAY_COOLDOWN_SEC = CAMERA_DIRECTOR_TUNING.autoReplayCooldownSec;
 const TRACKSIDE_MIN_DWELL_SEC = CAMERA_DIRECTOR_TUNING.tracksideMinDwellSec;
 const SPECTATOR_MIN_DWELL_SEC = CAMERA_DIRECTOR_TUNING.spectatorMinDwellSec;
@@ -325,6 +327,7 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
   let replayCursorSec = 0;
   let replayStartTimeSec = 0;
   let replayEndTimeSec = 0;
+  let replayWallElapsedSec = 0;
   let replayCooldownUntilSec = -999;
   let activeIncident: ActiveIncidentInfo | null = null;
   let latestIncident: ActiveIncidentInfo | null = null;
@@ -364,11 +367,17 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
     snapshot: RaceTelemetrySnapshot,
     transforms: readonly MarbleTransformSnapshot[],
   ): MarbleTransformSnapshot | undefined => {
-    if (snapshot.phase === 'QUALIFYING_SPRINT' && snapshot.qualifyingState?.currentRunnerCode) {
-      const soloTarget = transforms.find(
-        (t) => t.code === snapshot.qualifyingState?.currentRunnerCode,
-      );
-      if (soloTarget) return soloTarget;
+    if (snapshot.phase === 'QUALIFYING_SPRINT') {
+      if (snapshot.qualifyingState?.currentRunnerCode) {
+        const soloTarget = transforms.find(
+          (t) => t.code === snapshot.qualifyingState?.currentRunnerCode,
+        );
+        if (soloTarget) return soloTarget;
+      }
+      const activeQual = transforms.filter((t) => t.status === 'qualifying');
+      if (activeQual.length > 0) {
+        return activeQual.reduce((best, cur) => (cur.sampleT > best.sampleT ? cur : best));
+      }
     }
     for (const entry of snapshot.leaderboard) {
       if (entry.status === 'dnf') continue;
@@ -418,24 +427,34 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
       return false;
     }
     replayFrames = ordered;
-    replayStartTimeSec = ordered[0]!.simTimeSec;
     replayEndTimeSec = ordered[ordered.length - 1]!.simTimeSec;
+    const targetSimSpan = REPLAY_MAX_DURATION_SEC * REPLAY_PLAYBACK_SPEED;
+    replayStartTimeSec = Math.max(ordered[0]!.simTimeSec, replayEndTimeSec - targetSimSpan);
     replayCursorSec = replayStartTimeSec;
+    replayWallElapsedSec = 0;
     activeIncident = incident ?? latestIncident;
     if (mode !== 'incident_replay') {
       previousMode = mode;
     }
     mode = 'incident_replay';
     replayActive = true;
-    sampledReplayFrame = ordered[0]!;
+    sampledReplayFrame = replayBuffer.sampleAtTime(replayCursorSec) ?? ordered[0]!;
     return true;
   };
 
   const endReplaySession = (): void => {
     if (!replayActive) return;
     replayActive = false;
+    replayWallElapsedSec = 0;
     sampledReplayFrame = null;
     replayFrames = [];
+    if (!director) {
+      const nowSec = latestSnapshot?.raceClockSec ?? 0;
+      replayCooldownUntilSec = Math.max(
+        replayCooldownUntilSec,
+        nowSec + AUTO_REPLAY_COOLDOWN_SEC,
+      );
+    }
     if (mode === 'incident_replay') {
       mode = previousMode === 'incident_replay' ? 'follow_leader' : previousMode;
     }
@@ -685,27 +704,34 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
     },
 
     notifyIncident(incident) {
+      if (!isReplayEligibleIncident(incident.kind)) {
+        return;
+      }
+      if (
+        latestSnapshot &&
+        latestSnapshot.phase !== 'RACING_10_LAPS' &&
+        latestSnapshot.phase !== 'RED_FLAGGED'
+      ) {
+        return;
+      }
       latestIncident = incident;
       const nowSec = latestSnapshot?.raceClockSec ?? incident.startedAtSec;
-      const isUrgent =
-        incident.kind === 'yellow_flag' ||
-        incident.kind === 'emergency_marble' ||
-        incident.kind === 'dnf_oob' ||
-        incident.kind === 'dnf_stuck' ||
-        incident.kind === 'red_flag';
+      const isFinalLapNow =
+        latestSnapshot?.phase === 'RACING_10_LAPS' &&
+        (latestSnapshot.totalLaps > 1
+          ? latestSnapshot.leaderCompletedLaps >= latestSnapshot.totalLaps - 1
+          : false);
 
       if (director) {
-        if (isUrgent || incident.kind === 'collision') {
-          pendingIncident = incident;
-        }
+        pendingIncident = incident;
         return;
       }
 
       if (
         autoReplayEnabled &&
         !replayActive &&
-        isUrgent &&
-        nowSec >= replayCooldownUntilSec &&
+        !isFinalLapNow &&
+        (nowSec >= replayCooldownUntilSec || incident.kind === 'red_flag') &&
         replayBuffer.getDurationSec() >= 1.2
       ) {
         const started = startReplaySession(incident);
@@ -734,8 +760,12 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
       const leaderPos = leader?.position ?? sampled.startFinishGate.position;
 
       if (replayActive && replayFrames.length > 0) {
+        replayWallElapsedSec += dt;
         replayCursorSec += dt * REPLAY_PLAYBACK_SPEED;
-        if (replayCursorSec >= replayEndTimeSec) {
+        if (
+          replayCursorSec >= replayEndTimeSec ||
+          replayWallElapsedSec >= REPLAY_MAX_DURATION_SEC
+        ) {
           endReplaySession();
         } else {
           sampledReplayFrame = replayBuffer.sampleAtTime(replayCursorSec);
@@ -781,13 +811,22 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
             selectedRacerCode = decision.targetRacerCode;
             mode = 'trackside';
           }
-        } else if (!replayActive) {
-          if (pendingIncident && snapshot.phase === 'RACING_10_LAPS' && !decision.shouldTriggerReplay) {
-            pendingIncident = null;
+        } else {
+          if (replayActive && decision.pov !== 'incident_replay') {
+            endReplaySession();
           }
-          mode = decision.pov;
-          previousMode = decision.pov;
-          selectedRacerCode = decision.targetRacerCode;
+          if (!replayActive) {
+            if (
+              pendingIncident &&
+              !decision.shouldTriggerReplay &&
+              (snapshot.phase === 'RACING_10_LAPS' || snapshot.phase === 'RED_FLAGGED')
+            ) {
+              pendingIncident = null;
+            }
+            mode = decision.pov;
+            previousMode = decision.pov;
+            selectedRacerCode = decision.targetRacerCode;
+          }
         }
       }
 
@@ -1092,6 +1131,7 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
     clearReplayBuffer() {
       replayBuffer.clear();
       endReplaySession();
+      replayWallElapsedSec = 0;
       replayFrames = [];
       visibleRacerCodes = [];
       replayCooldownUntilSec = -999;

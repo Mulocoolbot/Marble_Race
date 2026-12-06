@@ -32,7 +32,6 @@ import {
   type BuiltMarbleMesh,
 } from './marbleFactory';
 import { advanceMarbleRollQuaternion } from './marbleRolling';
-import { YELLOW_FLAG_TUNING } from './physicsTuning';
 import {
   createRaceSimulationController,
   type RacePhase,
@@ -348,6 +347,8 @@ export async function createLiveRaceEngine(
   emergencyVisual.mesh.visible = false;
   scene.add(emergencyVisual.mesh);
 
+  let hudDirty = true;
+
   const audioEngine = createRaceAudioEngine({
     initialMuted: options.initialAudioSettings?.masterMuted,
     initialVolumes: options.initialAudioSettings
@@ -365,8 +366,6 @@ export async function createLiveRaceEngine(
   if (getAudioMasterBus().getState().unlocked) {
     audioEngine.unlock();
   }
-  let hudDirty = true;
-  let currentLeaderLap = 1;
 
   const neuralTts = createNeuralTtsEngine({
     ...options.neuralTtsOptions,
@@ -737,6 +736,12 @@ export async function createLiveRaceEngine(
     if (prevPhase === 'GRID_READY' && snapshot.phase === 'RACING_10_LAPS') {
       visualEffects.reset();
       cameraManager.clearReplayBuffer();
+      prevDnfCodes.clear();
+      prevYellow = false;
+      prevFastestMs = null;
+      prevLeaderCode = null;
+      weatherAlertShown = false;
+      finalLapShown = false;
       audioEngine.triggerBroadcastChime('lights_out');
       audioEngine.triggerCrowdReaction('roar');
       stadiumDecor.triggerCheer(1.3, 3.2);
@@ -788,17 +793,19 @@ export async function createLiveRaceEngine(
           );
           audioEngine.triggerCrowdReaction('gasp');
 
-          const livePos =
-            transforms.find((t) => t.code === entry.code)?.position ??
-            controller.sampled.startFinishGate.position;
-          cameraManager.notifyIncident({
-            kind: entry.dnfReason === 'stuck_timeout' ? 'dnf_stuck' : 'dnf_oob',
-            primaryCode: entry.code,
-            secondaryCodes: [],
-            position: livePos,
-            lap: entry.dnfLap ?? Math.max(1, entry.lap),
-            startedAtSec: snapshot.raceClockSec,
-          });
+          if (entry.dnfReason !== 'stuck_timeout') {
+            const livePos =
+              transforms.find((t) => t.code === entry.code)?.position ??
+              controller.sampled.startFinishGate.position;
+            cameraManager.notifyIncident({
+              kind: 'dnf_oob',
+              primaryCode: entry.code,
+              secondaryCodes: [],
+              position: livePos,
+              lap: entry.dnfLap ?? Math.max(1, entry.lap),
+              startedAtSec: snapshot.raceClockSec,
+            });
+          }
         }
       }
     }
@@ -961,19 +968,6 @@ export async function createLiveRaceEngine(
           imp.impulse,
           participantPrimaryColor.get(imp.code),
         );
-        if (
-          imp.impulse >= YELLOW_FLAG_TUNING.incidentCollisionReplayDv &&
-          phaseNow === 'RACING_10_LAPS'
-        ) {
-          cameraManager.notifyIncident({
-            kind: 'collision',
-            primaryCode: imp.code,
-            secondaryCodes: [],
-            position: imp.position,
-            lap: currentLeaderLap,
-            startedAtSec: imp.simTimeSec,
-          });
-        }
       }
 
       accumulator -= PHYSICS_DT;
@@ -984,7 +978,6 @@ export async function createLiveRaceEngine(
     }
 
     const snapshot = controller.getSnapshot();
-    currentLeaderLap = Math.max(1, snapshot.leaderCompletedLaps + 1);
     const transforms = controller.getMarbleTransforms();
 
     weatherVisuals.update(dt, snapshot.weatherState);

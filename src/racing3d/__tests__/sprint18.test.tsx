@@ -13,6 +13,7 @@ import {
   createEmergencyMarbleMesh,
   createMarbleMesh,
   createMarbleTextureCanvas,
+  EMERGENCY_MARBLE_COLORS,
   getMarbleTextureCacheStats,
 } from '../marbleFactory';
 import { advanceMarbleRollQuaternion } from '../marbleRolling';
@@ -75,6 +76,7 @@ describe('Sprint 18 — Official Flags, Winding 70 Tracks, Marble-Height Walls, 
 
     const emr = createEmergencyMarbleMesh();
     expect(emr.mesh.name).toBe('marble-emergency');
+    expect(EMERGENCY_MARBLE_COLORS).toEqual(['#09090B', '#FFFFFF']);
     expect(fillTextSpy).not.toHaveBeenCalled();
     emr.dispose();
 
