@@ -11,6 +11,7 @@ import {
 } from './conveyorPhysics';
 import {
   CONVEYOR_PHYSICS_TUNING,
+  RACE_PACING_TUNING,
   WORLD_PHYSICS_TUNING,
 } from './physicsTuning';
 import type { StadiumThemeConfig } from './stadiumThemes';
@@ -674,6 +675,39 @@ export function buildTrackVisuals(
   topBanner.position.set(0, 2.75, 0);
   sfGroup.add(leftPillar, rightPillar, topBanner);
   group.add(sfGroup);
+
+  // 2b. Downhill Finish Line strip before the conveyor funnel (Qualifying & Final Lap finish)
+  const downhillFinish = samplePointAtT(sampled, RACE_PACING_TUNING.downhillFinishGateT);
+  const dfQuat = makeBasisQuaternion(
+    new THREE.Vector3(...downhillFinish.right),
+    new THREE.Vector3(...downhillFinish.up),
+    new THREE.Vector3(...downhillFinish.tangent),
+  );
+  const dfGroup = new THREE.Group();
+  dfGroup.name = 'downhill-finish-line';
+  dfGroup.position.set(
+    downhillFinish.position[0],
+    downhillFinish.position[1],
+    downhillFinish.position[2],
+  );
+  dfGroup.quaternion.copy(dfQuat);
+  const dfCols = Math.max(6, Math.floor(downhillFinish.width / 0.45));
+  for (let c = 0; c < dfCols; c += 1) {
+    for (let r = 0; r < 2; r += 1) {
+      const tile = new THREE.Mesh(tileGeo, (c + r) % 2 === 0 ? checkStripMat : checkDarkMat);
+      tile.position.set((c - (dfCols - 1) * 0.5) * 0.45, 0.02, (r - 0.5) * 0.45);
+      dfGroup.add(tile);
+    }
+  }
+  const dfBannerGeo = regGeo(new THREE.BoxGeometry(downhillFinish.width + 0.8, 0.45, 0.32));
+  const dfLeftPillar = new THREE.Mesh(pillarGeo, gantryMat);
+  dfLeftPillar.position.set(downhillFinish.width * 0.5 + 0.2, 1.35, 0);
+  const dfRightPillar = new THREE.Mesh(pillarGeo, gantryMat);
+  dfRightPillar.position.set(-downhillFinish.width * 0.5 - 0.2, 1.35, 0);
+  const dfTopBanner = new THREE.Mesh(dfBannerGeo, gantryMat);
+  dfTopBanner.position.set(0, 2.65, 0);
+  dfGroup.add(dfLeftPillar, dfRightPillar, dfTopBanner);
+  group.add(dfGroup);
 
   // 3. Checkpoint sector gates
   const cpMat = regMat(

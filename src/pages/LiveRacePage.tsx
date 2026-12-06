@@ -1,13 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft,
-  CloudLightning,
-  CloudRain,
-  Flag,
-  Sun,
-  Wind,
-} from 'lucide-react';
-import {
   cancelGlobalSpeechSynthesis,
   type RacerSeasonStats,
 } from '../audio/commentatorEngine';
@@ -24,9 +16,8 @@ import {
   type LiveRaceEngine,
 } from '../racing3d/liveRaceEngine';
 import { getTrackForRace } from '../racing3d/tracks';
-import { normalizeLiveWeather, type LiveWeatherType } from '../racing3d/weatherSystem';
+import { normalizeLiveWeather } from '../racing3d/weatherSystem';
 import type { SaveSlotId } from '../types/saveSlot';
-import { SLOT_ID_TO_NUMBER } from '../types/saveSlot';
 import type { CountryCode, RaceResultInput, SeasonStandings, StandingRow } from '../types/tournament';
 
 export interface LiveRacePageProps {
@@ -37,13 +28,6 @@ export interface LiveRacePageProps {
   readonly isSaving: boolean;
   readonly onSubmitResult: (result: RaceResultInput) => void;
   readonly onCancel: () => void;
-}
-
-function WeatherIcon({ weather }: { readonly weather: LiveWeatherType }) {
-  if (weather === 'rain') return <CloudRain className="h-3.5 w-3.5" aria-hidden="true" />;
-  if (weather === 'windy') return <Wind className="h-3.5 w-3.5" aria-hidden="true" />;
-  if (weather === 'storm') return <CloudLightning className="h-3.5 w-3.5" aria-hidden="true" />;
-  return <Sun className="h-3.5 w-3.5" aria-hidden="true" />;
 }
 
 function buildSeasonStatsMap(
@@ -160,8 +144,17 @@ export default function LiveRacePage({
         submittedRef.current = true;
         void getVideoRecorder().handleRaceCompleted();
         submitTimerRef.current = window.setTimeout(() => {
-          onSubmitResult(result);
-        }, 1200);
+          void (engineRef.current?.waitForCurrentSpeechToFinish(6000) ?? Promise.resolve())
+            .catch(() => undefined)
+            .then(() => {
+              if (abortController.signal.aborted) return;
+              submitTimerRef.current = window.setTimeout(() => {
+                if (!abortController.signal.aborted) {
+                  onSubmitResult(result);
+                }
+              }, 350);
+            });
+        }, 350);
       },
       onError: (msg) => {
         if (!abortController.signal.aborted) {
@@ -194,6 +187,11 @@ export default function LiveRacePage({
       }
     };
     const handlePageHide = () => {
+      abortController.abort();
+      if (submitTimerRef.current !== null) {
+        window.clearTimeout(submitTimerRef.current);
+        submitTimerRef.current = null;
+      }
       cancelGlobalSpeechSynthesis();
       getVideoRecorder().abortAndReleaseStreams();
       engineRef.current?.dispose();
@@ -276,74 +274,14 @@ export default function LiveRacePage({
 
   const recordingEventLabel = `Round${request.race.globalRound}_${track.id}`;
 
-  const snapshot = hud?.telemetry ?? null;
-  const flagBadgeClass =
-    snapshot?.flagStatus === 'RED'
-      ? 'bg-[#E10600] text-white'
-      : snapshot?.flagStatus === 'YELLOW'
-        ? 'bg-amber-400 text-[#0A0C10]'
-        : snapshot?.flagStatus === 'CHEQUERED'
-          ? 'bg-[#F4F6FA] text-[#0A0C10]'
-          : 'bg-emerald-500 text-[#0A0C10]';
-
   return (
     <section
       aria-label="Live 3D Race Arena"
+      data-testid="live-race-fullscreen"
       onPointerDown={ensureAudioUnlocked}
       onKeyDown={ensureAudioUnlocked}
-      className="space-y-4"
+      className="fixed inset-0 z-30 h-screen w-screen overflow-hidden bg-[#0A0C10]"
     >
-      <header className="relative flex flex-wrap items-center justify-between gap-3 overflow-hidden rounded-2xl border border-[#242A36] bg-[#11141B] p-3.5 sm:p-4">
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 left-0 w-1.5 bg-[#E10600]"
-        />
-        <div className="min-w-0 space-y-1.5">
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            <span className="mgp-skew-pill inline-flex bg-[#E10600] px-2.5 py-1 text-xs font-extrabold text-white">
-              <span className="tabular-nums">
-                Round {request.race.globalRound}/70 • Slot {SLOT_ID_TO_NUMBER[slotId]}
-              </span>
-            </span>
-            <span className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-extrabold tracking-wider ${flagBadgeClass}`}>
-              <Flag className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{snapshot?.flagStatus ?? 'GREEN'} FLAG</span>
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3342] bg-[#0D1016] px-2.5 py-1 text-xs font-semibold capitalize text-[#F4F6FA]">
-              <WeatherIcon weather={liveWeather} />
-              <span>{liveWeather}</span>
-            </span>
-            <span
-              className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${
-                snapshot?.conveyorStopped
-                  ? 'border-[#E10600]/50 bg-[#E10600]/15 text-[#FF7B76]'
-                  : 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
-              }`}
-            >
-              {snapshot?.conveyorStopped ? 'Conveyor Stopped' : 'Conveyor Active'}
-            </span>
-          </div>
-          <h2 className="break-words text-base font-extrabold italic tracking-tight text-[#F4F6FA] sm:text-lg">
-            {track.name}{' '}
-            <span className="text-xs font-medium not-italic text-[#9BA5B7] sm:text-sm">
-              • {track.hostLocation}
-            </span>
-          </h2>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handleExitArena}
-            disabled={isSaving}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#2C3342] bg-[#0D1016] px-4 text-sm font-semibold text-[#9BA5B7] transition-all duration-150 ease-out hover:bg-[#171B24] hover:text-[#F4F6FA] active:scale-[0.98] disabled:opacity-50"
-          >
-            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            <span>Exit Arena</span>
-          </button>
-        </div>
-      </header>
-
       <BroadcastHud
         viewportRef={viewportRef}
         engineStatus={engineStatus}
@@ -353,6 +291,9 @@ export default function LiveRacePage({
         racerRoster={request.racerRoster}
         track={track}
         weather={liveWeather}
+        slotId={slotId}
+        globalRound={request.race.globalRound}
+        isSaving={isSaving}
         recordingEventLabel={recordingEventLabel}
         getRecordingCanvas={getRecordingCanvas}
         getRecordingAudioStream={getRecordingAudioStream}

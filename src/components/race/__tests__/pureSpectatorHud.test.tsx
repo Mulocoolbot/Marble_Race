@@ -241,6 +241,7 @@ describe('Sprint 11 — Pure Spectator HUD, POV Badge, Commentator Identity & Lo
       setAudioVolumes: vi.fn(),
       resetAudioVolumes: vi.fn(),
       setTtsEnabled: vi.fn(),
+      waitForCurrentSpeechToFinish: vi.fn(async () => {}),
       getMasterAudioStream: vi.fn(() => null),
       resize: vi.fn(),
       getSnapshot: vi.fn(() => hudSnapshot.telemetry),
@@ -323,5 +324,61 @@ describe('Sprint 11 — Pure Spectator HUD, POV Badge, Commentator Identity & Lo
     expect(mockEngine.unlockAudio).toHaveBeenCalled();
     expect(screen.getByTestId('active-pov-badge')).toHaveTextContent('ONBOARD');
     expect(screen.queryByRole('button', { name: /Resume/i })).not.toBeInTheDocument();
+
+    // Fullscreen Live Race audit
+    expect(arenaSection).toHaveClass('fixed', 'inset-0', 'w-screen', 'h-screen', 'overflow-hidden');
+  });
+
+  it('renders Live Qualifying Leaderboard overlay with Provisional Pole & active solo runner during QUALIFYING_SPRINT', () => {
+    const viewportRef = createRef<HTMLDivElement | null>();
+    const qualHud = makeHudSnapshot({
+      telemetry: {
+        ...makeHudSnapshot().telemetry,
+        phase: 'QUALIFYING_SPRINT',
+        qualifyingState: {
+          mode: 'solo',
+          currentRunnerCode: 'JPN',
+          currentRunnerIndex: 1,
+          totalRunners: 3,
+          completedCount: 1,
+          currentRunElapsedMs: 4321,
+          provisionalPoleCode: 'IDN',
+          provisionalPoleMs: 13845,
+          entries: [
+            { code: 'IDN', rank: 1, status: 'finished', qualifyingTimeMs: 13845, gapToPoleMs: 0 },
+            { code: 'JPN', rank: null, status: 'running', qualifyingTimeMs: null, gapToPoleMs: null },
+            { code: 'BRA', rank: null, status: 'pending', qualifyingTimeMs: null, gapToPoleMs: null },
+          ],
+        },
+      },
+      cameraFocus: {
+        ...makeHudSnapshot().cameraFocus,
+        activePov: 'follow_leader',
+        broadcastBadge: 'FOLLOW CAM',
+        focusedRacerCode: 'JPN',
+      },
+    });
+
+    render(
+      <BroadcastHud
+        viewportRef={viewportRef}
+        engineStatus="ready"
+        engineError={null}
+        hud={qualHud}
+        racerRoster={{ IDN: 'Raka Putra', JPN: 'Haruto Sato', BRA: 'Lucas Silva' }}
+        onExitArena={vi.fn()}
+        onToggleMute={vi.fn()}
+        onChangeVolumes={vi.fn()}
+        onResetVolumes={vi.fn()}
+        onToggleTts={vi.fn()}
+      />,
+    );
+
+    const qualOverlay = screen.getByTestId('qualifying-leaderboard-overlay');
+    expect(qualOverlay).toBeInTheDocument();
+    expect(qualOverlay).toHaveTextContent('Solo Qualifying');
+    expect(qualOverlay).toHaveTextContent('Pole: Raka Putra');
+    expect(qualOverlay).toHaveTextContent('13.845s');
+    expect(qualOverlay).toHaveTextContent('Haruto Sato');
   });
 });

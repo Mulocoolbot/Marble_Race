@@ -88,8 +88,8 @@ async function assertNoHorizontalOverflow(page: Page, contextLabel: string): Pro
   ).toBeLessThanOrEqual(dimensions.innerWidth + 1);
 }
 
-test.describe('Phase 4 — Hall of Fame Tabs, 70-Track Search/Filter & Responsive Layout', () => {
-  test('navigates all 3 Hall of Fame tabs and verifies 70-track stage/region/search filters with zero console errors', async ({
+test.describe('Phase 5 — Hall of Fame Tabs, 70-Track Search/Filter & Responsive Layout', () => {
+  test('navigates Home -> Main Menu -> all 3 Hall of Fame tabs & 70-track filters with 0 errors', async ({
     page,
   }) => {
     const errors = attachErrorWatchers(page);
@@ -97,12 +97,13 @@ test.describe('Phase 4 — Hall of Fame Tabs, 70-Track Search/Filter & Responsiv
     await seedHallOfFameData(page);
 
     await page.goto('/');
+    await page.getByRole('button', { name: /^START$/i }).click();
     await page.getByRole('button', { name: /Hall of Fame/i }).click();
 
     const hofRegion = page.getByRole('region', { name: 'Hall of Fame' });
     await expect(hofRegion).toBeVisible();
     await expect(
-      hofRegion.getByRole('heading', { name: /Hall of Fame & 70-Track Records/i }),
+      hofRegion.getByRole('heading', { name: /Champions & Track Records/i }),
     ).toBeVisible();
 
     const tablist = hofRegion.getByRole('tablist', { name: 'Hall of Fame Sections' });
@@ -177,10 +178,8 @@ test.describe('Phase 4 — Hall of Fame Tabs, 70-Track Search/Filter & Responsiv
     await hofRegion.getByRole('button', { name: 'Reset Filters' }).click();
     await expect(trackRows).toHaveCount(70);
 
-    await hofRegion.getByRole('button', { name: 'Back to Home' }).click();
-    await expect(
-      page.getByRole('heading', { name: 'Official International Marble GP League' }),
-    ).toBeVisible();
+    await hofRegion.getByRole('button', { name: /^Back$/i }).click();
+    await expect(page.getByRole('region', { name: 'Main Menu' })).toBeVisible();
 
     errors.assertZeroErrors();
   });
@@ -189,7 +188,7 @@ test.describe('Phase 4 — Hall of Fame Tabs, 70-Track Search/Filter & Responsiv
     { label: 'mobile 390x844', width: 390, height: 844 },
     { label: 'tablet 768x1024', width: 768, height: 1024 },
   ] as const) {
-    test(`renders HomePage, HallOfFamePage, and ChampionshipHubPage without horizontal overflow on ${viewport.label}`, async ({
+    test(`renders HomePage, MainMenuPage, HallOfFamePage, SlotSelectPage, and ChampionshipHubPage without horizontal overflow on ${viewport.label}`, async ({
       page,
     }) => {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
@@ -199,12 +198,15 @@ test.describe('Phase 4 — Hall of Fame Tabs, 70-Track Search/Filter & Responsiv
 
       // 1. HomePage
       await page.goto('/');
-      await expect(
-        page.getByRole('heading', { name: 'Official International Marble GP League' }),
-      ).toBeVisible();
+      await expect(page.getByRole('region', { name: 'Marble GP Title Screen' })).toBeVisible();
       await assertNoHorizontalOverflow(page, `HomePage (${viewport.label})`);
 
-      // 2. HallOfFamePage (all 3 tabs)
+      // 2. MainMenuPage
+      await page.getByRole('button', { name: /^START$/i }).click();
+      await expect(page.getByRole('region', { name: 'Main Menu' })).toBeVisible();
+      await assertNoHorizontalOverflow(page, `MainMenuPage (${viewport.label})`);
+
+      // 3. HallOfFamePage (all 3 tabs)
       await page.getByRole('button', { name: /Hall of Fame/i }).click();
       const hofRegion = page.getByRole('region', { name: 'Hall of Fame' });
       await expect(hofRegion).toBeVisible();
@@ -230,12 +232,15 @@ test.describe('Phase 4 — Hall of Fame Tabs, 70-Track Search/Filter & Responsiv
         `HallOfFamePage - 70-Track Records (${viewport.label})`,
       );
 
-      await hofRegion.getByRole('button', { name: 'Back to Home' }).click();
-      await expect(
-        page.getByRole('heading', { name: 'Official International Marble GP League' }),
-      ).toBeVisible();
+      await hofRegion.getByRole('button', { name: /^Back$/i }).click();
+      await expect(page.getByRole('region', { name: 'Main Menu' })).toBeVisible();
 
-      // 3. ChampionshipHubPage
+      // 4. SlotSelectPage (vertical 3 slots)
+      await page.getByRole('button', { name: /Begin Championship/i }).click();
+      await expect(page.getByRole('region', { name: 'Save Slot Selection' })).toBeVisible();
+      await assertNoHorizontalOverflow(page, `SlotSelectPage (${viewport.label})`);
+
+      // 5. ChampionshipHubPage
       await completeNewChampionshipFlow(page);
       const hub = page.getByRole('region', { name: 'Championship Hub' });
       await expect(hub).toBeVisible();

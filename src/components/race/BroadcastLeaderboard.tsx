@@ -13,6 +13,7 @@ export interface BroadcastLeaderboardProps {
   readonly racerRoster?: Readonly<Record<CountryCode, string>>;
   readonly selectedRacerCode: CountryCode | null;
   readonly isThirdPersonActive: boolean;
+  readonly variant?: 'panel' | 'overlay';
 }
 
 const FALLBACK_COLORS: FlagColors = ['#D4D4D8', '#71717A'];
@@ -47,11 +48,17 @@ export const BroadcastLeaderboard = memo(function BroadcastLeaderboard({
   racerRoster,
   selectedRacerCode,
   isThirdPersonActive,
+  variant = 'panel',
 }: BroadcastLeaderboardProps) {
+  const isOverlay = variant === 'overlay';
   return (
     <aside
       aria-label="Live Broadcast Leaderboard"
-      className="mgp-broadcast-bar flex flex-col overflow-hidden rounded-2xl border border-[#242A36] bg-[#0D1016]"
+      className={`mgp-broadcast-bar flex flex-col overflow-hidden rounded-2xl border ${
+        isOverlay
+          ? 'border-[#2C3342]/90 bg-[#0A0C10]/82 shadow-[0_12px_32px_rgba(0,0,0,0.6)] backdrop-blur-sm'
+          : 'border-[#242A36] bg-[#0D1016]'
+      }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#242A36] bg-[#11141B] px-3 py-2.5 sm:px-4 sm:py-3">
         <div className="flex min-w-0 items-center gap-2.5">
@@ -77,7 +84,11 @@ export const BroadcastLeaderboard = memo(function BroadcastLeaderboard({
       {entries.length === 0 ? (
         <div className="p-4 text-xs text-[#9BA5B7]">Waiting for grid telemetry...</div>
       ) : (
-        <ul className="max-h-[340px] divide-y divide-[#1A202B] overflow-y-auto px-2 py-1.5 sm:max-h-[440px] lg:max-h-[590px]">
+        <ul
+          className={`divide-y divide-[#1A202B] overflow-y-auto px-2 py-1.5 ${
+            isOverlay ? 'max-h-[36vh] sm:max-h-[calc(100vh-14rem)]' : 'max-h-[340px] sm:max-h-[440px] lg:max-h-[590px]'
+          }`}
+        >
           {entries.map((entry, idx) => {
             const country = COUNTRY_BY_CODE[entry.code];
             const racerName = racerRoster?.[entry.code] ?? country?.name ?? entry.code;

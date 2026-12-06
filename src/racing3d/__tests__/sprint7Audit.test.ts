@@ -275,37 +275,38 @@ describe('Sprint 7 — Debugging & Bug-Hunter Audit Regression Suite', () => {
       blueprint: track,
       participantCodes: participants,
       gridCountdownSec: 1.0,
-      qualifyingTimeoutSec: 25.0,
+      soloQualifyingTimeoutSec: 25.0,
+      soloQualifyingTransitionSec: 0,
       totalLaps: 10,
       seed: 'audit-qual-to-main-reset',
     });
 
     try {
       ctrl.startQualifying();
-      stepSeconds(ctrl, 0.5);
-
-      // Force BRA OOB during qualifying and give other marbles high velocity
-      ctrl.forcePositionForTest?.('BRA', [0, ctrl.sampled.bounds.min[1] - 20, 0]);
-      ctrl.step(PHYSICS_DT);
-
       const sf = ctrl.sampled.startFinishGate;
-      const activeQual = ['IDN', 'JPN', 'AUS', 'FRA', 'GER'];
-      activeQual.forEach((code, idx) => {
-        const lat = (idx - 2) * 0.55;
+
+      for (let i = 0; i < participants.length; i += 1) {
+        const activeCode = ctrl.getSnapshot().qualifyingState?.currentRunnerCode;
+        expect(activeCode).toBeTruthy();
+        stepSeconds(ctrl, 0.35);
+
+        if (activeCode === 'BRA') {
+          ctrl.forcePositionForTest?.('BRA', [0, ctrl.sampled.bounds.min[1] - 20, 0]);
+          ctrl.step(PHYSICS_DT);
+          continue;
+        }
+
         ctrl.forcePositionForTest?.(
-          code,
+          activeCode!,
           [
-            sf.position[0] + sf.right[0] * lat - sf.tangent[0] * 0.35,
+            sf.position[0] - sf.tangent[0] * 0.35,
             sf.position[1] + 0.25,
-            sf.position[2] + sf.right[2] * lat - sf.tangent[2] * 0.35,
+            sf.position[2] - sf.tangent[2] * 0.35,
           ],
           [sf.tangent[0] * 22, sf.tangent[1] * 22, sf.tangent[2] * 22],
         );
-      });
-      stepSeconds(ctrl, 0.12);
-
-      for (const code of activeQual) {
-        driveMarbleThroughOneLap(ctrl, code, 20);
+        stepSeconds(ctrl, 0.12);
+        driveMarbleThroughOneLap(ctrl, activeCode!, 20);
       }
 
       expect(ctrl.getPhase()).toBe('GRID_READY');

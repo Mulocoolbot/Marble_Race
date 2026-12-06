@@ -39,12 +39,15 @@ import {
   sampleTrackBlueprint,
   signedGateDistance,
 } from './trackSpline';
+import type {
+  CheckpointGateSpec,
+  SampledTrackData,
+  TrackBlueprint,
+  Vec3Tuple,
+} from './trackTypes';
 import {
   MARBLE_RADIUS,
   PHYSICS_DT,
-  type SampledTrackData,
-  type TrackBlueprint,
-  type Vec3Tuple,
 } from './trackTypes';
 import {
   createWeatherPhysicsController,
@@ -93,6 +96,31 @@ export interface EmergencyMarbleSnapshot {
   readonly respawnCount: number;
 }
 
+export interface QualifyingEntrySnapshot {
+  readonly code: CountryCode;
+  readonly rank: number | null;
+  readonly status: 'pending' | 'running' | 'finished' | 'dnf';
+  readonly qualifyingTimeMs: number | null;
+  readonly gapToPoleMs: number | null;
+}
+
+export interface QualifyingSessionSnapshot {
+  readonly mode: 'solo';
+  readonly currentRunnerCode: CountryCode | null;
+  readonly currentRunnerIndex: number;
+  readonly totalRunners: number;
+  readonly completedCount: number;
+  readonly currentRunElapsedMs: number;
+  readonly provisionalPoleCode: CountryCode | null;
+  readonly provisionalPoleMs: number | null;
+  readonly entries: readonly QualifyingEntrySnapshot[];
+}
+
+export interface PendingPhaseTransition {
+  readonly from: RacePhase;
+  readonly to: RacePhase;
+}
+
 export interface MarbleLeaderboardEntry {
   readonly code: CountryCode;
   readonly position: number;
@@ -105,6 +133,7 @@ export interface MarbleLeaderboardEntry {
   readonly lapsDown: number;
   readonly bestLapMs: number | null;
   readonly lastLapMs: number | null;
+  readonly qualifyingTimeMs?: number | null;
   readonly status: MarbleRaceStatus;
   readonly isStuck: boolean;
   readonly dnfReason: DnfReason | null;
@@ -124,6 +153,7 @@ export interface RaceTelemetrySnapshot {
   readonly conveyorStopped: boolean;
   readonly startGateOpen: boolean;
   readonly qualifyingGrid: readonly CountryCode[];
+  readonly qualifyingState?: QualifyingSessionSnapshot | null;
   readonly leaderboard: readonly MarbleLeaderboardEntry[];
   readonly fastestLapCode: CountryCode | null;
   readonly fastestLapMs: number | null;
@@ -145,6 +175,9 @@ export interface RaceControllerConfig {
   readonly initialQualifyingGrid?: readonly CountryCode[];
   readonly gridCountdownSec?: number;
   readonly qualifyingTimeoutSec?: number;
+  readonly soloQualifyingTimeoutSec?: number;
+  readonly soloQualifyingTransitionSec?: number;
+  readonly deferPhaseTransitions?: boolean;
   readonly finishGraceSec?: number;
   readonly stuckSpeedThreshold?: number;
   readonly stuckConfirmSec?: number;
@@ -161,6 +194,9 @@ export interface RaceSimulationController {
   skipTrackIntro(): void;
   startQualifying(): void;
   skipCountdown(): void;
+  getPendingPhaseTransition(): PendingPhaseTransition | null;
+  confirmPendingPhaseTransition(): void;
+  getDownhillFinishGate(): CheckpointGateSpec;
   step(dt: number): ConveyorVisualSyncState | null;
   getPhase(): RacePhase;
   getClockState(): {
@@ -188,6 +224,7 @@ interface MarbleRuntime {
   readonly code: CountryCode;
   body: RAPIER_NS.RigidBody | null;
   status: MarbleRaceStatus;
+  soloState: 'pending' | 'running' | 'finished' | 'dnf';
   gridSpawnPos: Vec3Tuple;
   prevPos: Vec3Tuple;
   lastPos: Vec3Tuple;
@@ -202,6 +239,7 @@ interface MarbleRuntime {
   progressM: number;
   totalLapProgress: number;
   qualifyingTimeSec: number | null;
+  qualifyingTimeMs: number | null;
   qualifyingDnf: boolean;
   stuckTimerSec: number;
   progressWindowStartSec: number;
@@ -495,7 +533,11 @@ export function createRaceSimulationController(
   const weather = normalizeLiveWeather(config.weather);
   const scenario: RaceScenario = config.scenario ?? 'normal';
   const gridCountdownSec = config.gridCountdownSec ?? RACE_PACING_TUNING.gridCountdownSec;
-  const qualifyingTimeoutSec = config.qualifyingTimeoutSec ?? RACE_PACING_TUNING.qualifyingTimeoutSec;
+  const soloQualifyingTimeoutSec =
+    config.soloQualifyingTimeoutSec ?? RACE_PACING_TUNING.soloQualifyingTimeoutSec;
+  const soloTransitionDelaySec =
+    config.soloQualifyingTransitionSec ?? RACE_PACING_TUNING.soloQualifyingTransitionSec;
+  const deferPhaseTransitions = config.deferPhaseTransitions ?? false;
   const finishGraceSec = config.finishGraceSec ?? RACE_PACING_TUNING.finishGraceSec;
   const stuckSpeedThreshold = config.stuckSpeedThreshold ?? YELLOW_FLAG_TUNING.stuckSpeedThreshold;
   const stuckConfirmSec = config.stuckConfirmSec ?? YELLOW_FLAG_TUNING.stuckConfirmSec;
@@ -507,6 +549,18 @@ export function createRaceSimulationController(
 
   const sampled = sampleTrackBlueprint(blueprint);
   const metrics = buildLoopMetrics(blueprint, sampled);
+  const downhillFinishSample = samplePointAtT(sampled, RACE_PACING_TUNING.downhillFinishGateT);
+  const downhillFinishGate: CheckpointGateSpec = {
+    index: sampled.checkpoints.length + 1,
+    label: 'Downhill Finish',
+    t: downhillFinishSample.t,
+    position: downhillFinishSample.position,
+    tangent: downhillFinishSample.tangent,
+    right: downhillFinishSample.right,
+    up: downhillFinishSample.up,
+    width: downhillFinishSample.width,
+    height: 2.2,
+  };
 
   const world = createPhysicsWorld(RAPIER);
   const trackPhysics: BuiltTrackPhysics = buildTrackPhysics(RAPIER, world, blueprint, sampled);
@@ -530,7 +584,16 @@ export function createRaceSimulationController(
   let fastestLapCode: CountryCode | null = null;
   let fastestLapMs: number | null = null;
   let finishGraceStartSec: number | null = null;
-  let qualifyingGraceStartSec: number | null = null;
+  let finalLapConveyorStopped = false;
+  let pendingTransition: PendingPhaseTransition | null = null;
+
+  // Solo 1-by-1 Qualifying state
+  let qualifyingOrder: CountryCode[] = [...participantCodes];
+  let soloRunnerIndex = 0;
+  let soloRunnerActive = false;
+  let soloRunStartSec = 0;
+  let soloGateOpenSec: number | null = null;
+  let soloTransitionTimerSec = 0;
 
   // Emergency Marble state (100% pure Rapier3D physics)
   let emergencyBody: RAPIER_NS.RigidBody | null = null;
@@ -589,6 +652,49 @@ export function createRaceSimulationController(
     emergencyStuckTimerSec = 0;
   };
 
+  const createRuntimeEntry = (
+    code: CountryCode,
+    pos: Vec3Tuple,
+    body: RAPIER_NS.RigidBody | null,
+    initialStatus: MarbleRaceStatus,
+    soloState: MarbleRuntime['soloState'],
+  ): MarbleRuntime => {
+    const lapDist = signedGateDistance(pos, sampled.startFinishGate).signedForward;
+    return {
+      code,
+      body,
+      status: initialStatus,
+      soloState,
+      gridSpawnPos: pos,
+      prevPos: pos,
+      lastPos: pos,
+      prevVel: [0, 0, 0],
+      lap: 0,
+      nextCheckpointIndex: 0,
+      lapStartSec: 0,
+      bestLapMs: null,
+      lastLapMs: null,
+      finishTimeSec: null,
+      lapProgressM: lapDist,
+      progressM: lapDist,
+      totalLapProgress: lapDist / metrics.totalLoopLength,
+      qualifyingTimeSec: null,
+      qualifyingTimeMs: null,
+      qualifyingDnf: false,
+      stuckTimerSec: 0,
+      progressWindowStartSec: 0,
+      progressWindowStartM: lapDist,
+      isStuck: false,
+      stuckAtT: sampled.startFinishGate.t,
+      stuckStartProgressM: lapDist,
+      referenceAheadCode: null,
+      dnfReason: null,
+      dnfLap: null,
+      dnfProgressM: lapDist,
+      lastSampleT: Math.max(0.004, sampled.startFinishGate.t - 0.01),
+    };
+  };
+
   const spawnParticipantsOnGrid = (
     orderedCodes: readonly CountryCode[],
     initialStatus: MarbleRaceStatus,
@@ -600,38 +706,7 @@ export function createRaceSimulationController(
     orderedCodes.forEach((code, idx) => {
       const pos = spawnPoints[idx] ?? spawnPoints[spawnPoints.length - 1]!;
       const body = createMarbleRigidBody(RAPIER, world, pos);
-      const lapDist = signedGateDistance(pos, sampled.startFinishGate).signedForward;
-      runtimes.set(code, {
-        code,
-        body,
-        status: initialStatus,
-        gridSpawnPos: pos,
-        prevPos: pos,
-        lastPos: pos,
-        prevVel: [0, 0, 0],
-        lap: 0,
-        nextCheckpointIndex: 0,
-        lapStartSec: 0,
-        bestLapMs: null,
-        lastLapMs: null,
-        finishTimeSec: null,
-        lapProgressM: lapDist,
-        progressM: lapDist,
-        totalLapProgress: lapDist / metrics.totalLoopLength,
-        qualifyingTimeSec: null,
-        qualifyingDnf: false,
-        stuckTimerSec: 0,
-        progressWindowStartSec: 0,
-        progressWindowStartM: lapDist,
-        isStuck: false,
-        stuckAtT: sampled.startFinishGate.t,
-        stuckStartProgressM: lapDist,
-        referenceAheadCode: null,
-        dnfReason: null,
-        dnfLap: null,
-        dnfProgressM: lapDist,
-        lastSampleT: Math.max(0.004, sampled.startFinishGate.t - 0.01),
-      });
+      runtimes.set(code, createRuntimeEntry(code, pos, body, initialStatus, 'pending'));
     });
 
     displayOrder = [...orderedCodes];
@@ -838,18 +913,86 @@ export function createRaceSimulationController(
     return { result: parsed, points };
   };
 
+  const buildSoloQualifyingSnapshot = (): QualifyingSessionSnapshot | null => {
+    if (phase !== 'QUALIFYING_SPRINT') return null;
+
+    const finishedList = qualifyingOrder
+      .map((code) => runtimes.get(code))
+      .filter((rt): rt is MarbleRuntime => Boolean(rt && rt.soloState === 'finished' && rt.qualifyingTimeMs !== null))
+      .sort((a, b) => (a.qualifyingTimeMs ?? Number.MAX_SAFE_INTEGER) - (b.qualifyingTimeMs ?? Number.MAX_SAFE_INTEGER));
+
+    const poleRt = finishedList[0] ?? null;
+    const poleMs = poleRt?.qualifyingTimeMs ?? null;
+    const rankByCode = new Map<CountryCode, number>();
+    finishedList.forEach((rt, idx) => {
+      rankByCode.set(rt.code, idx + 1);
+    });
+
+    const runningRt = qualifyingOrder
+      .map((code) => runtimes.get(code))
+      .find((rt) => rt?.soloState === 'running') ?? null;
+
+    const orderedRuntimes: MarbleRuntime[] = [
+      ...finishedList,
+      ...(runningRt ? [runningRt] : []),
+      ...qualifyingOrder
+        .map((code) => runtimes.get(code))
+        .filter((rt): rt is MarbleRuntime => Boolean(rt && rt.soloState === 'pending')),
+      ...qualifyingOrder
+        .map((code) => runtimes.get(code))
+        .filter((rt): rt is MarbleRuntime => Boolean(rt && rt.soloState === 'dnf')),
+    ];
+
+    const entries: QualifyingEntrySnapshot[] = orderedRuntimes.map((rt) => {
+      const rank = rankByCode.get(rt.code) ?? null;
+      const qMs = rt.qualifyingTimeMs;
+      const gapToPoleMs =
+        qMs !== null && poleMs !== null ? Math.max(0, qMs - poleMs) : null;
+      return {
+        code: rt.code,
+        rank,
+        status: rt.soloState,
+        qualifyingTimeMs: qMs,
+        gapToPoleMs,
+      };
+    });
+
+    const currentRunnerCode = runningRt?.code ?? qualifyingOrder[soloRunnerIndex] ?? null;
+    const currentRunElapsedMs =
+      runningRt && soloRunnerActive && soloGateOpenSec !== null
+        ? Math.max(0, Math.round((phaseClockSec - soloGateOpenSec) * 1000))
+        : 0;
+
+    return {
+      mode: 'solo',
+      currentRunnerCode,
+      currentRunnerIndex: Math.min(soloRunnerIndex, Math.max(0, qualifyingOrder.length - 1)),
+      totalRunners: qualifyingOrder.length,
+      completedCount: finishedList.length + orderedRuntimes.filter((r) => r.soloState === 'dnf').length,
+      currentRunElapsedMs,
+      provisionalPoleCode: poleRt?.code ?? null,
+      provisionalPoleMs: poleMs,
+      entries,
+    };
+  };
+
   const enterGridReadyFromQualifying = (): void => {
+    const orderIdx = new Map<CountryCode, number>();
+    qualifyingOrder.forEach((code, idx) => orderIdx.set(code, idx));
+
     const all = Array.from(runtimes.values());
     all.sort((a, b) => {
-      if (a.qualifyingTimeSec !== null && b.qualifyingTimeSec !== null) {
-        return a.qualifyingTimeSec - b.qualifyingTimeSec;
+      if (!a.qualifyingDnf && b.qualifyingDnf) return -1;
+      if (a.qualifyingDnf && !b.qualifyingDnf) return 1;
+      if (a.qualifyingTimeMs !== null && b.qualifyingTimeMs !== null) {
+        if (a.qualifyingTimeMs !== b.qualifyingTimeMs) {
+          return a.qualifyingTimeMs - b.qualifyingTimeMs;
+        }
+        return (orderIdx.get(a.code) ?? 0) - (orderIdx.get(b.code) ?? 0);
       }
-      if (a.qualifyingTimeSec !== null) return -1;
-      if (b.qualifyingTimeSec !== null) return 1;
-      if (a.qualifyingDnf !== b.qualifyingDnf) {
-        return a.qualifyingDnf ? 1 : -1;
-      }
-      return b.progressM - a.progressM;
+      if (a.qualifyingTimeMs !== null) return -1;
+      if (b.qualifyingTimeMs !== null) return 1;
+      return (orderIdx.get(a.code) ?? 0) - (orderIdx.get(b.code) ?? 0);
     });
 
     qualifyingGrid = all.map((r) => r.code);
@@ -857,6 +1000,8 @@ export function createRaceSimulationController(
     phaseClockSec = 0;
     countdownSec = gridCountdownSec;
     flagStatus = 'GREEN';
+    finalLapConveyorStopped = false;
+    pendingTransition = null;
     emergencyRespawnCount = 0;
     emergencySpawnCooldownSec = 0;
     trackPhysics.resetConveyor();
@@ -872,6 +1017,8 @@ export function createRaceSimulationController(
     fastestLapCode = null;
     fastestLapMs = null;
     finishGraceStartSec = null;
+    finalLapConveyorStopped = false;
+    pendingTransition = null;
     redFlagReason = null;
     officialResult = null;
     calculatedPoints = null;
@@ -1044,12 +1191,61 @@ export function createRaceSimulationController(
         const crossTime = clockSec - (1 - sfCross.fraction) * dt;
         rt.lap = 1;
         rt.nextCheckpointIndex = 0;
-        rt.lapStartSec = crossTime;
+        if (!isQualifying || soloGateOpenSec === null) {
+          rt.lapStartSec = crossTime;
+        }
       }
     } else if (rt.nextCheckpointIndex < totalCp) {
       const targetGate = sampled.checkpoints[rt.nextCheckpointIndex]!;
       if (didCrossGateForwardWithFraction(rt.prevPos, pos, targetGate).crossed) {
         rt.nextCheckpointIndex += 1;
+      }
+    } else if (isQualifying) {
+      const dfCross = didCrossGateForwardWithFraction(rt.prevPos, pos, downhillFinishGate);
+      const sfCross = !dfCross.crossed
+        ? didCrossGateForwardWithFraction(rt.prevPos, pos, sampled.startFinishGate)
+        : null;
+      const finishCross = dfCross.crossed ? dfCross : sfCross;
+
+      if (finishCross && finishCross.crossed) {
+        const crossTime = clockSec - (1 - finishCross.fraction) * dt;
+        const startAnchorSec =
+          soloGateOpenSec ?? (rt.lapStartSec > 0 ? rt.lapStartSec : soloRunStartSec);
+        const qualMs = Math.max(1, Math.round((crossTime - startAnchorSec) * 1000));
+        rt.lastLapMs = qualMs;
+        rt.bestLapMs = qualMs;
+        rt.lap = 2;
+        rt.nextCheckpointIndex = 0;
+        rt.status = 'finished';
+        rt.soloState = 'finished';
+        rt.qualifyingTimeSec = qualMs / 1000;
+        rt.qualifyingTimeMs = qualMs;
+      }
+    } else if (rt.lap >= totalLaps) {
+      const dfCross = didCrossGateForwardWithFraction(rt.prevPos, pos, downhillFinishGate);
+      const sfCross = !dfCross.crossed
+        ? didCrossGateForwardWithFraction(rt.prevPos, pos, sampled.startFinishGate)
+        : null;
+      const finishCross = dfCross.crossed ? dfCross : sfCross;
+
+      if (finishCross && finishCross.crossed) {
+        const crossTime = clockSec - (1 - finishCross.fraction) * dt;
+        const lapDurationMs = Math.max(1, Math.round((crossTime - rt.lapStartSec) * 1000));
+        rt.lastLapMs = lapDurationMs;
+        const fullLoopCrossing = !dfCross.crossed || totalLaps === 1;
+        if (fullLoopCrossing) {
+          if (rt.bestLapMs === null || lapDurationMs < rt.bestLapMs) {
+            rt.bestLapMs = lapDurationMs;
+          }
+          if (fastestLapMs === null || lapDurationMs < fastestLapMs) {
+            fastestLapMs = lapDurationMs;
+            fastestLapCode = rt.code;
+          }
+        }
+        rt.lap = totalLaps + 1;
+        rt.nextCheckpointIndex = 0;
+        rt.status = 'finished';
+        rt.finishTimeSec = crossTime;
       }
     } else {
       const sfCross = didCrossGateForwardWithFraction(
@@ -1064,29 +1260,13 @@ export function createRaceSimulationController(
         if (rt.bestLapMs === null || lapDurationMs < rt.bestLapMs) {
           rt.bestLapMs = lapDurationMs;
         }
-        if (!isQualifying && (fastestLapMs === null || lapDurationMs < fastestLapMs)) {
+        if (fastestLapMs === null || lapDurationMs < fastestLapMs) {
           fastestLapMs = lapDurationMs;
           fastestLapCode = rt.code;
         }
-
-        if (isQualifying) {
-          rt.lap = 2;
-          rt.nextCheckpointIndex = 0;
-          rt.status = 'finished';
-          rt.qualifyingTimeSec = crossTime;
-        } else {
-          const completed = rt.lap;
-          if (completed >= totalLaps) {
-            rt.lap = totalLaps + 1;
-            rt.nextCheckpointIndex = 0;
-            rt.status = 'finished';
-            rt.finishTimeSec = crossTime;
-          } else {
-            rt.lap += 1;
-            rt.nextCheckpointIndex = 0;
-            rt.lapStartSec = crossTime;
-          }
-        }
+        rt.lap += 1;
+        rt.nextCheckpointIndex = 0;
+        rt.lapStartSec = crossTime;
       }
     }
 
@@ -1113,10 +1293,148 @@ export function createRaceSimulationController(
     rt.lastPos = pos;
   };
 
-  const stepQualifying = (dt: number): ConveyorVisualSyncState => {
-    if (phaseClockSec >= 0.4 && !startGate.isOpen()) {
-      startGate.setOpen(true);
+  const spawnSoloQualifier = (index: number): void => {
+    const code = qualifyingOrder[index];
+    if (!code) return;
+    const rt = runtimes.get(code);
+    if (!rt) return;
+
+    despawnEmergencyMarble();
+    pendingImpacts.length = 0;
+    for (const other of runtimes.values()) {
+      if (other.body) {
+        world.removeRigidBody(other.body);
+        other.body = null;
+      }
     }
+
+    const pos = sampled.startSpawnPoints[0] ?? rt.gridSpawnPos;
+    const body = createMarbleRigidBody(RAPIER, world, pos);
+    const lapDist = signedGateDistance(pos, sampled.startFinishGate).signedForward;
+
+    rt.body = body;
+    rt.status = 'qualifying';
+    rt.soloState = 'running';
+    rt.gridSpawnPos = pos;
+    rt.prevPos = pos;
+    rt.lastPos = pos;
+    rt.prevVel = [0, 0, 0];
+    rt.lap = 0;
+    rt.nextCheckpointIndex = 0;
+    rt.lapStartSec = 0;
+    rt.lapProgressM = lapDist;
+    rt.progressM = lapDist;
+    rt.totalLapProgress = lapDist / metrics.totalLoopLength;
+    rt.stuckTimerSec = 0;
+    rt.isStuck = false;
+    rt.lastSampleT = Math.max(0.004, sampled.startFinishGate.t - 0.01);
+
+    soloRunnerIndex = index;
+    soloRunnerActive = true;
+    soloRunStartSec = phaseClockSec;
+    soloGateOpenSec = null;
+    startGate.resetClosed();
+  };
+
+  const refreshQualifyingDisplayOrder = (): void => {
+    const soloSnap = buildSoloQualifyingSnapshot();
+    if (soloSnap) {
+      displayOrder = soloSnap.entries.map((e) => e.code);
+    }
+  };
+
+  const completeQualifyingPhase = (): void => {
+    soloRunnerActive = false;
+    soloGateOpenSec = null;
+    if (deferPhaseTransitions) {
+      pendingTransition = { from: 'QUALIFYING_SPRINT', to: 'GRID_READY' };
+    } else {
+      enterGridReadyFromQualifying();
+    }
+  };
+
+  const finishActiveSoloRunner = (
+    rt: MarbleRuntime,
+    outcome: 'finished' | 'dnf',
+    qualMs: number | null,
+  ): void => {
+    if (rt.body) {
+      world.removeRigidBody(rt.body);
+      rt.body = null;
+    }
+    soloGateOpenSec = null;
+    if (outcome === 'finished' && qualMs !== null) {
+      rt.status = 'finished';
+      rt.soloState = 'finished';
+      rt.qualifyingDnf = false;
+      rt.qualifyingTimeMs = qualMs;
+      rt.qualifyingTimeSec = qualMs / 1000;
+      rt.bestLapMs = qualMs;
+      rt.lastLapMs = qualMs;
+      rt.lap = 2;
+      rt.progressM = metrics.totalLoopLength;
+      rt.totalLapProgress = 1;
+    } else {
+      rt.qualifyingDnf = true;
+      rt.qualifyingTimeMs = null;
+      rt.qualifyingTimeSec = null;
+      rt.status = 'dnf';
+      rt.soloState = 'dnf';
+    }
+
+    soloRunnerIndex += 1;
+    soloRunnerActive = false;
+    refreshQualifyingDisplayOrder();
+
+    if (soloRunnerIndex >= qualifyingOrder.length) {
+      completeQualifyingPhase();
+    } else if (soloTransitionDelaySec <= 0) {
+      spawnSoloQualifier(soloRunnerIndex);
+      refreshQualifyingDisplayOrder();
+    } else {
+      soloTransitionTimerSec = soloTransitionDelaySec;
+    }
+  };
+
+  const stepQualifying = (dt: number): ConveyorVisualSyncState => {
+    if (pendingTransition?.from === 'QUALIFYING_SPRINT') {
+      trackPhysics.setConveyorStopped(false);
+      const syncState = trackPhysics.step(dt, []);
+      world.step();
+      return syncState;
+    }
+
+    if (!soloRunnerActive) {
+      trackPhysics.setConveyorStopped(false);
+      const syncState = trackPhysics.step(dt, []);
+      world.step();
+      soloTransitionTimerSec -= dt;
+      if (soloTransitionTimerSec <= 0) {
+        if (soloRunnerIndex < qualifyingOrder.length) {
+          spawnSoloQualifier(soloRunnerIndex);
+          refreshQualifyingDisplayOrder();
+        } else {
+          completeQualifyingPhase();
+        }
+      }
+      return syncState;
+    }
+
+    const activeCode = qualifyingOrder[soloRunnerIndex];
+    const rt = activeCode ? runtimes.get(activeCode) : undefined;
+    if (!rt || !rt.body) {
+      completeQualifyingPhase();
+      trackPhysics.setConveyorStopped(false);
+      return trackPhysics.step(dt, []);
+    }
+
+    const holdElapsed = phaseClockSec - soloRunStartSec;
+    if (holdElapsed >= 0.25 && !startGate.isOpen()) {
+      startGate.setOpen(true);
+      soloGateOpenSec = phaseClockSec;
+      rt.lapStartSec = phaseClockSec;
+    }
+    const runElapsed = soloGateOpenSec !== null ? phaseClockSec - soloGateOpenSec : 0;
 
     const bodies = getActiveMarbleBodies();
     trackPhysics.setConveyorStopped(false);
@@ -1124,71 +1442,61 @@ export function createRaceSimulationController(
     weatherController.applyStep(dt, phaseClockSec, bodies, trackPhysics, sampled);
     world.step();
 
-    for (const rt of runtimes.values()) {
-      if (!rt.body || rt.status === 'finished' || rt.qualifyingDnf) {
-        continue;
-      }
-      const p = rt.body.translation();
-      const pos: Vec3Tuple = [p.x, p.y, p.z];
-      if (trackPhysics.isOutOfBounds(pos)) {
-        rt.qualifyingDnf = true;
-        rt.status = 'dnf';
-        world.removeRigidBody(rt.body);
-        rt.body = null;
-        continue;
-      }
+    const p = rt.body.translation();
+    const pos: Vec3Tuple = [p.x, p.y, p.z];
 
-      updateMarbleProgression(rt, pos, phaseClockSec, dt, true);
-
-      const v = rt.body.linvel();
-      const velTuple: Vec3Tuple = [v.x, v.y, v.z];
-      recordImpactIfSignificant(rt, pos, velTuple, phaseClockSec);
-
-      // Mark qualifying stuck DNF so qualifying never stalls indefinitely
-      if (
-        phaseClockSec >= YELLOW_FLAG_TUNING.qualifyingStuckGraceSec &&
-        !trackPhysics.isMarbleInConveyorZone(pos)
-      ) {
-        const speed = Math.hypot(v.x, v.y, v.z);
-        if (speed < stuckSpeedThreshold) {
-          rt.stuckTimerSec += dt;
-          if (rt.stuckTimerSec >= YELLOW_FLAG_TUNING.qualifyingStuckConfirmSec) {
-            rt.qualifyingDnf = true;
-            rt.status = 'dnf';
-            world.removeRigidBody(rt.body);
-            rt.body = null;
-          }
-        } else {
-          rt.stuckTimerSec = 0;
-        }
-      }
+    if (trackPhysics.isOutOfBounds(pos)) {
+      finishActiveSoloRunner(rt, 'dnf', null);
+      return syncState;
     }
 
-    const activeUnfinished = Array.from(runtimes.values()).filter(
-      (r) => !r.qualifyingDnf && r.status !== 'finished',
-    );
-    const finishedCount = Array.from(runtimes.values()).filter(
-      (r) => r.status === 'finished',
-    ).length;
+    updateMarbleProgression(rt, pos, phaseClockSec, dt, true);
 
-    if (finishedCount > 0 && activeUnfinished.length > 0 && qualifyingGraceStartSec === null) {
-      // Wait for others up to qualifyingFinishGraceSec after the first finisher finishes 1 lap
-      qualifyingGraceStartSec = phaseClockSec;
+    if (rt.status === 'finished') {
+      finishActiveSoloRunner(rt, 'finished', rt.qualifyingTimeMs);
+      return syncState;
     }
 
-    const graceExpired =
-      qualifyingGraceStartSec !== null &&
-      phaseClockSec - qualifyingGraceStartSec >= RACE_PACING_TUNING.qualifyingFinishGraceSec &&
-      finishedCount >= Math.max(1, Math.floor(participantCodes.length * 0.5));
+    // Fallback: if runner enters conveyor zone after clearing all checkpoints, finish without climbing belt
+    if (
+      soloGateOpenSec !== null &&
+      rt.nextCheckpointIndex >= sampled.checkpoints.length &&
+      trackPhysics.isMarbleInConveyorZone(pos)
+    ) {
+      const startAnchorSec =
+        soloGateOpenSec ?? (rt.lapStartSec > 0 ? rt.lapStartSec : soloRunStartSec);
+      const fallbackMs = Math.max(1, Math.round((phaseClockSec - startAnchorSec) * 1000));
+      finishActiveSoloRunner(rt, 'finished', fallbackMs);
+      return syncState;
+    }
+
+    const v = rt.body.linvel();
+    const velTuple: Vec3Tuple = [v.x, v.y, v.z];
+    recordImpactIfSignificant(rt, pos, velTuple, phaseClockSec);
+
+    if (soloGateOpenSec !== null && runElapsed >= soloQualifyingTimeoutSec) {
+      finishActiveSoloRunner(rt, 'dnf', null);
+      return syncState;
+    }
 
     if (
-      activeUnfinished.length === 0 ||
-      graceExpired ||
-      phaseClockSec >= qualifyingTimeoutSec
+      soloGateOpenSec !== null &&
+      runElapsed >= RACE_PACING_TUNING.soloQualifyingStuckGraceSec &&
+      !trackPhysics.isMarbleInConveyorZone(pos)
     ) {
-      enterGridReadyFromQualifying();
+      const speed = Math.hypot(v.x, v.y, v.z);
+      if (speed < stuckSpeedThreshold) {
+        rt.stuckTimerSec += dt;
+        if (rt.stuckTimerSec >= RACE_PACING_TUNING.soloQualifyingStuckConfirmSec) {
+          finishActiveSoloRunner(rt, 'dnf', null);
+          return syncState;
+        }
+      } else {
+        rt.stuckTimerSec = 0;
+      }
     }
 
+    refreshQualifyingDisplayOrder();
     return syncState;
   };
 
@@ -1215,18 +1523,34 @@ export function createRaceSimulationController(
     }
 
     countdownSec = Math.max(0, gridCountdownSec - phaseClockSec);
-    if (phaseClockSec >= gridCountdownSec) {
-      enterMainRace();
+    if (phaseClockSec >= gridCountdownSec && pendingTransition?.from !== 'GRID_READY') {
+      if (deferPhaseTransitions) {
+        pendingTransition = { from: 'GRID_READY', to: 'RACING_10_LAPS' };
+      } else {
+        enterMainRace();
+      }
     }
     return syncState;
+  };
+
+  const shouldStopConveyorForFinalLap = (): boolean => {
+    if (finalLapConveyorStopped) return true;
+    const nonDnf = Array.from(runtimes.values()).filter((r) => r.status !== 'dnf');
+    return (
+      nonDnf.length > 0 &&
+      nonDnf.every((r) => r.status === 'finished' || r.lap >= totalLaps)
+    );
   };
 
   const stepMainRace = (dt: number): ConveyorVisualSyncState => {
     raceClockSec += dt;
 
-    // Yellow flag check keeps conveyor running during Yellow Flag
+    if (!finalLapConveyorStopped && shouldStopConveyorForFinalLap()) {
+      finalLapConveyorStopped = true;
+    }
+
     const bodies = getActiveMarbleBodies();
-    trackPhysics.setConveyorStopped(false);
+    trackPhysics.setConveyorStopped(finalLapConveyorStopped);
     const syncState = trackPhysics.step(dt, bodies);
     const weatherState = weatherController.applyStep(
       dt,
@@ -1396,7 +1720,15 @@ export function createRaceSimulationController(
       despawnEmergencyMarble();
     }
 
-    // 5. Record leader Reference Time Table for smooth timestamp gap calculation
+    // 5. Final-Lap Conveyor Stop check (stop conveyor as soon as last active non-DNF marble enters Lap 10)
+    let resolvedSyncState = syncState;
+    if (!finalLapConveyorStopped && shouldStopConveyorForFinalLap()) {
+      finalLapConveyorStopped = true;
+      trackPhysics.setConveyorStopped(true);
+      resolvedSyncState = trackPhysics.conveyor.getSyncState();
+    }
+
+    // 6. Record leader Reference Time Table for smooth timestamp gap calculation
     const sortedNow = Array.from(runtimes.values()).sort(sortOrderDirect);
     const leader = sortedNow[0];
     if (leader && leader.progressM >= 0) {
@@ -1408,7 +1740,7 @@ export function createRaceSimulationController(
 
     updateHysteresisOrder(dt);
 
-    // 6. Finish vs Red Flag checks (Finish takes precedence once leader completes totalLaps)
+    // 7. Finish vs Red Flag checks (Finish takes precedence once leader completes totalLaps)
     const leaderCompletedLaps = getLeaderCompletedLaps();
     const anyFinished = sortedNow.some((r) => r.status === 'finished');
     const activeRacers = sortedNow.filter((r) => r.status === 'racing');
@@ -1421,7 +1753,7 @@ export function createRaceSimulationController(
       if (activeRacers.length === 0 || raceClockSec - finishGraceStartSec >= finishGraceSec) {
         finishMainRace();
       }
-      return syncState;
+      return resolvedSyncState;
     }
 
     flagStatus = stuckList.length > 0 ? 'YELLOW' : 'GREEN';
@@ -1431,7 +1763,7 @@ export function createRaceSimulationController(
       triggerRedFlag(
         weather === 'storm' || weather === 'rain' ? 'extreme_weather' : 'mass_crash',
       );
-      return syncState;
+      return resolvedSyncState;
     }
     if (
       scenario === 'red_flag_under_half' &&
@@ -1440,32 +1772,33 @@ export function createRaceSimulationController(
       triggerRedFlag(
         weather === 'storm' || weather === 'rain' ? 'extreme_weather' : 'mass_crash',
       );
-      return syncState;
+      return resolvedSyncState;
     }
     if (scenario === 'red_flag_over_half' && leaderCompletedLaps >= Math.ceil(totalLaps / 2)) {
       triggerRedFlag(
         weather === 'storm' || weather === 'rain' ? 'extreme_weather' : 'mass_crash',
       );
-      return syncState;
+      return resolvedSyncState;
     }
 
     if (weatherState.shouldTriggerRedFlag) {
       triggerRedFlag('extreme_weather');
-      return syncState;
+      return resolvedSyncState;
     }
 
     const dnfCount = sortedNow.filter((r) => r.status === 'dnf').length;
-    const onlyOneLeft = participantCodes.length > 1 && activeRacers.length <= 1;
-    if (
-      dnfCount >= massCrashDnfThreshold ||
-      stuckList.length >= YELLOW_FLAG_TUNING.massCrashStuckThreshold ||
-      onlyOneLeft
-    ) {
+    const isFinalLap = leaderCompletedLaps >= totalLaps - 1 || finalLapConveyorStopped;
+    const noActiveRacersLeft = activeRacers.length === 0;
+    const massCrashTriggered =
+      !isFinalLap &&
+      (dnfCount >= massCrashDnfThreshold ||
+        stuckList.length >= YELLOW_FLAG_TUNING.massCrashStuckThreshold);
+    if (noActiveRacersLeft || massCrashTriggered) {
       triggerRedFlag('mass_crash');
-      return syncState;
+      return resolvedSyncState;
     }
 
-    return syncState;
+    return resolvedSyncState;
   };
 
   const startQualifyingImpl = (): void => {
@@ -1477,10 +1810,13 @@ export function createRaceSimulationController(
 
     if (config.initialQualifyingGrid && config.initialQualifyingGrid.length === participantCodes.length) {
       qualifyingGrid = [...config.initialQualifyingGrid];
+      qualifyingOrder = [...qualifyingGrid];
       phase = 'GRID_READY';
       phaseClockSec = 0;
       countdownSec = gridCountdownSec;
       flagStatus = 'GREEN';
+      finalLapConveyorStopped = false;
+      pendingTransition = null;
       emergencyRespawnCount = 0;
       emergencySpawnCooldownSec = 0;
       trackPhysics.resetConveyor();
@@ -1489,11 +1825,22 @@ export function createRaceSimulationController(
       return;
     }
 
+    clearMarbleBodies();
+    despawnEmergencyMarble();
+    qualifyingOrder = initialOrder;
+    qualifyingGrid = [...initialOrder];
+    soloRunnerIndex = 0;
+    soloRunnerActive = false;
+    soloRunStartSec = 0;
+    soloGateOpenSec = null;
+    soloTransitionTimerSec = 0;
+    finalLapConveyorStopped = false;
+    pendingTransition = null;
+
     phase = 'QUALIFYING_SPRINT';
     phaseClockSec = 0;
     raceClockSec = 0;
     countdownSec = 0;
-    qualifyingGraceStartSec = null;
     flagStatus = 'GREEN';
     redFlagReason = null;
     officialResult = null;
@@ -1503,7 +1850,18 @@ export function createRaceSimulationController(
     weatherController.reset();
     trackPhysics.resetConveyor();
     startGate.resetClosed();
-    spawnParticipantsOnGrid(initialOrder, 'qualifying');
+
+    const poleSpawn = sampled.startSpawnPoints[0] ?? [0, 0, 0];
+    for (const code of qualifyingOrder) {
+      runtimes.set(code, createRuntimeEntry(code, poleSpawn, null, 'qualifying', 'pending'));
+    }
+    displayOrder = [...qualifyingOrder];
+    candidateHoldTime.clear();
+    leaderTimeBuckets = [];
+    pendingImpacts.length = 0;
+
+    spawnSoloQualifier(0);
+    refreshQualifyingDisplayOrder();
   };
 
   let controllerDisposed = false;
@@ -1523,6 +1881,8 @@ export function createRaceSimulationController(
       trackIntroDurationSec = clamp(durationSec, 1.0, 20.0);
       countdownSec = trackIntroDurationSec;
       flagStatus = 'GREEN';
+      finalLapConveyorStopped = false;
+      pendingTransition = null;
       redFlagReason = null;
       officialResult = null;
       calculatedPoints = null;
@@ -1534,6 +1894,7 @@ export function createRaceSimulationController(
 
     skipTrackIntro() {
       if (phase === 'TRACK_INTRO') {
+        pendingTransition = null;
         startQualifyingImpl();
       }
     },
@@ -1543,8 +1904,30 @@ export function createRaceSimulationController(
     skipCountdown() {
       if (phase === 'GRID_READY') {
         countdownSec = 0;
+        pendingTransition = null;
         enterMainRace();
       }
+    },
+
+    getPendingPhaseTransition() {
+      return pendingTransition;
+    },
+
+    confirmPendingPhaseTransition() {
+      const pending = pendingTransition;
+      if (!pending) return;
+      pendingTransition = null;
+      if (pending.to === 'QUALIFYING_SPRINT' && phase === 'TRACK_INTRO') {
+        startQualifyingImpl();
+      } else if (pending.to === 'GRID_READY' && phase === 'QUALIFYING_SPRINT') {
+        enterGridReadyFromQualifying();
+      } else if (pending.to === 'RACING_10_LAPS' && phase === 'GRID_READY') {
+        enterMainRace();
+      }
+    },
+
+    getDownhillFinishGate() {
+      return downhillFinishGate;
     },
 
     step(dt = PHYSICS_DT) {
@@ -1558,8 +1941,12 @@ export function createRaceSimulationController(
         trackPhysics.setConveyorStopped(false);
         const syncState = trackPhysics.step(dt, []);
         world.step();
-        if (phaseClockSec >= trackIntroDurationSec) {
-          startQualifyingImpl();
+        if (phaseClockSec >= trackIntroDurationSec && pendingTransition?.from !== 'TRACK_INTRO') {
+          if (deferPhaseTransitions) {
+            pendingTransition = { from: 'TRACK_INTRO', to: 'QUALIFYING_SPRINT' };
+          } else {
+            startQualifyingImpl();
+          }
         }
         return syncState;
       }
@@ -1618,7 +2005,7 @@ export function createRaceSimulationController(
       const leaderCode = displayOrder[0];
       const leaderRt = leaderCode ? runtimes.get(leaderCode) : undefined;
       const leaderboard: MarbleLeaderboardEntry[] = displayOrder
-        .map((code, idx) => {
+        .map((code, idx): MarbleLeaderboardEntry | null => {
           const rt = runtimes.get(code);
           if (!rt) return null;
           const gap = computeLeaderGap(rt, leaderRt);
@@ -1635,6 +2022,7 @@ export function createRaceSimulationController(
             lapsDown: gap.lapsDown,
             bestLapMs: rt.bestLapMs,
             lastLapMs: rt.lastLapMs,
+            qualifyingTimeMs: rt.qualifyingTimeMs,
             status: rt.status,
             isStuck: rt.isStuck,
             dnfReason: rt.dnfReason,
@@ -1644,6 +2032,7 @@ export function createRaceSimulationController(
         .filter((entry): entry is MarbleLeaderboardEntry => entry !== null);
 
       const emergencySnapshot = this.getEmergencyMarbleSnapshot();
+      const qualifyingState = buildSoloQualifyingSnapshot();
 
       const activeStuckCodes = Array.from(runtimes.values())
         .filter((r) => r.status === 'racing' && r.isStuck)
@@ -1662,6 +2051,7 @@ export function createRaceSimulationController(
         conveyorStopped: trackPhysics.isConveyorStopped(),
         startGateOpen: startGate.isOpen(),
         qualifyingGrid: [...qualifyingGrid],
+        qualifyingState,
         leaderboard,
         fastestLapCode,
         fastestLapMs,

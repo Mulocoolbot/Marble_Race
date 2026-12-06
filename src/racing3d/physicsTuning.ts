@@ -159,20 +159,22 @@ export const EMERGENCY_MARBLE_TUNING = Object.freeze({
 } as const);
 
 export const CAMERA_DIRECTOR_TUNING = Object.freeze({
+  /** Strict minimum dwell time (milliseconds) for routine camera cuts to prevent jitter. */
+  minDwellMs: 5500,
   /** Minimum hold time (seconds) before routine broadcast cuts. */
-  minCutCooldownSec: 4.5,
+  minCutCooldownSec: 5.5,
   /** Maximum hold duration (seconds) for onboard/trackside shots before returning to base. */
-  maxShotHoldSec: 6.8,
+  maxShotHoldSec: 8.0,
   /** Minimum hold duration (seconds) for tight top-5 duel coverage. */
-  duelHoldMinSec: 4.2,
+  duelHoldMinSec: 5.5,
   /** Maximum hold duration (seconds) for tight top-5 duel coverage. */
-  duelHoldMaxSec: 5.8,
+  duelHoldMaxSec: 7.5,
   /** Gap threshold (seconds) among top 5 active racers to trigger duel coverage. */
   duelGapThresholdSec: 0.4,
   /** Interval (seconds) between periodic grandstand/drone cutaways. */
-  cutawayIntervalSec: 11.5,
+  cutawayIntervalSec: 14.0,
   /** Hold duration (seconds) for grandstand/drone cutaway shots. */
-  cutawayHoldSec: 4.8,
+  cutawayHoldSec: 5.8,
   /** Cooldown (seconds) between automatic incident replay interruptions. */
   incidentReplayCooldownSec: 10.0,
   /** Cooldown (seconds) for direct CameraManager auto-replay fallback. */
@@ -180,9 +182,9 @@ export const CAMERA_DIRECTOR_TUNING = Object.freeze({
   /** Playback speed multiplier during Instant Replay. */
   replayPlaybackSpeed: 0.6,
   /** Minimum dwell time (seconds) on a trackside camera mount before switching. */
-  tracksideMinDwellSec: 2.2,
+  tracksideMinDwellSec: 5.5,
   /** Minimum dwell time (seconds) on a grandstand spectator bay before switching. */
-  spectatorMinDwellSec: 4.0,
+  spectatorMinDwellSec: 5.5,
 } as const);
 
 export const VISUAL_FX_TUNING = Object.freeze({
@@ -233,6 +235,16 @@ export const RACE_PACING_TUNING = Object.freeze({
   qualifyingTimeoutSec: 70.0,
   /** Grace window (seconds) after first qualifier finishes 1 lap. */
   qualifyingFinishGraceSec: 18.0,
+  /** Per-runner timeout (seconds) during Solo 1-by-1 Qualifying. */
+  soloQualifyingTimeoutSec: 24.0,
+  /** Short handover delay (seconds) between consecutive Solo Qualifying runners. */
+  soloQualifyingTransitionSec: 0.45,
+  /** Grace period (seconds) before Solo Qualifying stuck checks begin. */
+  soloQualifyingStuckGraceSec: 2.0,
+  /** Continuous stall duration (seconds) before Solo Qualifying marks a runner DNF. */
+  soloQualifyingStuckConfirmSec: 4.5,
+  /** Normalized spline coordinate for the downhill finish gate before the conveyor funnel. */
+  downhillFinishGateT: 0.96,
   /** Grace window (seconds) after race leader crosses the finish line. */
   finishGraceSec: 20.0,
   /** Distance bucket resolution (meters) for smooth leader timestamp gaps. */

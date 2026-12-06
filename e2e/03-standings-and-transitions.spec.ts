@@ -5,16 +5,19 @@ import {
   seedAuthenticatedE2eUser,
 } from './helpers';
 
-test.describe('Phase 1 & 3 — Logo Wipe Transitions, 4-Stage Standings & Pre-Round Standings', () => {
-  test('verifies Logo Wipe transitions, 4-stage classification tabs, and Pre-Round Overall Standings flow', async ({
+test.describe('Phase 5 — Simplified Race Hub, 4-Stage Standings & Pre-Round Standings', () => {
+  test('verifies simplified Race Hub (START RACE, Group Filter, 4-Stage tabs) and Pre-Round Standings flow', async ({
     page,
   }) => {
     const errors = attachErrorWatchers(page);
     await seedAuthenticatedE2eUser(page);
     await completeNewChampionshipFlow(page);
 
+    await expect(page.locator('nav')).toHaveCount(0);
     const hub = page.getByRole('region', { name: 'Championship Hub' });
     await expect(hub).toBeVisible();
+    await expect(hub.getByRole('button', { name: /^Back$/i })).toBeVisible();
+    await expect(hub.getByTestId('rec-full-event-button')).toBeVisible();
 
     // Verify 4-Stage Navigation Tabs structure
     const stageTablist = hub.getByRole('tablist', { name: 'Championship 4-Stage Navigation' });
@@ -27,7 +30,8 @@ test.describe('Phase 1 & 3 — Logo Wipe Transitions, 4-Stage Standings & Pre-Ro
     await expect(stageTabs.nth(2)).toContainText('Play-off');
     await expect(stageTabs.nth(3)).toContainText('World Championship');
 
-    // Verify Group Stage standings tables are visible & locked stages show unlock notice
+    // Verify Group Filter & Group Stage standings tables & locked stages
+    await expect(hub.getByRole('group', { name: 'Group Filter' })).toBeVisible();
     await expect(hub.getByRole('table').first()).toBeVisible();
 
     await stageTabs.nth(1).click();
@@ -42,8 +46,10 @@ test.describe('Phase 1 & 3 — Logo Wipe Transitions, 4-Stage Standings & Pre-Ro
     await stageTabs.nth(0).click();
     await expect(hub.getByRole('table').first()).toBeVisible();
 
-    // Launch Live 3D Race -> triggers Logo Wipe Transition + Pre-Round Overall Standings
-    await hub.getByRole('button', { name: /Launch Live 3D Race/i }).click();
+    // Simplified NextRacePanel: single START RACE CTA (no manual weather/simulate overrides)
+    const startRaceBtn = hub.getByRole('button', { name: /START RACE/i });
+    await expect(startRaceBtn).toBeVisible();
+    await startRaceBtn.click();
 
     await expect(page.getByTestId('logo-wipe-transition')).toBeVisible();
 

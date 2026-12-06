@@ -122,14 +122,15 @@ describe('Sprint 7 — Weather System, Qualifying, Yellow Flag, Emergency Marble
     }
   });
 
-  it('runs Phase A Qualifying Sprint (1 lap) -> sets Pole Position #1 & places qualifying DNF at back of grid', () => {
+  it('runs Phase A Solo 1-by-1 Qualifying (no conveyor climb) -> ranks by fastest lap time & places qualifying DNF at back of grid', () => {
     const track = getTrackForRound(1);
     const ctrl = createRaceSimulationController(RAPIER, {
       blueprint: track,
       participantCodes: ['IDN', 'JPN', 'AUS', 'BRA'],
       totalLaps: 10,
       gridCountdownSec: 1.0,
-      qualifyingTimeoutSec: 30.0,
+      soloQualifyingTimeoutSec: 30.0,
+      soloQualifyingTransitionSec: 0,
       seed: 'qual-test',
     });
 
@@ -138,19 +139,35 @@ describe('Sprint 7 — Weather System, Qualifying, Yellow Flag, Emergency Marble
       ctrl.startQualifying();
       expect(ctrl.getPhase()).toBe('QUALIFYING_SPRINT');
 
-      // Step briefly to open start gate
-      stepSeconds(ctrl, 0.5);
+      // Only 1 marble body is spawned at a time for Solo Qualifying
+      expect(ctrl.getMarbleTransforms()).toHaveLength(1);
+      const qState0 = ctrl.getSnapshot().qualifyingState!;
+      expect(qState0.mode).toBe('solo');
+      expect(qState0.totalRunners).toBe(4);
+      const runnerOrder: string[] = [];
 
-      // Force BRA OOB during qualifying -> must be placed at the back of the grid
-      const oobPos: Vec3Tuple = [0, ctrl.sampled.bounds.min[1] - 20, 0];
-      ctrl.forcePositionForTest?.('BRA', oobPos);
-      ctrl.step(PHYSICS_DT);
+      // Drive each solo runner sequentially: 1st runner DNF, others finish at distinct speeds
+      for (let i = 0; i < 4; i += 1) {
+        const snapNow = ctrl.getSnapshot();
+        const activeCode = snapNow.qualifyingState?.currentRunnerCode;
+        expect(activeCode).toBeTruthy();
+        runnerOrder.push(activeCode!);
+        expect(ctrl.getMarbleTransforms()).toHaveLength(1);
 
-      // Cross Start/Finish initially for IDN, JPN, AUS
-      const sf = ctrl.sampled.startFinishGate;
-      for (const code of ['IDN', 'JPN', 'AUS']) {
+        stepSeconds(ctrl, 0.35);
+
+        if (i === 0) {
+          // Force first runner OOB -> DNF placed at the very back of the grid
+          const oobPos: Vec3Tuple = [0, ctrl.sampled.bounds.min[1] - 20, 0];
+          ctrl.forcePositionForTest?.(activeCode!, oobPos);
+          ctrl.step(PHYSICS_DT);
+          continue;
+        }
+
+        // Cross Start/Finish initially, then checkpoints + downhill finish gate (no conveyor needed)
+        const sf = ctrl.sampled.startFinishGate;
         ctrl.forcePositionForTest?.(
-          code,
+          activeCode!,
           [
             sf.position[0] - sf.tangent[0] * 0.35,
             sf.position[1] + 0.25,
@@ -158,23 +175,108 @@ describe('Sprint 7 — Weather System, Qualifying, Yellow Flag, Emergency Marble
           ],
           [sf.tangent[0] * 14, sf.tangent[1] * 14, sf.tangent[2] * 14],
         );
-      }
-      stepSeconds(ctrl, 0.15);
+        stepSeconds(ctrl, 0.12);
 
-      // JPN finishes qualifying 1 lap first -> Pole Position #1
-      driveMarbleThroughOneLap(ctrl, 'JPN', 16);
-      driveMarbleThroughOneLap(ctrl, 'IDN', 15);
-      driveMarbleThroughOneLap(ctrl, 'AUS', 14);
+        // Give runner 1 slow time (extra wait), runner 2 fastest time, runner 3 middle time
+        if (i === 1) {
+          stepSeconds(ctrl, 0.9);
+        } else if (i === 3) {
+          stepSeconds(ctrl, 0.4);
+        }
+
+        const df = ctrl.getDownhillFinishGate();
+        const gates = [...ctrl.sampled.checkpoints, df];
+        for (const gate of gates) {
+          const beforePos: Vec3Tuple = [
+            gate.position[0] - gate.tangent[0] * 0.4,
+            gate.position[1] - gate.tangent[1] * 0.4 + 0.25,
+            gate.position[2] - gate.tangent[2] * 0.4,
+          ];
+          ctrl.forcePositionForTest?.(activeCode!, beforePos, [
+            gate.tangent[0] * 16,
+            gate.tangent[1] * 16,
+            gate.tangent[2] * 16,
+          ]);
+          for (let s = 0; s < 6; s += 1) {
+            ctrl.step(PHYSICS_DT);
+          }
+        }
+      }
 
       expect(ctrl.getPhase()).toBe('GRID_READY');
       const gridSnap = ctrl.getSnapshot();
-      expect(gridSnap.qualifyingGrid).toEqual(['JPN', 'IDN', 'AUS', 'BRA']);
+      // Fastest runner (runnerOrder[2]) -> Pole P1; middle (runnerOrder[3]) -> P2; slowest (runnerOrder[1]) -> P3; DNF (runnerOrder[0]) -> P4
+      expect(gridSnap.qualifyingGrid).toEqual([
+        runnerOrder[2],
+        runnerOrder[3],
+        runnerOrder[1],
+        runnerOrder[0],
+      ]);
       expect(gridSnap.startGateOpen).toBe(false);
 
       // Countdown transitions to Phase B Main Race
       stepSeconds(ctrl, 1.1);
       expect(ctrl.getPhase()).toBe('RACING_10_LAPS');
       expect(ctrl.getSnapshot().startGateOpen).toBe(true);
+    } finally {
+      ctrl.dispose();
+    }
+  });
+
+  it('stops Conveyor Belt once the last active (non-DNF) marble enters the Final Lap (Lap 10)', () => {
+    const track = getTrackForRound(1);
+    const ctrl = createRaceSimulationController(RAPIER, {
+      blueprint: track,
+      participantCodes: ['IDN', 'JPN', 'AUS'],
+      initialQualifyingGrid: ['IDN', 'JPN', 'AUS'],
+      gridCountdownSec: 0.1,
+      totalLaps: 2,
+      seed: 'final-lap-conveyor-stop',
+    });
+
+    try {
+      ctrl.startQualifying();
+      stepSeconds(ctrl, 0.15);
+      expect(ctrl.getPhase()).toBe('RACING_10_LAPS');
+      expect(ctrl.isConveyorStopped()).toBe(false);
+
+      const sf = ctrl.sampled.startFinishGate;
+      for (const code of ['IDN', 'JPN', 'AUS']) {
+        ctrl.forcePositionForTest?.(
+          code,
+          [
+            sf.position[0] - sf.tangent[0] * 0.3,
+            sf.position[1] + 0.25,
+            sf.position[2] - sf.tangent[2] * 0.3,
+          ],
+          [sf.tangent[0] * 15, sf.tangent[1] * 15, sf.tangent[2] * 15],
+        );
+      }
+      stepSeconds(ctrl, 0.15);
+
+      // Leader IDN enters Final Lap (Lap 2), while JPN and AUS are still on Lap 1 -> conveyor stays ON
+      driveMarbleThroughOneLap(ctrl, 'IDN', 16);
+      expect(ctrl.getSnapshot().leaderCompletedLaps).toBe(1);
+      expect(ctrl.isConveyorStopped()).toBe(false);
+      expect(ctrl.getConveyorSyncState().stopped).toBe(false);
+      expect(ctrl.getConveyorSyncState().beltSpeed).toBeGreaterThan(0);
+
+      // JPN enters Final Lap (Lap 2), AUS still on Lap 1 -> conveyor STILL ON
+      driveMarbleThroughOneLap(ctrl, 'JPN', 16);
+      expect(ctrl.isConveyorStopped()).toBe(false);
+
+      // Last active marble AUS enters Final Lap (Lap 2) -> Conveyor Belt stops immediately!
+      driveMarbleThroughOneLap(ctrl, 'AUS', 16);
+      expect(ctrl.isConveyorStopped()).toBe(true);
+      expect(ctrl.getSnapshot().conveyorStopped).toBe(true);
+      expect(ctrl.getConveyorSyncState().stopped).toBe(true);
+      expect(ctrl.getConveyorSyncState().beltSpeed).toBe(0);
+
+      // Conveyor phase remains frozen across further steps while marbles finish via downhillFinishGate
+      const frozenPhase = ctrl.getConveyorSyncState().phase;
+      stepSeconds(ctrl, 0.5);
+      expect(ctrl.getConveyorSyncState().phase).toBe(frozenPhase);
+      expect(ctrl.getConveyorSyncState().stopped).toBe(true);
     } finally {
       ctrl.dispose();
     }
@@ -548,6 +650,140 @@ describe('Sprint 7 — Weather System, Qualifying, Yellow Flag, Emergency Marble
       expect(store.getState().saveSyncStatus).toBe('saved');
     } finally {
       unsub();
+    }
+  });
+
+  it('starts Solo Qualifying timer strictly when the start gate opens and leaks zero physics bodies/colliders between runners', () => {
+    const track = getTrackForRound(1);
+    const ctrl = createRaceSimulationController(RAPIER, {
+      blueprint: track,
+      participantCodes: ['IDN', 'JPN', 'AUS'],
+      gridCountdownSec: 0.1,
+      soloQualifyingTransitionSec: 0,
+      totalLaps: 10,
+      seed: 'solo-gate-timer-zero-leak',
+    });
+
+    try {
+      ctrl.startQualifying();
+
+      // Gate is closed for the first 0.25s -> qualifying timer must remain at 0ms
+      stepSeconds(ctrl, 0.2);
+      const closedSnap = ctrl.getSnapshot();
+      expect(closedSnap.startGateOpen).toBe(false);
+      expect(closedSnap.qualifyingState?.currentRunElapsedMs).toBe(0);
+
+      const world = ctrl.getPhysicsWorld();
+      const baselineBodies = world.bodies.len();
+      const baselineColliders = world.colliders.len();
+
+      // Open gate (>= 0.25s) -> timer starts strictly upon gate open
+      stepSeconds(ctrl, 0.15);
+      const openSnap = ctrl.getSnapshot();
+      expect(openSnap.startGateOpen).toBe(true);
+      expect(openSnap.qualifyingState?.currentRunElapsedMs).toBeGreaterThan(0);
+      expect(openSnap.qualifyingState?.currentRunElapsedMs).toBeLessThan(200);
+
+      // Run all 3 solo runners to completion/DNF and verify zero body/collider leaks
+      for (let i = 0; i < 3; i += 1) {
+        if (i > 0) {
+          expect(ctrl.getSnapshot().startGateOpen).toBe(false);
+          expect(ctrl.getSnapshot().qualifyingState?.currentRunElapsedMs).toBe(0);
+          stepSeconds(ctrl, 0.35);
+          expect(ctrl.getSnapshot().startGateOpen).toBe(true);
+        }
+        expect(world.bodies.len()).toBe(baselineBodies);
+        expect(world.colliders.len()).toBe(baselineColliders);
+
+        const activeCode = ctrl.getSnapshot().qualifyingState!.currentRunnerCode!;
+        ctrl.forcePositionForTest?.(activeCode, [0, ctrl.sampled.bounds.min[1] - 25, 0]);
+        ctrl.step(PHYSICS_DT);
+      }
+
+      expect(ctrl.getPhase()).toBe('GRID_READY');
+      // On grid with 3 marbles, body/collider delta over 1-runner baseline is exactly +2 marbles (+2 bodies, +2 colliders)
+      expect(world.bodies.len()).toBe(baselineBodies + 2);
+      expect(world.colliders.len()).toBe(baselineColliders + 2);
+    } finally {
+      ctrl.dispose();
+    }
+  });
+
+  it('stops Conveyor Belt and avoids false Red Flag when all marbles except 1 DNF and the lone survivor enters Lap 10', () => {
+    const track = getTrackForRound(1);
+    const participants = ['IDN', 'JPN', 'AUS', 'BRA', 'FRA', 'GER'];
+    const ctrl = createRaceSimulationController(RAPIER, {
+      blueprint: track,
+      participantCodes: participants,
+      gridSize: 6,
+      initialQualifyingGrid: participants,
+      gridCountdownSec: 0.1,
+      totalLaps: 10,
+      massCrashDnfThreshold: 4,
+      finishGraceSec: 0.1,
+      seed: 'sole-survivor-lap10',
+    });
+
+    try {
+      ctrl.startQualifying();
+      stepSeconds(ctrl, 0.15);
+      expect(ctrl.getPhase()).toBe('RACING_10_LAPS');
+
+      const sf = ctrl.sampled.startFinishGate;
+      ctrl.forcePositionForTest?.(
+        'IDN',
+        [
+          sf.position[0] - sf.tangent[0] * 0.3,
+          sf.position[1] + 0.25,
+          sf.position[2] - sf.tangent[2] * 0.3,
+        ],
+        [sf.tangent[0] * 16, sf.tangent[1] * 16, sf.tangent[2] * 16],
+      );
+      stepSeconds(ctrl, 0.12);
+
+      // Advance sole survivor IDN through Laps 1..9 cleanly
+      for (let lap = 1; lap <= 9; lap += 1) {
+        driveMarbleThroughOneLap(ctrl, 'IDN', 18);
+      }
+      expect(ctrl.getSnapshot().leaderCompletedLaps).toBe(9);
+      expect(ctrl.isConveyorStopped()).toBe(false);
+
+      // All remaining 5 rivals suffer OOB DNF as Final Lap (Lap 10) begins
+      for (const code of participants.slice(1)) {
+        ctrl.forcePositionForTest?.(code, [0, ctrl.sampled.bounds.min[1] - 25, 0]);
+      }
+      ctrl.step(PHYSICS_DT);
+
+      const finalLapSnap = ctrl.getSnapshot();
+      expect(ctrl.getPhase()).toBe('RACING_10_LAPS');
+      expect(finalLapSnap.conveyorStopped).toBe(true);
+      expect(ctrl.isConveyorStopped()).toBe(true);
+      expect(ctrl.getConveyorSyncState().stopped).toBe(true);
+
+      // Lone survivor finishes Lap 10 across downhillFinishGate -> FINISHED (never Red Flagged)
+      const df = ctrl.getDownhillFinishGate();
+      for (const cp of ctrl.sampled.checkpoints) {
+        ctrl.forcePositionForTest?.(
+          'IDN',
+          [cp.position[0] - cp.tangent[0] * 0.35, cp.position[1] + 0.25, cp.position[2] - cp.tangent[2] * 0.35],
+          [cp.tangent[0] * 18, cp.tangent[1] * 18, cp.tangent[2] * 18],
+        );
+        stepSeconds(ctrl, 0.1);
+      }
+      ctrl.forcePositionForTest?.(
+        'IDN',
+        [df.position[0] - df.tangent[0] * 0.35, df.position[1] + 0.25, df.position[2] - df.tangent[2] * 0.35],
+        [df.tangent[0] * 18, df.tangent[1] * 18, df.tangent[2] * 18],
+      );
+      stepSeconds(ctrl, 0.25);
+
+      expect(ctrl.getPhase()).toBe('FINISHED');
+      const result = ctrl.getResult()!;
+      expect(result.redFlagged).toBe(false);
+      expect(result.finishOrder[0]).toBe('IDN');
+      expect(result.dnfCodes).toHaveLength(5);
+    } finally {
+      ctrl.dispose();
     }
   });
 });

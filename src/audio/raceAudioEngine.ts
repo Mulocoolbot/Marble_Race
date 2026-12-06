@@ -122,7 +122,8 @@ function getPovMarbleProximityFactor(pov: CameraPovMode): number {
     case 'incident_replay':
       return 0.88;
     case 'trackside':
-      return 0.72;
+    case 'finish_cam':
+      return 0.75;
     case 'drone':
       return 0.52;
     case 'spectator':

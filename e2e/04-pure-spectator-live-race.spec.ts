@@ -5,8 +5,8 @@ import {
   seedAuthenticatedE2eUser,
 } from './helpers';
 
-test.describe('Phase 2 & 3 — Pure Spectator 3D Live Race, AI POV, Commentator Identity & 1-Click REC', () => {
-  test('verifies Looping Logo Loader, active 3D WebGL canvas, zero manual playback/camera controls, AI POV + speaker badges, and 1-Click REC auto-download', async ({
+test.describe('Sprint 19 — Fullscreen Live Race, Pure Spectator HUD, AI POV, Commentator Identity & 1-Click REC', () => {
+  test('verifies 100% fullscreen 3D WebGL arena, Looping Logo Loader, zero manual playback/camera controls, AI POV + speaker badges, and 1-Click REC', async ({
     page,
   }) => {
     test.setTimeout(90_000);
@@ -15,14 +15,14 @@ test.describe('Phase 2 & 3 — Pure Spectator 3D Live Race, AI POV, Commentator 
     await completeNewChampionshipFlow(page);
 
     const hub = page.getByRole('region', { name: 'Championship Hub' });
-    await hub.getByRole('button', { name: /Launch Live 3D Race/i }).click();
+    await hub.getByRole('button', { name: /START RACE/i }).click();
 
     const preRoundView = page.getByTestId('pre-round-standings-view');
     await expect(preRoundView).toBeVisible();
     await preRoundView.getByRole('button', { name: /Enter 3D Track Opening/i }).click();
 
-    // 1. Looping Logo Loader renders during 3D + neural voice init
-    const arena = page.getByRole('region', { name: 'Live 3D Race Arena' });
+    // 1. Fullscreen container & Looping Logo Loader during 3D + neural voice init
+    const arena = page.getByTestId('live-race-fullscreen');
     await expect(arena).toBeVisible({ timeout: 30_000 });
 
     const loaderStatus = arena.getByRole('status');
@@ -33,13 +33,14 @@ test.describe('Phase 2 & 3 — Pure Spectator 3D Live Race, AI POV, Commentator 
     await expect(povBadge).toBeVisible({ timeout: 25_000 });
     await expect(loaderStatus).toHaveCount(0);
 
-    // 2. Verify active Three.js WebGL canvas with non-zero bounding box
+    // 2. Verify active Three.js WebGL canvas fills 100% of the fullscreen viewport
+    const viewport = page.viewportSize()!;
     const canvas = arena.locator('canvas').first();
     await expect(canvas).toBeVisible();
     const box = await canvas.boundingBox();
     expect(box).not.toBeNull();
-    expect(box!.width).toBeGreaterThan(200);
-    expect(box!.height).toBeGreaterThan(200);
+    expect(box!.width).toBeGreaterThanOrEqual(viewport.width - 2);
+    expect(box!.height).toBeGreaterThanOrEqual(viewport.height - 2);
 
     // 3. Pure Spectator audit: NO Pause, 1x, 2x, Skip, or manual Camera Switcher buttons
     const forbiddenButtonLabels = [

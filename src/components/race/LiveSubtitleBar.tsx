@@ -10,9 +10,15 @@ export interface LiveSubtitleBarProps {
   readonly commentary: CommentatorState;
   readonly activePov: CameraPovMode;
   readonly muted: boolean;
+  readonly className?: string;
 }
 
-export function LiveSubtitleBar({ commentary, activePov, muted }: LiveSubtitleBarProps) {
+export function LiveSubtitleBar({
+  commentary,
+  activePov,
+  muted,
+  className = '',
+}: LiveSubtitleBarProps) {
   const line = commentary.currentLine;
   const povLabel = getBroadcastPovBadge(line?.pov ?? activePov);
   const speaker =
@@ -30,7 +36,7 @@ export function LiveSubtitleBar({ commentary, activePov, muted }: LiveSubtitleBa
     <div
       aria-label="Live Commentary Subtitle"
       aria-live="polite"
-      className="flex flex-col gap-2 rounded-2xl border border-[#242A36] border-l-4 border-l-[#E10600] bg-[#0D1016] px-3.5 py-2.5 text-[#F4F6FA] sm:px-4 sm:py-3"
+      className={`flex flex-col gap-2 rounded-2xl border border-[#242A36] border-l-4 border-l-[#E10600] bg-[#0D1016]/88 px-3.5 py-2.5 text-[#F4F6FA] backdrop-blur-sm sm:px-4 sm:py-3 ${className}`.trim()}
     >
       <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">

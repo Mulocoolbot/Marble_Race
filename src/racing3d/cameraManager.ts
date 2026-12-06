@@ -6,7 +6,7 @@ import {
   type CameraDirector,
   type DirectorShotReason,
 } from './cameraDirector';
-import { CAMERA_DIRECTOR_TUNING } from './physicsTuning';
+import { CAMERA_DIRECTOR_TUNING, RACE_PACING_TUNING } from './physicsTuning';
 import type { MarbleTransformSnapshot, RaceTelemetrySnapshot } from './raceController';
 import {
   createReplayBuffer,
@@ -30,7 +30,8 @@ export type CameraPovMode =
   | 'trackside'
   | 'follow_leader'
   | 'incident_replay'
-  | 'racer_3rd_person';
+  | 'racer_3rd_person'
+  | 'finish_cam';
 
 export type PipCorner = 'bottom-right' | 'bottom-left';
 
@@ -247,6 +248,40 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
     (sampled.bounds.min[2] + sampled.bounds.max[2]) * 0.5,
   );
 
+  // Precompute steady Finish Line Camera overlooking the downhill finish gate facing oncoming marbles
+  const finishGateSample = samplePointAtT(sampled, RACE_PACING_TUNING.downhillFinishGateT);
+  const finishApproachSample = samplePointAtT(
+    sampled,
+    Math.max(0.5, RACE_PACING_TUNING.downhillFinishGateT - 0.08),
+  );
+  const finishSideOffset = finishGateSample.width * 0.42 + 1.5;
+  const finishCamPos = new THREE.Vector3(
+    finishGateSample.position[0] +
+      finishGateSample.tangent[0] * 5.2 +
+      finishGateSample.right[0] * finishSideOffset +
+      finishGateSample.up[0] * 2.5,
+    finishGateSample.position[1] +
+      finishGateSample.tangent[1] * 5.2 +
+      finishGateSample.right[1] * finishSideOffset +
+      finishGateSample.up[1] * 2.5,
+    finishGateSample.position[2] +
+      finishGateSample.tangent[2] * 5.2 +
+      finishGateSample.right[2] * finishSideOffset +
+      finishGateSample.up[2] * 2.5,
+  );
+  const finishCamLookAt = new THREE.Vector3(
+    finishGateSample.position[0] - finishGateSample.tangent[0] * 3.4 + finishGateSample.up[0] * 0.35,
+    finishGateSample.position[1] - finishGateSample.tangent[1] * 3.4 + finishGateSample.up[1] * 0.35,
+    finishGateSample.position[2] - finishGateSample.tangent[2] * 3.4 + finishGateSample.up[2] * 0.35,
+  ).lerp(
+    new THREE.Vector3(
+      finishApproachSample.position[0],
+      finishApproachSample.position[1] + 0.3,
+      finishApproachSample.position[2],
+    ),
+    0.25,
+  );
+
   let mode: CameraPovMode = options.enableAutoDirector ? 'drone' : 'follow_leader';
   let previousMode: CameraPovMode = mode;
   let selectedRacerCode: CountryCode | null = null;
@@ -303,6 +338,12 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
     snapshot: RaceTelemetrySnapshot,
     transforms: readonly MarbleTransformSnapshot[],
   ): MarbleTransformSnapshot | undefined => {
+    if (snapshot.phase === 'QUALIFYING_SPRINT' && snapshot.qualifyingState?.currentRunnerCode) {
+      const soloTarget = transforms.find(
+        (t) => t.code === snapshot.qualifyingState?.currentRunnerCode,
+      );
+      if (soloTarget) return soloTarget;
+    }
     for (const entry of snapshot.leaderboard) {
       if (entry.status === 'dnf') continue;
       const found = transforms.find((t) => t.code === entry.code);
@@ -703,6 +744,8 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
           leaderCompletedLaps: snapshot.leaderCompletedLaps,
           totalLaps: snapshot.totalLaps,
           leaderSampleT: leader?.sampleT ?? sampled.startFinishGate.t,
+          leaderFinished: snapshot.leaderboard.some((e) => e.status === 'finished'),
+          flagStatus: snapshot.flagStatus,
           leaderboard: snapshot.leaderboard,
           isReplayActive: replayActive,
           replayAvailable: replayBuffer.getDurationSec() >= 1.2,
@@ -711,7 +754,15 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
         });
         directorReason = decision.reason;
 
-        if (decision.shouldTriggerReplay && autoReplayEnabled && !replayActive) {
+        if (decision.pov === 'finish_cam') {
+          if (replayActive) {
+            endReplaySession();
+          }
+          pendingIncident = null;
+          mode = 'finish_cam';
+          previousMode = 'finish_cam';
+          selectedRacerCode = decision.targetRacerCode;
+        } else if (decision.shouldTriggerReplay && autoReplayEnabled && !replayActive) {
           pipVisible = true;
           const started = startReplaySession(decision.incident ?? pendingIncident);
           pendingIncident = null;
@@ -882,6 +933,12 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
         setCameraFovIfChanged(mainCamera, 54);
         mainCamera.position.copy(smoothMainPos);
         mainCamera.lookAt(smoothMainLook);
+      } else if (mode === 'finish_cam') {
+        smoothMainPos.copy(finishCamPos);
+        smoothMainLook.copy(finishCamLookAt);
+        setCameraFovIfChanged(mainCamera, 44);
+        mainCamera.position.copy(finishCamPos);
+        mainCamera.lookAt(finishCamLookAt);
       } else if (mode === 'trackside') {
         const focusTarget =
           (selectedRacerCode ? transforms.find((t) => t.code === selectedRacerCode) : undefined) ??

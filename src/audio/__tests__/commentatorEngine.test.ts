@@ -1,13 +1,15 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   COMMENTATOR_PERSONAS,
   createCommentatorEngine,
   resolveEmotionProsody,
+  TEMPLATE_HISTORY_RING_SIZE,
   type CommentaryEmotion,
   type CommentatorSpeechSink,
   type SpeechSynthesisOptions,
 } from '../commentatorEngine';
+import { COMMENTARY_TEMPLATE_CATEGORIES } from '../commentatorTemplates';
 import type { CameraFocusContext } from '../../racing3d/cameraManager';
 import type { RaceTelemetrySnapshot } from '../../racing3d/raceController';
 import type { LiveWeatherType } from '../../racing3d/weatherSystem';
@@ -510,5 +512,217 @@ describe('Sprint 11 — Duo Personas, Pre-Race Intro & Emotion Intonation Engine
       expect(profile.interLineGapMs).toBeGreaterThan(300);
       expect(profile.interLineGapMs).toBeLessThan(700);
     }
+  });
+});
+
+describe('Sprint 19 — Anti-Repetition Ring Buffer, Rich Banter Catalog & Speech-Completion Guard', () => {
+  it('provides 10+ distinct dialogue variations across every required broadcast category', () => {
+    const categories = Object.entries(COMMENTARY_TEMPLATE_CATEGORIES);
+    expect(categories.length).toBeGreaterThanOrEqual(7);
+    for (const [, list] of categories) {
+      expect(list.length).toBeGreaterThanOrEqual(10);
+      const uniqueIds = new Set(list.map((entry) => entry.id));
+      expect(uniqueIds.size).toBe(list.length);
+    }
+  });
+
+  it('enforces 15-template Anti-Repetition History Ring Buffer before allowing a templateId to repeat', () => {
+    expect(TEMPLATE_HISTORY_RING_SIZE).toBe(15);
+    let nowMs = 10_000;
+    const mock = createMockSpeechSink();
+    const engine = createCommentatorEngine({
+      trackName: 'Monza Marble Circuit',
+      hostLocation: 'Monza, Italy',
+      now: () => nowMs,
+      speechSink: mock.sink,
+    });
+
+    // Speak tpl-01
+    expect(
+      engine.enqueue({
+        text: 'Line 1',
+        templateId: 'tpl-01',
+        priority: 3,
+        kind: 'camera_pov_flavor',
+        pov: 'follow_leader',
+      }),
+    ).toBe(true);
+    mock.completeActive();
+    nowMs += 6_000;
+    engine.tick(nowMs);
+
+    // Repeating tpl-01 immediately is blocked by the 15-item ring buffer
+    expect(
+      engine.enqueue({
+        text: 'Line 1 repeat',
+        templateId: 'tpl-01',
+        priority: 3,
+        kind: 'camera_pov_flavor',
+        pov: 'follow_leader',
+      }),
+    ).toBe(false);
+
+    // Speak 15 more distinct templates (tpl-02 .. tpl-16) to rotate tpl-01 out of the ring buffer
+    for (let i = 2; i <= 16; i += 1) {
+      const tplId = `tpl-${String(i).padStart(2, '0')}`;
+      expect(
+        engine.enqueue({
+          text: `Line ${i}`,
+          templateId: tplId,
+          priority: 3,
+          kind: 'camera_pov_flavor',
+          pov: 'follow_leader',
+        }),
+      ).toBe(true);
+      mock.completeActive();
+      nowMs += 6_000;
+      engine.tick(nowMs);
+    }
+
+    expect(engine.getRecentTemplateIds()).toHaveLength(15);
+    expect(engine.getRecentTemplateIds()).not.toContain('tpl-01');
+
+    // Now tpl-01 is eligible again!
+    expect(
+      engine.enqueue({
+        text: 'Line 1 eligible again',
+        templateId: 'tpl-01',
+        priority: 3,
+        kind: 'camera_pov_flavor',
+        pov: 'follow_leader',
+      }),
+    ).toBe(true);
+    engine.dispose();
+  });
+
+  it('waits cleanly via waitForCurrentSpeechToFinish(maxWaitMs) until speech completes or maxWaitMs elapses', async () => {
+    const mock = createMockSpeechSink();
+    const engine = createCommentatorEngine({
+      trackName: 'Spa-Francorchamps Marble',
+      hostLocation: 'Belgium',
+      speechSink: mock.sink,
+    });
+
+    // Idle resolves immediately
+    await expect(engine.waitForCurrentSpeechToFinish(5000)).resolves.toBeUndefined();
+
+    // While speaking, promise remains pending until completeActive() fires
+    engine.enqueue({
+      text: 'Lights out and away we go!',
+      priority: 1,
+      kind: 'lights_out',
+      pov: 'trackside',
+    });
+    expect(engine.getState().isSpeaking).toBe(true);
+
+    let resolved = false;
+    const waitPromise = engine.waitForCurrentSpeechToFinish(6000).then(() => {
+      resolved = true;
+    });
+
+    await Promise.resolve();
+    expect(resolved).toBe(false);
+
+    mock.completeActive();
+    await waitPromise;
+    expect(resolved).toBe(true);
+
+    // Fallback timeout resolves cleanly if speech never terminates
+    vi.useFakeTimers();
+    try {
+      await vi.advanceTimersByTimeAsync(700);
+      engine.tick(Date.now());
+      engine.enqueue({
+        text: 'Chequered flag!',
+        priority: 1,
+        kind: 'race_winner',
+        pov: 'finish_cam',
+      });
+      expect(engine.getState().isSpeaking).toBe(true);
+      let timedOut = false;
+      const timeoutPromise = engine.waitForCurrentSpeechToFinish(1500).then(() => {
+        timedOut = true;
+      });
+      await vi.advanceTimersByTimeAsync(1400);
+      expect(timedOut).toBe(false);
+      await vi.advanceTimersByTimeAsync(150);
+      await timeoutPromise;
+      expect(timedOut).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      engine.dispose();
+    }
+  });
+
+  it('resolves waitForCurrentSpeechToFinish immediately on mute, TTS error, or dispose without stalling', async () => {
+    // 1. Mute resolves active wait immediately
+    const mockMute = createMockSpeechSink();
+    const muteEngine = createCommentatorEngine({
+      trackName: 'Monza Marble GP',
+      hostLocation: 'Italy',
+      speechSink: mockMute.sink,
+    });
+    muteEngine.enqueue({
+      text: 'Important transition commentary line',
+      priority: 1,
+      kind: 'lights_out',
+      pov: 'trackside',
+    });
+    expect(muteEngine.getState().isSpeaking).toBe(true);
+    let muteResolved = false;
+    const muteWait = muteEngine.waitForCurrentSpeechToFinish(6000).then(() => {
+      muteResolved = true;
+    });
+    muteEngine.setMuted(true);
+    await muteWait;
+    expect(muteResolved).toBe(true);
+    expect(muteEngine.getState().isSpeaking).toBe(false);
+    await expect(muteEngine.waitForCurrentSpeechToFinish(6000)).resolves.toBeUndefined();
+    muteEngine.dispose();
+
+    // 2. Synchronous speechSink.speak() throw does not wedge isSpeaking or stall wait
+    const brokenSink: CommentatorSpeechSink = {
+      isSupported: () => true,
+      speak: () => {
+        throw new Error('TTS backend crashed');
+      },
+      cancel: vi.fn(),
+    };
+    const errEngine = createCommentatorEngine({
+      trackName: 'Monza Marble GP',
+      hostLocation: 'Italy',
+      speechSink: brokenSink,
+    });
+    errEngine.enqueue({
+      text: 'This throws inside speak()',
+      priority: 1,
+      kind: 'lights_out',
+      pov: 'trackside',
+    });
+    expect(errEngine.getState().isSpeaking).toBe(false);
+    await expect(errEngine.waitForCurrentSpeechToFinish(6000)).resolves.toBeUndefined();
+    errEngine.dispose();
+
+    // 3. Dispose (tab close / unmount) resolves pending waiter immediately
+    const mockDispose = createMockSpeechSink();
+    const disposeEngine = createCommentatorEngine({
+      trackName: 'Monza Marble GP',
+      hostLocation: 'Italy',
+      speechSink: mockDispose.sink,
+    });
+    disposeEngine.enqueue({
+      text: 'Unmounting mid-sentence',
+      priority: 1,
+      kind: 'race_winner',
+      pov: 'finish_cam',
+    });
+    expect(disposeEngine.getState().isSpeaking).toBe(true);
+    let disposeResolved = false;
+    const disposeWait = disposeEngine.waitForCurrentSpeechToFinish(6000).then(() => {
+      disposeResolved = true;
+    });
+    disposeEngine.dispose();
+    await disposeWait;
+    expect(disposeResolved).toBe(true);
   });
 });

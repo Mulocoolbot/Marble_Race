@@ -4,7 +4,15 @@ import type { RacePhase, RaceTelemetrySnapshot } from '../racing3d/raceControlle
 import type { LiveWeatherType } from '../racing3d/weatherSystem';
 import { formatTrackRecordTimeMs } from '../types/career';
 import type { CountryCode, RaceWeather } from '../types/tournament';
+import {
+  COMMENTARY_TEMPLATE_CATEGORIES,
+  type CommentaryTemplateCategory,
+  type CommentaryTemplateContext,
+  type CommentaryTemplateEntry,
+} from './commentatorTemplates';
 import type { KokoroVoiceId, NeuralTtsBackend } from './neuralTtsEngine';
+
+export const TEMPLATE_HISTORY_RING_SIZE = 15;
 
 export type CommentaryPriority = 1 | 2 | 3;
 
@@ -12,15 +20,21 @@ export type CommentaryEventKind =
   | 'intro_welcome'
   | 'intro_weather_analysis'
   | 'weather_strategy'
+  | 'solo_qualifying'
   | 'lights_out'
   | 'red_flag'
   | 'final_lap'
+  | 'final_lap_countdown'
   | 'race_winner'
   | 'lead_change'
   | 'yellow_flag_emergency'
   | 'dnf'
   | 'fastest_lap'
   | 'track_record_broken'
+  | 'midfield_duel'
+  | 'steep_descent_speed'
+  | 'corner_weather_analysis'
+  | 'live_standings_shift'
   | 'camera_racer_focus'
   | 'camera_incident_replay'
   | 'camera_sector_battle'
@@ -115,6 +129,7 @@ export interface RacerSeasonStats {
 
 export interface CommentaryLine {
   readonly id: string;
+  readonly templateId?: string;
   readonly text: string;
   readonly priority: CommentaryPriority;
   readonly kind: CommentaryEventKind;
@@ -170,6 +185,7 @@ export interface EnqueueCommentaryInput {
   readonly priority: CommentaryPriority;
   readonly kind: CommentaryEventKind;
   readonly pov: CameraPovMode;
+  readonly templateId?: string;
   readonly focusedRacerCode?: CountryCode | null;
   readonly speaker?: CommentatorSpeakerId;
   readonly emotion?: CommentaryEmotion;
@@ -207,7 +223,10 @@ export interface CommentatorEngine {
   announceTrackRecord(params: TrackRecordAnnouncementInput): void;
   tick(nowMs?: number): void;
   setTtsEnabled(enabled: boolean): void;
+  setMuted(muted: boolean): void;
   setPaused(paused: boolean): void;
+  waitForCurrentSpeechToFinish(maxWaitMs?: number): Promise<void>;
+  getRecentTemplateIds(): readonly string[];
   getState(): CommentatorState;
   dispose(): void;
 }
@@ -229,19 +248,25 @@ const KIND_COOLDOWN_MS: Readonly<Record<CommentaryEventKind, number>> = {
   intro_welcome: 0,
   intro_weather_analysis: 0,
   weather_strategy: 12000,
+  solo_qualifying: 2400,
   lights_out: 0,
   red_flag: 0,
   final_lap: 0,
+  final_lap_countdown: 3000,
   race_winner: 0,
   lead_change: 3500,
   yellow_flag_emergency: 6000,
   dnf: 2500,
   fastest_lap: 4500,
   track_record_broken: 0,
+  midfield_duel: 4200,
+  steep_descent_speed: 4200,
+  corner_weather_analysis: 4200,
+  live_standings_shift: 4200,
   camera_racer_focus: 7500,
   camera_incident_replay: 6500,
   camera_sector_battle: 7500,
-  camera_pov_flavor: 9000,
+  camera_pov_flavor: 4500,
 };
 
 const RACER_P3_COOLDOWN_MS = 6500;
@@ -260,14 +285,20 @@ export function resolveDefaultSpeakerForKind(kind: CommentaryEventKind): Comment
     case 'red_flag':
     case 'dnf':
     case 'camera_incident_replay':
+    case 'corner_weather_analysis':
+    case 'live_standings_shift':
       return 'elena';
     case 'intro_welcome':
+    case 'solo_qualifying':
     case 'lights_out':
     case 'lead_change':
     case 'final_lap':
+    case 'final_lap_countdown':
     case 'race_winner':
     case 'fastest_lap':
     case 'track_record_broken':
+    case 'midfield_duel':
+    case 'steep_descent_speed':
     case 'camera_sector_battle':
     case 'camera_pov_flavor':
       return 'alex';
@@ -278,6 +309,7 @@ export function resolveDefaultEmotionForKind(kind: CommentaryEventKind): Comment
   switch (kind) {
     case 'lights_out':
     case 'final_lap':
+    case 'final_lap_countdown':
     case 'race_winner':
     case 'track_record_broken':
       return 'explosive';
@@ -289,11 +321,16 @@ export function resolveDefaultEmotionForKind(kind: CommentaryEventKind): Comment
     case 'fastest_lap':
     case 'camera_sector_battle':
     case 'intro_welcome':
+    case 'solo_qualifying':
+    case 'midfield_duel':
+    case 'steep_descent_speed':
       return 'excited';
     case 'intro_weather_analysis':
     case 'weather_strategy':
     case 'camera_racer_focus':
     case 'camera_incident_replay':
+    case 'corner_weather_analysis':
+    case 'live_standings_shift':
       return 'analytical';
     case 'camera_pov_flavor':
       return 'calm';
@@ -613,6 +650,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
   const getVolume = options.getVolume ?? (() => 1.0);
 
   let ttsEnabled = true;
+  let muted = false;
   let paused = false;
   let disposed = false;
   let lineCounter = 0;
@@ -621,13 +659,17 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
   const lastKindAtMs = new Map<CommentaryEventKind, number>();
   const lastRacerP3AtMs = new Map<CountryCode, number>();
   const seenDedupeKeys = new Set<string>();
+  const recentTemplateIds: string[] = [];
+  const speechIdleWaiters = new Set<() => void>();
 
   let currentLine: CommentaryLine | null = null;
   let isSpeaking = false;
   let activeSpeechToken = 0;
+  let activeSpeechWatchdog: ReturnType<typeof setTimeout> | null = null;
   let nextAllowedSpeakMs = 0;
   let subtitleExpiresAtMs = 0;
   let lastAnyLineEndedAtMs = 0;
+  let banterCursor = 0;
 
   // Previous telemetry snapshot tracking for diffing
   let prevPhase: RacePhase | null = null;
@@ -638,8 +680,12 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
   let prevEmergencyTarget: CountryCode | null = null;
   let prevDnfCodes = new Set<CountryCode>();
   let finalLapAnnounced = false;
+  let announcedLapsRemaining = new Set<number>();
   let weatherAlertAnnounced = false;
   let prevReplayActive = false;
+  let prevQualRunnerCode: CountryCode | null = null;
+  let prevQualCompletedCount = 0;
+  let prevQualPoleCode: CountryCode | null = null;
 
   const resolveRacerLabel = (code: CountryCode | null | undefined): string => {
     if (!code) return 'the field';
@@ -698,10 +744,144 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     });
   };
 
+  const notifySpeechIdleWaiters = (): void => {
+    if (speechIdleWaiters.size === 0) return;
+    const waiters = Array.from(speechIdleWaiters);
+    speechIdleWaiters.clear();
+    for (const resolve of waiters) {
+      resolve();
+    }
+  };
+
+  const clearSpeechWatchdog = (): void => {
+    if (activeSpeechWatchdog !== null) {
+      clearTimeout(activeSpeechWatchdog);
+      activeSpeechWatchdog = null;
+    }
+  };
+
   const setSpeakingFlag = (speaking: boolean): void => {
     if (isSpeaking === speaking) return;
     isSpeaking = speaking;
     options.onSpeakingChange?.(speaking);
+    if (!speaking) {
+      notifySpeechIdleWaiters();
+    }
+  };
+
+  const finishCurrentSpeech = (token: number, interLineGapMs: number): void => {
+    if (disposed || token !== activeSpeechToken) return;
+    clearSpeechWatchdog();
+    const doneMs = nowFn();
+    setSpeakingFlag(false);
+    lastAnyLineEndedAtMs = doneMs;
+    nextAllowedSpeakMs = doneMs + interLineGapMs;
+    subtitleExpiresAtMs = doneMs + SUBTITLE_HOLD_AFTER_SPEECH_MS;
+    emitState();
+  };
+
+  const recordTemplateId = (templateId: string | undefined): void => {
+    if (!templateId) return;
+    const existingIdx = recentTemplateIds.indexOf(templateId);
+    if (existingIdx !== -1) {
+      recentTemplateIds.splice(existingIdx, 1);
+    }
+    recentTemplateIds.push(templateId);
+    while (recentTemplateIds.length > TEMPLATE_HISTORY_RING_SIZE) {
+      recentTemplateIds.shift();
+    }
+  };
+
+  const pickTemplateEntry = (
+    category: CommentaryTemplateCategory,
+    preferredIds?: readonly string[],
+  ): CommentaryTemplateEntry => {
+    const pool = COMMENTARY_TEMPLATE_CATEGORIES[category];
+    const recentSet = new Set(recentTemplateIds);
+
+    if (preferredIds && preferredIds.length > 0) {
+      const preferredFresh = pool.filter(
+        (entry) => preferredIds.includes(entry.id) && !recentSet.has(entry.id),
+      );
+      if (preferredFresh.length > 0) {
+        return preferredFresh[(banterCursor++) % preferredFresh.length]!;
+      }
+    }
+
+    const fresh = pool.filter((entry) => !recentSet.has(entry.id));
+    if (fresh.length > 0) {
+      return fresh[(banterCursor++) % fresh.length]!;
+    }
+
+    // Fallback to least-recently-used entry in ring buffer
+    let lruEntry = pool[0]!;
+    let oldestRank = Number.POSITIVE_INFINITY;
+    for (const entry of pool) {
+      const idx = recentTemplateIds.indexOf(entry.id);
+      const rank = idx === -1 ? -1 : idx;
+      if (rank < oldestRank) {
+        oldestRank = rank;
+        lruEntry = entry;
+      }
+    }
+    banterCursor += 1;
+    return lruEntry;
+  };
+
+  const buildTemplateContext = (
+    snapshot: RaceTelemetrySnapshot,
+    focus: CameraFocusContext,
+    overrides: Partial<CommentaryTemplateContext> = {},
+  ): CommentaryTemplateContext => {
+    const leader = snapshot.leaderboard[0];
+    const runnerUp = snapshot.leaderboard[1];
+    const midIdx = snapshot.leaderboard.length >= 5 ? 3 : Math.min(2, Math.max(0, snapshot.leaderboard.length - 2));
+    const midTarget = snapshot.leaderboard[midIdx] ?? leader;
+    const midChallenger = snapshot.leaderboard[midIdx + 1] ?? runnerUp ?? leader;
+    const targetCode = focus.focusedRacerCode ?? midTarget?.code ?? leader?.code ?? null;
+    const targetStats = targetCode ? options.seasonStatsByCode?.[targetCode] : undefined;
+    const leaderStats = leader ? options.seasonStatsByCode?.[leader.code] : undefined;
+    const chosenStats = targetStats ?? leaderStats;
+    const pointsText = chosenStats
+      ? ` Championship tally sits at ${chosenStats.points} points with ${chosenStats.wins} wins.`
+      : '';
+    const gapVal =
+      runnerUp?.gapToLeaderSec !== null && runnerUp?.gapToLeaderSec !== undefined
+        ? runnerUp.gapToLeaderSec.toFixed(2)
+        : '0.35';
+    const lapNumber = Math.min(snapshot.totalLaps, Math.max(1, leader?.lap || snapshot.leaderCompletedLaps + 1));
+    const lapsRemaining = Math.max(0, snapshot.totalLaps - snapshot.leaderCompletedLaps);
+    const poleMs = snapshot.qualifyingState?.provisionalPoleMs;
+
+    return {
+      trackName: options.trackName,
+      hostLocation: options.hostLocation,
+      leaderLabel: resolveRacerLabel(leader?.code),
+      runnerUpLabel: resolveRacerLabel(runnerUp?.code),
+      challengerLabel: resolveRacerLabel(midChallenger?.code),
+      targetLabel: resolveRacerLabel(targetCode),
+      sectorDesc: formatSectorName(
+        focus.activeSector.slopeZone,
+        focus.activeSector.inConveyorZone,
+      ),
+      weatherLabel: formatTrackWeatherLabel(snapshot.weatherState.weather),
+      gapStr: gapVal,
+      lapNumber,
+      totalLaps: snapshot.totalLaps,
+      lapsRemaining,
+      qualifyingTimeStr: poleMs ? `${(poleMs / 1000).toFixed(3)}s` : '00.000s',
+      poleTimeStr: poleMs ? `${(poleMs / 1000).toFixed(3)}s` : '--',
+      positionNum: midTarget?.position ?? 1,
+      runnerSlot: (snapshot.qualifyingState?.currentRunnerIndex ?? 0) + 1,
+      totalRunners: snapshot.qualifyingState?.totalRunners ?? snapshot.qualifyingGrid.length,
+      pointsText,
+      ...overrides,
+    };
+  };
+
+  const nextIdleBanterGapMs = (): number => {
+    if (lastAnyLineEndedAtMs === 0) return 0;
+    return 4000 + ((banterCursor * 733) % 2001);
   };
 
   const pruneExpired = (nowMs: number): void => {
@@ -721,41 +901,43 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     if (item.dedupeKey) {
       seenDedupeKeys.add(item.dedupeKey);
     }
+    recordTemplateId(item.line.templateId);
 
     const token = ++activeSpeechToken;
     const persona = COMMENTATOR_PERSONAS[item.line.speaker];
     const prosody = resolveEmotionProsody(item.line.emotion);
+    const estimatedMs = estimateSpeechDurationMs(item.line.text, prosody.speed);
+    clearSpeechWatchdog();
     setSpeakingFlag(true);
-    subtitleExpiresAtMs =
-      nowMs +
-      estimateSpeechDurationMs(item.line.text, prosody.speed) +
-      SUBTITLE_HOLD_AFTER_SPEECH_MS;
+    subtitleExpiresAtMs = nowMs + estimatedMs + SUBTITLE_HOLD_AFTER_SPEECH_MS;
     emitState();
 
-    const vol = ttsEnabled ? getVolume() : 0;
+    const vol = ttsEnabled && !muted ? getVolume() : 0;
     const spokenText = formatTextWithEmotionProsody(item.line.text, item.line.emotion);
 
-    speechSink.speak(
-      spokenText,
-      vol,
-      () => {
-        if (disposed || token !== activeSpeechToken) return;
-        const doneMs = nowFn();
-        setSpeakingFlag(false);
-        lastAnyLineEndedAtMs = doneMs;
-        nextAllowedSpeakMs = doneMs + prosody.interLineGapMs;
-        subtitleExpiresAtMs = doneMs + SUBTITLE_HOLD_AFTER_SPEECH_MS;
-        emitState();
-      },
-      {
-        speaker: persona.id,
-        voiceId: persona.kokoroVoice,
-        gender: persona.gender,
-        emotion: prosody.emotion,
-        speed: prosody.speed,
-        pitch: prosody.pitch,
-      },
-    );
+    activeSpeechWatchdog = setTimeout(() => {
+      finishCurrentSpeech(token, prosody.interLineGapMs);
+    }, Math.min(12_000, estimatedMs + 2500));
+
+    try {
+      speechSink.speak(
+        spokenText,
+        vol,
+        () => {
+          finishCurrentSpeech(token, prosody.interLineGapMs);
+        },
+        {
+          speaker: persona.id,
+          voiceId: persona.kokoroVoice,
+          gender: persona.gender,
+          emotion: prosody.emotion,
+          speed: prosody.speed,
+          pitch: prosody.pitch,
+        },
+      );
+    } catch {
+      finishCurrentSpeech(token, prosody.interLineGapMs);
+    }
   };
 
   const enqueue = (input: EnqueueCommentaryInput): boolean => {
@@ -763,6 +945,14 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     const nowMs = nowFn();
 
     if (input.dedupeKey && seenDedupeKeys.has(input.dedupeKey)) {
+      return false;
+    }
+
+    if (
+      input.templateId &&
+      (recentTemplateIds.includes(input.templateId) ||
+        queue.some((q) => q.line.templateId === input.templateId))
+    ) {
       return false;
     }
 
@@ -790,6 +980,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
 
     const line: CommentaryLine = {
       id: `comm-${++lineCounter}`,
+      ...(input.templateId ? { templateId: input.templateId } : {}),
       text: input.text,
       priority: input.priority,
       kind: input.kind,
@@ -945,27 +1136,87 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     }
 
     if (leader && snapshot.phase === 'RACING_10_LAPS') {
-      const p2 = snapshot.leaderboard[1];
-      const gapStr =
-        p2 && p2.gapToLeaderSec !== null
-          ? `, ${p2.gapToLeaderSec.toFixed(2)} seconds clear of ${resolveRacerLabel(p2.code)}`
-          : '';
-      const prefix =
-        focus.activePov === 'spectator'
-          ? `Crowd rising in the stands at ${options.hostLocation} as`
-          : focus.activePov === 'drone'
-            ? `Aerial drone sweeping over ${options.trackName} as`
-            : `Through ${sectorDesc},`;
+      const ctx = buildTemplateContext(snapshot, focus);
+      const midfieldBattle = (() => {
+        const active = snapshot.leaderboard.filter((e) => e.status === 'racing');
+        for (let i = 3; i < active.length - 1; i += 1) {
+          const a = active[i]!;
+          const b = active[i + 1]!;
+          if (a.gapToLeaderSec !== null && b.gapToLeaderSec !== null) {
+            const delta = Math.max(0, b.gapToLeaderSec - a.gapToLeaderSec);
+            if (delta <= 0.75) {
+              return { ahead: a, behind: b, gap: delta };
+            }
+          }
+        }
+        return null;
+      })();
 
+      if (
+        (focus.activeSector.slopeZone === 'steep_straight' || focus.activePov === 'follow_leader') &&
+        banterCursor % 4 === 0
+      ) {
+        const tpl = pickTemplateEntry('steep_descent_speed');
+        return {
+          text: tpl.render(ctx),
+          templateId: tpl.id,
+          priority: 3,
+          kind: 'steep_descent_speed',
+          pov: focus.activePov,
+          focusedRacerCode: leader.code,
+          racerCooldownKey: leader.code,
+          speaker: tpl.speaker,
+          emotion: tpl.emotion,
+        };
+      }
+
+      if (midfieldBattle && banterCursor % 4 === 1) {
+        const tpl = pickTemplateEntry('midfield_duel');
+        return {
+          text: tpl.render({
+            ...ctx,
+            targetLabel: resolveRacerLabel(midfieldBattle.ahead.code),
+            challengerLabel: resolveRacerLabel(midfieldBattle.behind.code),
+            positionNum: midfieldBattle.ahead.position,
+            gapStr: midfieldBattle.gap.toFixed(2),
+          }),
+          templateId: tpl.id,
+          priority: 3,
+          kind: 'midfield_duel',
+          pov: focus.activePov,
+          focusedRacerCode: midfieldBattle.ahead.code,
+          racerCooldownKey: midfieldBattle.ahead.code,
+          speaker: tpl.speaker,
+          emotion: tpl.emotion,
+        };
+      }
+
+      if (banterCursor % 4 === 2) {
+        const tpl = pickTemplateEntry('corner_weather_analysis');
+        return {
+          text: tpl.render(ctx),
+          templateId: tpl.id,
+          priority: 3,
+          kind: 'corner_weather_analysis',
+          pov: focus.activePov,
+          focusedRacerCode: leader.code,
+          racerCooldownKey: leader.code,
+          speaker: tpl.speaker,
+          emotion: tpl.emotion,
+        };
+      }
+
+      const tpl = pickTemplateEntry('live_standings_shift');
       return {
-        text: `${prefix} ${resolveRacerLabel(leader.code)} sets the pace on Lap ${Math.min(snapshot.totalLaps, leader.lap || 1)} of ${snapshot.totalLaps}${gapStr}.`,
+        text: tpl.render(ctx),
+        templateId: tpl.id,
         priority: 3,
-        kind: 'camera_pov_flavor',
+        kind: 'live_standings_shift',
         pov: focus.activePov,
         focusedRacerCode: leader.code,
         racerCooldownKey: leader.code,
-        speaker: 'alex',
-        emotion: 'calm',
+        speaker: tpl.speaker,
+        emotion: tpl.emotion,
       };
     }
 
@@ -1050,7 +1301,8 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
         });
       }
 
-      // Priority 1: Final Lap (Alex Mercer — Explosive)
+      // Priority 1: Final Lap & Closing Laps Countdown (Alex & Elena)
+      const lapsRemaining = Math.max(0, snapshot.totalLaps - snapshot.leaderCompletedLaps);
       if (
         snapshot.phase === 'RACING_10_LAPS' &&
         !finalLapAnnounced &&
@@ -1059,8 +1311,14 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
       ) {
         finalLapAnnounced = true;
         const leaderCode = snapshot.leaderboard[0]?.code ?? null;
+        const tpl = pickTemplateEntry('final_lap_countdown', ['fl-01', 'fl-07', 'fl-11']);
+        const ctx = buildTemplateContext(snapshot, focus, {
+          leaderLabel: resolveRacerLabel(leaderCode),
+          lapsRemaining: 1,
+        });
         enqueue({
-          text: `Final lap! ${resolveRacerLabel(leaderCode)} begins the last tour around ${options.trackName}!`,
+          text: tpl.render(ctx),
+          templateId: tpl.id,
           priority: 1,
           kind: 'final_lap',
           pov: focus.activePov,
@@ -1068,6 +1326,48 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
           speaker: 'alex',
           emotion: 'explosive',
           dedupeKey: 'race:final_lap',
+        });
+      } else if (
+        snapshot.phase === 'RACING_10_LAPS' &&
+        snapshot.totalLaps >= 5 &&
+        (lapsRemaining === 3 || lapsRemaining === 2) &&
+        !announcedLapsRemaining.has(lapsRemaining)
+      ) {
+        announcedLapsRemaining.add(lapsRemaining);
+        const preferred = lapsRemaining === 3 ? ['fl-02', 'fl-09'] : ['fl-03', 'fl-10'];
+        const tpl = pickTemplateEntry('final_lap_countdown', preferred);
+        const ctx = buildTemplateContext(snapshot, focus, { lapsRemaining });
+        enqueue({
+          text: tpl.render(ctx),
+          templateId: tpl.id,
+          priority: 2,
+          kind: 'final_lap_countdown',
+          pov: focus.activePov,
+          focusedRacerCode: snapshot.leaderboard[0]?.code ?? null,
+          speaker: tpl.speaker,
+          emotion: tpl.emotion,
+          dedupeKey: `race:laps_remaining:${lapsRemaining}`,
+        });
+      }
+
+      if (
+        snapshot.phase === 'RACING_10_LAPS' &&
+        focus.activePov === 'finish_cam' &&
+        !announcedLapsRemaining.has(0)
+      ) {
+        announcedLapsRemaining.add(0);
+        const tpl = pickTemplateEntry('final_lap_countdown', ['fl-05', 'fl-06', 'fl-12']);
+        const ctx = buildTemplateContext(snapshot, focus, { lapsRemaining: 1 });
+        enqueue({
+          text: tpl.render(ctx),
+          templateId: tpl.id,
+          priority: 1,
+          kind: 'final_lap_countdown',
+          pov: 'finish_cam',
+          focusedRacerCode: snapshot.leaderboard[0]?.code ?? null,
+          speaker: tpl.speaker,
+          emotion: 'explosive',
+          dedupeKey: 'race:finish_cam_call',
         });
       }
 
@@ -1105,13 +1405,18 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
           (emergencyTargetNow !== null && emergencyTargetNow !== prevEmergencyTarget))
       ) {
         const target = emergencyTargetNow ?? snapshot.activeStuckCodes[0] ?? null;
+        const tpl = pickTemplateEntry('emergency_marble_drama');
+        const ctx = buildTemplateContext(snapshot, focus, {
+          targetLabel: resolveRacerLabel(target),
+        });
         enqueue({
-          text: `Yellow flag! ${resolveRacerLabel(target)} has stalled on track — the Emergency Marble is deployed to clear the blockage!`,
+          text: tpl.render(ctx),
+          templateId: tpl.id,
           priority: 2,
           kind: 'yellow_flag_emergency',
           pov: focus.activePov,
           focusedRacerCode: target,
-          speaker: 'elena',
+          speaker: tpl.speaker,
           emotion: 'urgent',
         });
       }
@@ -1190,6 +1495,110 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
         });
       }
 
+      // Solo Qualifying Reactions & Natural 4-6s Banter
+      const qual = snapshot.qualifyingState;
+      const nowMs = nowFn();
+      if (snapshot.phase === 'QUALIFYING_SPRINT' && qual) {
+        if (qual.completedCount > prevQualCompletedCount) {
+          const latestFinished = qual.entries.find(
+            (e) => e.status === 'finished' && e.code === prevQualRunnerCode,
+          );
+          const latestDnf = qual.entries.find(
+            (e) => e.status === 'dnf' && e.code === prevQualRunnerCode,
+          );
+          if (latestDnf) {
+            const tpl = pickTemplateEntry('solo_qualifying', ['sq-09']);
+            const ctx = buildTemplateContext(snapshot, focus, {
+              targetLabel: resolveRacerLabel(latestDnf.code),
+            });
+            enqueue({
+              text: tpl.render(ctx),
+              templateId: tpl.id,
+              priority: 2,
+              kind: 'solo_qualifying',
+              pov: focus.activePov,
+              focusedRacerCode: latestDnf.code,
+              speaker: tpl.speaker,
+              emotion: tpl.emotion,
+            });
+          } else if (latestFinished && latestFinished.qualifyingTimeMs !== null) {
+            const tookPole =
+              qual.provisionalPoleCode === latestFinished.code &&
+              qual.provisionalPoleCode !== prevQualPoleCode;
+            const preferred = tookPole ? ['sq-03', 'sq-04'] : ['sq-05', 'sq-06'];
+            const tpl = pickTemplateEntry('solo_qualifying', preferred);
+            const ctx = buildTemplateContext(snapshot, focus, {
+              targetLabel: resolveRacerLabel(latestFinished.code),
+              leaderLabel: resolveRacerLabel(qual.provisionalPoleCode),
+              qualifyingTimeStr: `${(latestFinished.qualifyingTimeMs / 1000).toFixed(3)}s`,
+              poleTimeStr: qual.provisionalPoleMs
+                ? `${(qual.provisionalPoleMs / 1000).toFixed(3)}s`
+                : '--',
+              positionNum: latestFinished.rank ?? 1,
+            });
+            enqueue({
+              text: tpl.render(ctx),
+              templateId: tpl.id,
+              priority: 2,
+              kind: 'solo_qualifying',
+              pov: focus.activePov,
+              focusedRacerCode: latestFinished.code,
+              speaker: tpl.speaker,
+              emotion: tpl.emotion,
+            });
+          }
+        } else if (
+          qual.currentRunnerCode &&
+          qual.currentRunnerCode !== prevQualRunnerCode
+        ) {
+          const tpl = pickTemplateEntry('solo_qualifying', ['sq-01', 'sq-07', 'sq-11']);
+          const ctx = buildTemplateContext(snapshot, focus, {
+            targetLabel: resolveRacerLabel(qual.currentRunnerCode),
+            leaderLabel: resolveRacerLabel(qual.provisionalPoleCode),
+            poleTimeStr: qual.provisionalPoleMs
+              ? `${(qual.provisionalPoleMs / 1000).toFixed(3)}s`
+              : '--',
+          });
+          enqueue({
+            text: tpl.render(ctx),
+            templateId: tpl.id,
+            priority: 2,
+            kind: 'solo_qualifying',
+            pov: focus.activePov,
+            focusedRacerCode: qual.currentRunnerCode,
+            speaker: tpl.speaker,
+            emotion: tpl.emotion,
+          });
+        } else if (
+          !isSpeaking &&
+          queue.length === 0 &&
+          nowMs - lastAnyLineEndedAtMs >= nextIdleBanterGapMs() &&
+          qual.currentRunnerCode
+        ) {
+          const tpl = pickTemplateEntry('solo_qualifying', ['sq-02', 'sq-08', 'sq-10', 'sq-12']);
+          const ctx = buildTemplateContext(snapshot, focus, {
+            targetLabel: resolveRacerLabel(qual.currentRunnerCode),
+            leaderLabel: resolveRacerLabel(qual.provisionalPoleCode),
+            poleTimeStr: qual.provisionalPoleMs
+              ? `${(qual.provisionalPoleMs / 1000).toFixed(3)}s`
+              : '--',
+          });
+          enqueue({
+            text: tpl.render(ctx),
+            templateId: tpl.id,
+            priority: 3,
+            kind: 'solo_qualifying',
+            pov: focus.activePov,
+            focusedRacerCode: qual.currentRunnerCode,
+            speaker: tpl.speaker,
+            emotion: tpl.emotion,
+          });
+        }
+        prevQualRunnerCode = qual.currentRunnerCode;
+        prevQualCompletedCount = qual.completedCount;
+        prevQualPoleCode = qual.provisionalPoleCode;
+      }
+
       // Immediate trigger when replay starts
       if (focus.isReplayActive && !prevReplayActive && focus.activeIncident) {
         const focusLine = buildCameraAwareFocusLine(snapshot, focus);
@@ -1198,13 +1607,12 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
         }
       }
 
-      // Priority 3: Camera-Aware ambient / focus commentary when idle
-      const nowMs = nowFn();
+      // Priority 3: Camera-Aware lively banter (4-6s natural gap when idle)
       if (
         snapshot.phase === 'RACING_10_LAPS' &&
         !isSpeaking &&
         queue.length === 0 &&
-        nowMs - lastAnyLineEndedAtMs >= 2600
+        nowMs - lastAnyLineEndedAtMs >= nextIdleBanterGapMs()
       ) {
         const focusLine = buildCameraAwareFocusLine(snapshot, focus);
         if (focusLine) {
@@ -1255,7 +1663,31 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
       ttsEnabled = enabled;
       if (!enabled && isSpeaking) {
         activeSpeechToken += 1;
-        speechSink.cancel();
+        clearSpeechWatchdog();
+        try {
+          speechSink.cancel();
+        } catch {
+          // ignore sink cancel errors
+        }
+        setSpeakingFlag(false);
+        const nowMs = nowFn();
+        lastAnyLineEndedAtMs = nowMs;
+        nextAllowedSpeakMs = nowMs + 300;
+        subtitleExpiresAtMs = nowMs + SUBTITLE_HOLD_AFTER_SPEECH_MS;
+      }
+      emitState();
+    },
+
+    setMuted(nextMuted) {
+      muted = nextMuted;
+      if (nextMuted && isSpeaking) {
+        activeSpeechToken += 1;
+        clearSpeechWatchdog();
+        try {
+          speechSink.cancel();
+        } catch {
+          // ignore sink cancel errors
+        }
         setSpeakingFlag(false);
         const nowMs = nowFn();
         lastAnyLineEndedAtMs = nowMs;
@@ -1272,6 +1704,33 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
       } else {
         speechSink.resume?.();
       }
+    },
+
+    waitForCurrentSpeechToFinish(maxWaitMs = 6000) {
+      if (disposed || !isSpeaking || muted || !ttsEnabled || getVolume() <= 0.01) {
+        return Promise.resolve();
+      }
+      const timeoutMs = Number.isFinite(maxWaitMs) ? Math.max(0, maxWaitMs) : 6000;
+      return new Promise<void>((resolve) => {
+        let settled = false;
+        let timerId: ReturnType<typeof setTimeout> | null = null;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          if (timerId !== null) {
+            clearTimeout(timerId);
+            timerId = null;
+          }
+          speechIdleWaiters.delete(finish);
+          resolve();
+        };
+        speechIdleWaiters.add(finish);
+        timerId = setTimeout(finish, timeoutMs);
+      });
+    },
+
+    getRecentTemplateIds() {
+      return [...recentTemplateIds];
     },
 
     getState() {
@@ -1291,14 +1750,21 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
       if (disposed) return;
       disposed = true;
       activeSpeechToken += 1;
+      clearSpeechWatchdog();
       queue.length = 0;
       seenDedupeKeys.clear();
       prevDnfCodes.clear();
       lastKindAtMs.clear();
       lastRacerP3AtMs.clear();
-      speechSink.cancel();
+      recentTemplateIds.length = 0;
+      try {
+        speechSink.cancel();
+      } catch {
+        // ignore sink cancel errors
+      }
       speechSink.dispose?.();
       setSpeakingFlag(false);
+      notifySpeechIdleWaiters();
     },
   };
 }

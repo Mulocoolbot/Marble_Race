@@ -108,6 +108,7 @@ export interface LiveRaceEngine {
   setAudioVolumes(volumes: Partial<AudioChannelVolumes>): void;
   resetAudioVolumes(): void;
   setTtsEnabled(enabled: boolean): void;
+  waitForCurrentSpeechToFinish(maxWaitMs?: number): Promise<void>;
   getMasterAudioStream(): MediaStream | null;
   resize(width: number, height: number): void;
   getSnapshot(): RaceTelemetrySnapshot;
@@ -256,6 +257,7 @@ export async function createLiveRaceEngine(
     weather: options.weather,
     scenario: options.scenario,
     seed: options.seed,
+    deferPhaseTransitions: true,
   });
 
   const cameraManager = createCameraManager({
@@ -354,6 +356,7 @@ export async function createLiveRaceEngine(
   let disposed = false;
   let rafId = 0;
   let commentator: ReturnType<typeof createCommentatorEngine> | null = null;
+  let awaitingTransitionKey: string | null = null;
 
   const cleanupAllResources = (): void => {
     if (rafId !== 0) {
@@ -361,6 +364,7 @@ export async function createLiveRaceEngine(
       rafId = 0;
     }
 
+    awaitingTransitionKey = null;
     commentator?.dispose();
     commentator = null;
     neuralTts.dispose();
@@ -1010,6 +1014,25 @@ export async function createLiveRaceEngine(
     commentator?.ingestTelemetry(snapshot, focus);
     commentator?.tick(now);
 
+    const pendingTransition = controller.getPendingPhaseTransition();
+    if (pendingTransition) {
+      const transitionKey = `${pendingTransition.from}->${pendingTransition.to}`;
+      if (awaitingTransitionKey !== transitionKey) {
+        awaitingTransitionKey = transitionKey;
+        const guard = commentator
+          ? commentator.waitForCurrentSpeechToFinish(6000)
+          : Promise.resolve();
+        void guard
+          .catch(() => undefined)
+          .then(() => {
+            if (disposed) return;
+            controller.confirmPendingPhaseTransition();
+            awaitingTransitionKey = null;
+            hudDirty = true;
+          });
+      }
+    }
+
     if (hudDirty || now - lastHudEmitTime >= HUD_THROTTLE_MS) {
       emitHudNow(snapshot, focus, now);
     }
@@ -1041,6 +1064,7 @@ export async function createLiveRaceEngine(
     },
     setMuted(muted) {
       audioEngine.setMuted(muted);
+      commentator?.setMuted(muted);
       hudDirty = true;
     },
     setAudioVolumes(volumes) {
@@ -1054,6 +1078,9 @@ export async function createLiveRaceEngine(
     setTtsEnabled(enabled) {
       commentator?.setTtsEnabled(enabled);
       hudDirty = true;
+    },
+    waitForCurrentSpeechToFinish(maxWaitMs = 6000) {
+      return commentator ? commentator.waitForCurrentSpeechToFinish(maxWaitMs) : Promise.resolve();
     },
     getMasterAudioStream() {
       return audioEngine.getMasterAudioStream();

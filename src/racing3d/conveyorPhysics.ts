@@ -413,6 +413,33 @@ export function createConveyorAndObstacleController(
     dt: number,
     marbleBodies: readonly RAPIER_NS.RigidBody[],
   ): ConveyorVisualSyncState => {
+    const applySpeedRumbles = () => {
+      for (const marble of marbleBodies) {
+        const p = marble.translation();
+        for (const rumble of rumbles) {
+          tempRel.set(
+            p.x - rumble.center.x,
+            p.y - rumble.center.y,
+            p.z - rumble.center.z,
+          );
+          const along = Math.abs(tempRel.dot(rumble.tangent));
+          const lat = Math.abs(tempRel.dot(rumble.lateral));
+          const up = tempRel.dot(rumble.up);
+          if (along <= rumble.halfLength && lat <= rumble.halfWidth && up >= -0.2 && up <= 0.75) {
+            const impulse = rumble.boostAccel * dt * marble.mass();
+            marble.applyImpulse(
+              {
+                x: rumble.tangent.x * impulse,
+                y: rumble.tangent.y * impulse,
+                z: rumble.tangent.z * impulse,
+              },
+              true,
+            );
+          }
+        }
+      }
+    };
+
     if (stopped) {
       const cleatTransforms: CleatTransform[] = [];
       for (let i = 0; i < cleats.length; i += 1) {
@@ -431,6 +458,7 @@ export function createConveyorAndObstacleController(
           quaternion: [pose.quat.x, pose.quat.y, pose.quat.z, pose.quat.w],
         });
       }
+      applySpeedRumbles();
       lastSyncState = {
         phase,
         beltSpeed: 0,
@@ -560,29 +588,9 @@ export function createConveyorAndObstacleController(
         }
       }
 
-      // 4. Speed rumble strips
-      for (const rumble of rumbles) {
-        tempRel.set(
-          p.x - rumble.center.x,
-          p.y - rumble.center.y,
-          p.z - rumble.center.z,
-        );
-        const along = Math.abs(tempRel.dot(rumble.tangent));
-        const lat = Math.abs(tempRel.dot(rumble.lateral));
-        const up = tempRel.dot(rumble.up);
-        if (along <= rumble.halfLength && lat <= rumble.halfWidth && up >= -0.2 && up <= 0.75) {
-          const impulse = rumble.boostAccel * dt * marble.mass();
-          marble.applyImpulse(
-            {
-              x: rumble.tangent.x * impulse,
-              y: rumble.tangent.y * impulse,
-              z: rumble.tangent.z * impulse,
-            },
-            true,
-          );
-        }
-      }
     }
+
+    applySpeedRumbles();
 
     lastSyncState = {
       phase,

@@ -48,11 +48,12 @@ export async function seedAuthenticatedE2eUser(page: Page): Promise<void> {
 
 export async function completeNewChampionshipFlow(page: Page): Promise<void> {
   await page.goto('/');
-  await page.getByRole('button', { name: /^Start$/i }).click();
+  await page.getByRole('button', { name: /^START$/i }).click();
+  await page.getByRole('button', { name: /Begin Championship/i }).click();
 
-  const slot1Card = page.getByRole('article', { name: /Empty Slot 1/i });
-  await expect(slot1Card).toBeVisible();
-  await slot1Card.getByRole('button', { name: /New Championship/i }).click();
+  const slot1Btn = page.getByRole('button', { name: /Slot 1: Empty Slot/i });
+  await expect(slot1Btn).toBeVisible();
+  await slot1Btn.click();
 
   const openingModal = page.getByTestId('championship-opening-modal');
   await expect(openingModal).toBeVisible();
@@ -60,10 +61,16 @@ export async function completeNewChampionshipFlow(page: Page): Promise<void> {
 
   const drawSection = page.getByRole('region', { name: /Random Group Draw Event/i });
   await expect(drawSection).toBeVisible();
-  await drawSection.getByRole('button', { name: /Run Random Group Draw/i }).first().click();
+  await drawSection.getByRole('button', { name: /^Run Draw$/i }).click();
 
-  await expect(drawSection.getByRole('button', { name: /Confirm & Save to Slot/i })).toBeVisible();
-  await drawSection.getByRole('button', { name: /Confirm & Save to Slot/i }).click();
+  const skipRevealBtn = drawSection.getByRole('button', { name: /Skip Reveal/i });
+  if (await skipRevealBtn.isVisible().catch(() => false)) {
+    await skipRevealBtn.click();
+  }
+
+  const confirmBtn = drawSection.getByRole('button', { name: /Confirm & Enter Championship/i });
+  await expect(confirmBtn).toBeVisible();
+  await confirmBtn.click();
 
   await expect(page.getByRole('region', { name: /Championship Hub/i })).toBeVisible();
 }

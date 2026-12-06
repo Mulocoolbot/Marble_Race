@@ -467,7 +467,10 @@ export function App() {
           ? STAGE_LABELS[activeStage].toUpperCase()
           : VIEW_TRANSITION_LABELS[ui.currentView];
 
-  const isFullscreenScreen = ui.currentView === 'home' || ui.currentView === 'main_menu';
+  const isFullscreenScreen =
+    ui.currentView === 'home' ||
+    ui.currentView === 'main_menu' ||
+    ui.currentView === 'live_race';
 
   return (
     <div className="mgp-carbon-canvas flex min-h-screen flex-col overflow-x-hidden bg-[#0A0C10] text-[#F4F6FA]">
