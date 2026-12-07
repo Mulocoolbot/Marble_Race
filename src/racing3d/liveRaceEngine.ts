@@ -161,6 +161,9 @@ function disposeMaterialAndTextures(material: THREE.Material): void {
 
 function disposeSceneResources(scene: THREE.Scene): void {
   scene.traverse((obj) => {
+    if (obj instanceof THREE.InstancedMesh && typeof obj.dispose === 'function') {
+      obj.dispose();
+    }
     const meshLike = obj as unknown as {
       geometry?: THREE.BufferGeometry;
       material?: THREE.Material | THREE.Material[];

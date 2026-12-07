@@ -1,5 +1,9 @@
 import * as THREE from 'three';
 import type { ResolvedCircuitBiome } from './biomeCatalog';
+import {
+  closestPointOnSegmentXZ,
+  type CameraSightlineSegment,
+} from './cameraSightlines';
 import type { StadiumThemeConfig } from './stadiumThemes';
 import type { TrackBlueprint, TrackBounds } from './trackTypes';
 
@@ -17,8 +21,9 @@ export interface BiomeSceneryInput {
   readonly startY: number;
   readonly floorY: number;
   readonly waterLevelY: number | null;
+  readonly sightlines: readonly CameraSightlineSegment[];
   readonly groundYAt: (x: number, z: number) => number;
-  readonly isClearSpot: (x: number, z: number, radius: number) => boolean;
+  readonly isClearSpot: (x: number, z: number, radius: number, propHeight: number) => boolean;
   readonly regGeo: <T extends THREE.BufferGeometry>(g: T) => T;
   readonly regMat: <T extends THREE.Material>(m: T) => T;
   readonly regInstanced: <T extends THREE.InstancedMesh>(im: T) => T;
@@ -65,17 +70,19 @@ function collectScatterSpots(
   minRadiusPad: number,
   maxRadiusPad: number,
   clearanceR: number,
+  propHeight: number,
   input: BiomeSceneryInput,
   rng: () => number,
   predicate?: (x: number, z: number, gy: number) => boolean,
+  allowInfield = true,
 ): Array<{ readonly x: number; readonly y: number; readonly z: number }> {
   const spots: Array<{ readonly x: number; readonly y: number; readonly z: number }> = [];
   const baseRx = input.backdropHalfX;
   const baseRz = input.backdropHalfZ;
-  const maxAttempts = count * 14;
+  const maxAttempts = count * 18;
 
   for (let attempt = 0; attempt < maxAttempts && spots.length < count; attempt += 1) {
-    const useInfield = attempt % 4 === 0;
+    const useInfield = allowInfield && attempt % 4 === 0;
     let x: number;
     let z: number;
     if (useInfield) {
@@ -88,7 +95,7 @@ function collectScatterSpots(
       z = input.centerZ + Math.sin(angle) * (baseRz + radialPad);
     }
 
-    if (!input.isClearSpot(x, z, clearanceR)) continue;
+    if (!input.isClearSpot(x, z, clearanceR, propHeight)) continue;
     if (spots.some((s) => Math.hypot(s.x - x, s.z - z) < clearanceR * 1.45)) continue;
 
     const gy = input.groundYAt(x, z);
@@ -147,7 +154,7 @@ export function buildBiomeSceneryAndLandmarks(input: BiomeSceneryInput): BuiltBi
   let boatsMesh: THREE.InstancedMesh | null = null;
 
   if (biome.id === 'urban_gp') {
-    const bldgSpots = collectScatterSpots(72, 16, 76, 4.2, input, rng, onDryLand);
+    const bldgSpots = collectScatterSpots(72, 16, 76, 4.6, 33, input, rng, onDryLand, false);
     if (bldgSpots.length > 0) {
       const bldgGeo = regGeo(new THREE.BoxGeometry(1, 1, 1));
       const bldgMat = regMat(
@@ -179,7 +186,7 @@ export function buildBiomeSceneryAndLandmarks(input: BiomeSceneryInput): BuiltBi
       sceneryGroup.add(bldgMesh);
     }
 
-    const lampSpots = collectScatterSpots(36, 3, 28, 1.5, input, rng, onDryLand);
+    const lampSpots = collectScatterSpots(36, 3, 28, 1.5, 5.0, input, rng, onDryLand);
     if (lampSpots.length > 0) {
       const lampGeo = regGeo(new THREE.CylinderGeometry(0.12, 0.18, 4.4, 6));
       const lampMat = regMat(
@@ -204,7 +211,7 @@ export function buildBiomeSceneryAndLandmarks(input: BiomeSceneryInput): BuiltBi
       sceneryGroup.add(lampMesh);
     }
   } else if (biome.id === 'forest_rainforest') {
-    const treeSpots = collectScatterSpots(130, 3, 76, 2.1, input, rng, onDryLand);
+    const treeSpots = collectScatterSpots(130, 3, 76, 2.4, 9.8, input, rng, onDryLand);
     if (treeSpots.length > 0) {
       const trunkGeo = regGeo(new THREE.CylinderGeometry(0.24, 0.38, 1, 6));
       const trunkMat = regMat(new THREE.MeshStandardMaterial({ color: '#5C3D28', roughness: 0.9 }));
@@ -242,7 +249,7 @@ export function buildBiomeSceneryAndLandmarks(input: BiomeSceneryInput): BuiltBi
       sceneryGroup.add(trunkMesh, canopyMesh);
     }
 
-    const rockSpots = collectScatterSpots(48, 4, 68, 1.8, input, rng, onDryLand);
+    const rockSpots = collectScatterSpots(48, 4, 68, 1.8, 2.2, input, rng, onDryLand);
     if (rockSpots.length > 0) {
       const rockGeo = regGeo(new THREE.DodecahedronGeometry(1.1, 0));
       const rockMat = regMat(new THREE.MeshStandardMaterial({ color: '#4B5548', roughness: 0.92 }));
@@ -262,7 +269,7 @@ export function buildBiomeSceneryAndLandmarks(input: BiomeSceneryInput): BuiltBi
       sceneryGroup.add(rockMesh);
     }
 
-    const wildlifeSpots = collectScatterSpots(10, 6, 46, 2.2, input, rng, onDryLand);
+    const wildlifeSpots = collectScatterSpots(10, 6, 46, 2.2, 1.4, input, rng, onDryLand);
     if (wildlifeSpots.length > 0) {
       const animalGeo = regGeo(new THREE.BoxGeometry(0.9, 0.75, 1.45));
       const animalMat = regMat(new THREE.MeshStandardMaterial({ color: '#92400E', roughness: 0.85 }));
@@ -281,7 +288,7 @@ export function buildBiomeSceneryAndLandmarks(input: BiomeSceneryInput): BuiltBi
       sceneryGroup.add(animalMesh);
     }
   } else if (biome.id === 'desert_canyon') {
-    const boulderSpots = collectScatterSpots(56, 4, 74, 2.4, input, rng);
+    const boulderSpots = collectScatterSpots(56, 4, 74, 2.6, 3.8, input, rng);
     if (boulderSpots.length > 0) {
       const rockGeo = regGeo(new THREE.DodecahedronGeometry(1.4, 0));
       const rockMat = regMat(new THREE.MeshStandardMaterial({ color: '#FFFFFF', roughness: 0.9 }));
@@ -305,7 +312,7 @@ export function buildBiomeSceneryAndLandmarks(input: BiomeSceneryInput): BuiltBi
       sceneryGroup.add(rockMesh);
     }
 
-    const floraSpots = collectScatterSpots(54, 4, 68, 1.9, input, rng);
+    const floraSpots = collectScatterSpots(54, 4, 68, 1.9, 6.2, input, rng);
     if (floraSpots.length > 0) {
       const cactusGeo = regGeo(new THREE.CylinderGeometry(0.28, 0.34, 3.4, 7));
       const cactusMat = regMat(new THREE.MeshStandardMaterial({ color: '#4D7C0F', roughness: 0.85 }));
@@ -324,7 +331,7 @@ export function buildBiomeSceneryAndLandmarks(input: BiomeSceneryInput): BuiltBi
       sceneryGroup.add(cactusMesh);
     }
 
-    const tentSpots = collectScatterSpots(14, 6, 44, 3.0, input, rng);
+    const tentSpots = collectScatterSpots(14, 6, 44, 3.0, 3.4, input, rng);
     if (tentSpots.length > 0) {
       const tentGeo = regGeo(new THREE.ConeGeometry(2.3, 2.8, 4));
       const tentMat = regMat(new THREE.MeshStandardMaterial({ color: '#FFFFFF', roughness: 0.78 }));
@@ -347,7 +354,7 @@ export function buildBiomeSceneryAndLandmarks(input: BiomeSceneryInput): BuiltBi
       sceneryGroup.add(tentMesh);
     }
   } else if (biome.id === 'coastal_tropical') {
-    const palmSpots = collectScatterSpots(82, 4, 72, 2.0, input, rng, onDryLand);
+    const palmSpots = collectScatterSpots(82, 4, 72, 2.2, 9.2, input, rng, onDryLand);
     if (palmSpots.length > 0) {
       const trunkGeo = regGeo(new THREE.CylinderGeometry(0.18, 0.34, 1, 6));
       const trunkMat = regMat(new THREE.MeshStandardMaterial({ color: '#78350F', roughness: 0.88 }));
@@ -379,7 +386,7 @@ export function buildBiomeSceneryAndLandmarks(input: BiomeSceneryInput): BuiltBi
       sceneryGroup.add(trunkMesh, frondMesh);
     }
   } else if (biome.id === 'alpine_snow') {
-    const pineSpots = collectScatterSpots(125, 4, 76, 2.0, input, rng);
+    const pineSpots = collectScatterSpots(125, 4, 76, 2.2, 9.2, input, rng);
     if (pineSpots.length > 0) {
       const trunkGeo = regGeo(new THREE.CylinderGeometry(0.18, 0.3, 2.2, 6));
       const trunkMat = regMat(new THREE.MeshStandardMaterial({ color: '#451A03', roughness: 0.9 }));
@@ -411,7 +418,7 @@ export function buildBiomeSceneryAndLandmarks(input: BiomeSceneryInput): BuiltBi
       sceneryGroup.add(trunkMesh, coneMesh);
     }
 
-    const boulderSpots = collectScatterSpots(44, 4, 70, 2.1, input, rng);
+    const boulderSpots = collectScatterSpots(44, 4, 70, 2.2, 3.0, input, rng);
     if (boulderSpots.length > 0) {
       const rockGeo = regGeo(new THREE.DodecahedronGeometry(1.3, 0));
       const rockMat = regMat(new THREE.MeshStandardMaterial({ color: '#64748B', roughness: 0.88 }));
@@ -431,7 +438,7 @@ export function buildBiomeSceneryAndLandmarks(input: BiomeSceneryInput): BuiltBi
       sceneryGroup.add(rockMesh);
     }
 
-    const chaletSpots = collectScatterSpots(12, 8, 48, 3.2, input, rng);
+    const chaletSpots = collectScatterSpots(12, 8, 48, 3.2, 3.4, input, rng);
     if (chaletSpots.length > 0) {
       const chaletGeo = regGeo(new THREE.BoxGeometry(3.6, 2.4, 2.8));
       const chaletMat = regMat(new THREE.MeshStandardMaterial({ color: '#78350F', roughness: 0.82 }));
@@ -451,7 +458,7 @@ export function buildBiomeSceneryAndLandmarks(input: BiomeSceneryInput): BuiltBi
     }
   } else {
     // historic_colosseum
-    const cypressSpots = collectScatterSpots(68, 4, 72, 2.0, input, rng);
+    const cypressSpots = collectScatterSpots(68, 4, 72, 2.0, 8.6, input, rng);
     if (cypressSpots.length > 0) {
       const cypressGeo = regGeo(new THREE.ConeGeometry(1.05, 6.2, 8));
       const cypressMat = regMat(new THREE.MeshStandardMaterial({ color: '#166534', roughness: 0.82 }));
@@ -470,7 +477,7 @@ export function buildBiomeSceneryAndLandmarks(input: BiomeSceneryInput): BuiltBi
       sceneryGroup.add(cypressMesh);
     }
 
-    const archSpots = collectScatterSpots(28, 12, 58, 3.4, input, rng);
+    const archSpots = collectScatterSpots(28, 12, 58, 3.4, 6.0, input, rng, undefined, false);
     if (archSpots.length > 0) {
       const archGeo = regGeo(new THREE.BoxGeometry(3.4, 5.2, 1.4));
       const archMat = regMat(new THREE.MeshStandardMaterial({ color: '#D6D3D1', roughness: 0.75 }));
@@ -497,6 +504,7 @@ export function buildBiomeSceneryAndLandmarks(input: BiomeSceneryInput): BuiltBi
       10,
       74,
       3.5,
+      4.2,
       input,
       rng,
       (_x, _z, gy) => gy < waterLevelY - 0.35,
@@ -557,16 +565,36 @@ export function buildBiomeSceneryAndLandmarks(input: BiomeSceneryInput): BuiltBi
   }
 
   // =========================================================================
-  // 2. OUTER SKYLINE ICONIC COUNTRY LANDMARKS (CLEARANCE-SAFE RING)
+  // 2. OUTER SKYLINE ICONIC COUNTRY LANDMARKS (CLEARANCE & SIGHTLINE-SAFE RING)
   // =========================================================================
-  const perimeterSpots: readonly [number, number][] = [
-    [centerX - outerX, centerZ - backdropHalfZ * 0.55],
-    [centerX + outerX, centerZ - backdropHalfZ * 0.55],
-    [centerX - outerX, centerZ + backdropHalfZ * 0.55],
-    [centerX + outerX, centerZ + backdropHalfZ * 0.55],
-    [centerX - backdropHalfX * 0.65, centerZ + outerZ],
-    [centerX + backdropHalfX * 0.65, centerZ + outerZ],
-  ];
+  const shiftClearOfSightlines = (rawX: number, rawZ: number, radius: number, height: number): readonly [number, number] => {
+    let px = rawX;
+    let pz = rawZ;
+    for (let step = 0; step < 3; step += 1) {
+      const blocked = input.sightlines.some((seg) => {
+        const c = closestPointOnSegmentXZ(px, pz, seg.from, seg.to);
+        return c.distXZ < radius + 3.4 && groundYAt(px, pz) + height >= c.y - 1.4;
+      });
+      if (!blocked) break;
+      const dx = px - centerX;
+      const dz = pz - centerZ;
+      const len = Math.max(1, Math.hypot(dx, dz));
+      px += (dx / len) * 12;
+      pz += (dz / len) * 12;
+    }
+    return [px, pz];
+  };
+
+  const perimeterSpots: readonly (readonly [number, number])[] = (
+    [
+      [centerX - outerX, centerZ - backdropHalfZ * 0.55],
+      [centerX + outerX, centerZ - backdropHalfZ * 0.55],
+      [centerX - outerX, centerZ + backdropHalfZ * 0.55],
+      [centerX + outerX, centerZ + backdropHalfZ * 0.55],
+      [centerX - backdropHalfX * 0.65, centerZ + outerZ],
+      [centerX + backdropHalfX * 0.65, centerZ + outerZ],
+    ] as const
+  ).map(([sx, sz]) => shiftClearOfSightlines(sx, sz, 11.5, 28));
 
   const darkMetalMat = regMat(
     new THREE.MeshStandardMaterial({ color: '#18181B', roughness: 0.42, metalness: 0.55 }),

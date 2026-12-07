@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import { resolveCircuitBiome } from './biomeCatalog';
 import { buildBiomeSceneryAndLandmarks } from './biomeScenery';
+import {
+  closestPointOnSegmentXZ,
+  collectCameraSightlineSegments,
+} from './cameraSightlines';
 import type { StadiumThemeConfig } from './stadiumThemes';
 import { samplePointAtT } from './trackSpline';
 import type { SampledTrackData, TrackBlueprint } from './trackTypes';
@@ -591,6 +595,78 @@ export function buildStadiumDecor(
   // =========================================================================
   // 3. LIVING COUNTRY BIOMES (INSTANCED SCENERY + OUTER ICONIC LANDMARKS)
   // =========================================================================
+  const sightlines = collectCameraSightlineSegments(blueprint, sampled);
+  const firstPos = sampled.samples[0]?.position ?? convX;
+  const lastPos = sampled.samples[sampled.samples.length - 1]?.position ?? convE;
+  const allConvCorridorPts: Array<{ readonly x: number; readonly z: number; readonly halfW: number }> = [];
+  const pushConvCorridor = (
+    from: readonly [number, number, number],
+    to: readonly [number, number, number],
+    steps: number,
+    halfW: number,
+  ): void => {
+    for (let k = 0; k <= steps; k += 1) {
+      const t = k / steps;
+      allConvCorridorPts.push({
+        x: from[0] + (to[0] - from[0]) * t,
+        z: from[2] + (to[2] - from[2]) * t,
+        halfW,
+      });
+    }
+  };
+  pushConvCorridor(lastPos, convE, 8, blueprint.conveyor.width * 0.5);
+  pushConvCorridor(convE, convX, 24, blueprint.conveyor.width * 0.5);
+  pushConvCorridor(convX, firstPos, 8, Math.max(blueprint.conveyor.width, 2.8) * 0.5);
+
+  const isScenerySpotClear = (
+    x: number,
+    z: number,
+    radius: number,
+    propHeight: number,
+  ): boolean => {
+    if (!isFootprintClear(computeRotatedAabbXZ(x, z, radius * 2, radius * 2, 0, 0.35), false)) {
+      return false;
+    }
+
+    // Protect Follow-Leader, 3rd-Person, and spline corridor from tall props
+    const corridorPad = propHeight > 2.2 ? 7.2 : 2.0;
+    for (let i = 0; i < sampled.samples.length; i += 2) {
+      const s = sampled.samples[i]!;
+      const minDist = s.width * 0.5 + corridorPad + radius;
+      const dx = x - s.position[0];
+      const dz = z - s.position[2];
+      if (dx * dx + dz * dz < minDist * minDist) {
+        return false;
+      }
+    }
+
+    for (let k = 0; k < allConvCorridorPts.length; k += 1) {
+      const c = allConvCorridorPts[k]!;
+      const minDist = c.halfW + corridorPad + radius;
+      const dx = x - c.x;
+      const dz = z - c.z;
+      if (dx * dx + dz * dz < minDist * minDist) {
+        return false;
+      }
+    }
+
+    // Protect Trackside, Start Grid, Conveyor, Finish, and TV Overview camera sightlines
+    const propTopY = groundYAt(x, z) + propHeight;
+    for (let i = 0; i < sightlines.length; i += 1) {
+      const seg = sightlines[i]!;
+      const mountDist = Math.hypot(x - seg.from[0], z - seg.from[2]);
+      if (mountDist < 4.5 + radius) {
+        return false;
+      }
+      const closest = closestPointOnSegmentXZ(x, z, seg.from, seg.to);
+      if (closest.distXZ < 3.4 + radius && propTopY >= closest.y - 1.4) {
+        return false;
+      }
+    }
+
+    return true;
+  };
+
   const biomeScenery = buildBiomeSceneryAndLandmarks({
     theme,
     blueprint,
@@ -605,9 +681,9 @@ export function buildStadiumDecor(
     startY,
     floorY,
     waterLevelY,
+    sightlines,
     groundYAt,
-    isClearSpot: (x, z, radius) =>
-      isFootprintClear(computeRotatedAabbXZ(x, z, radius * 2, radius * 2, 0, 0.35), false),
+    isClearSpot: isScenerySpotClear,
     regGeo,
     regMat,
     regInstanced,

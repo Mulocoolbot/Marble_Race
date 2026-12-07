@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { ResolvedCircuitBiome } from './biomeCatalog';
+import { collectCameraSightlineSegments } from './cameraSightlines';
 import type { SampledTrackData, TrackBlueprint } from './trackTypes';
 
 export interface BuiltTrackTerrain {
@@ -19,6 +20,13 @@ interface SpineSample {
   readonly y: number;
   readonly z: number;
   readonly halfW: number;
+  readonly minEdgeY: number;
+}
+
+interface SightlinePoint {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
 }
 
 interface PillarSpec {
@@ -41,44 +49,81 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 
 function buildSpineSamples(sampled: SampledTrackData): readonly SpineSample[] {
   const result: SpineSample[] = [];
-  const total = sampled.samples.length;
-  for (let i = 0; i < total; i += 2) {
+  for (let i = 0; i < sampled.samples.length; i += 1) {
     const s = sampled.samples[i]!;
+    const halfW = s.width * 0.5;
+    const bankDrop = Math.abs(s.right[1]) * (halfW + 0.35);
     result.push({
       x: s.position[0],
       y: s.position[1],
       z: s.position[2],
-      halfW: s.width * 0.5,
-    });
-  }
-  if (total > 0 && (total - 1) % 2 !== 0) {
-    const last = sampled.samples[total - 1]!;
-    result.push({
-      x: last.position[0],
-      y: last.position[1],
-      z: last.position[2],
-      halfW: last.width * 0.5,
+      halfW,
+      minEdgeY: s.position[1] - bankDrop,
     });
   }
   return result;
 }
 
-function buildConveyorSpine(blueprint: TrackBlueprint): readonly SpineSample[] {
+function buildConveyorSpine(
+  blueprint: TrackBlueprint,
+  sampled: SampledTrackData,
+): {
+  readonly all: readonly SpineSample[];
+  readonly mainBeltStart: number;
+  readonly mainBeltEnd: number;
+} {
   const convE = blueprint.conveyor.entryPoint;
   const convX = blueprint.conveyor.exitPoint;
-  const halfW = blueprint.conveyor.width * 0.5 + 0.9;
-  const steps = 28;
+  const firstPos = sampled.samples[0]?.position ?? convX;
+  const lastPos = sampled.samples[sampled.samples.length - 1]?.position ?? convE;
+
   const result: SpineSample[] = [];
-  for (let k = 0; k <= steps; k += 1) {
-    const t = k / steps;
-    result.push({
-      x: convE[0] + (convX[0] - convE[0]) * t,
-      y: convE[1] + (convX[1] - convE[1]) * t,
-      z: convE[2] + (convX[2] - convE[2]) * t,
-      halfW,
-    });
+  const pushSpan = (
+    from: readonly [number, number, number],
+    to: readonly [number, number, number],
+    steps: number,
+    halfW: number,
+  ): void => {
+    for (let k = 0; k <= steps; k += 1) {
+      const t = k / steps;
+      const y = from[1] + (to[1] - from[1]) * t;
+      result.push({
+        x: from[0] + (to[0] - from[0]) * t,
+        y,
+        z: from[2] + (to[2] - from[2]) * t,
+        halfW,
+        minEdgeY: y,
+      });
+    }
+  };
+
+  // Entry funnel + Main conveyor belt + Exit drop ramp
+  pushSpan(lastPos, convE, 8, blueprint.conveyor.width * 0.5 + 1.25);
+  const mainBeltStart = result.length;
+  pushSpan(convE, convX, 28, blueprint.conveyor.width * 0.5 + 1.1);
+  const mainBeltEnd = result.length;
+  pushSpan(convX, firstPos, 8, Math.max(blueprint.conveyor.width, 2.8) * 0.5 + 1.25);
+
+  return { all: result, mainBeltStart, mainBeltEnd };
+}
+
+function buildCameraSightlinePoints(
+  blueprint: TrackBlueprint,
+  sampled: SampledTrackData,
+): readonly SightlinePoint[] {
+  const segments = collectCameraSightlineSegments(blueprint, sampled);
+  const pts: SightlinePoint[] = [];
+  for (const seg of segments) {
+    for (let k = 0; k <= 6; k += 1) {
+      const t = k / 6;
+      pts.push({
+        x: seg.from[0] + (seg.to[0] - seg.from[0]) * t,
+        y: seg.from[1] + (seg.to[1] - seg.from[1]) * t,
+        z: seg.from[2] + (seg.to[2] - seg.from[2]) * t,
+      });
+    }
   }
-  return result;
+  return pts;
 }
 
 function computeMacroAmbientY(
@@ -172,7 +217,8 @@ export function buildTrackTerrain(
   const baseFloorY = bounds.min[1] - 1.15;
 
   const trackSpine = buildSpineSamples(sampled);
-  const convSpine = buildConveyorSpine(blueprint);
+  const { all: convSpine, mainBeltStart, mainBeltEnd } = buildConveyorSpine(blueprint, sampled);
+  const camSightlinePts = buildCameraSightlinePoints(blueprint, sampled);
 
   const maxTrackInfR = 4.0 + TRACK_INFLUENCE_PAD + cellDiagHalf;
   const trackMinX = bounds.min[0] - maxTrackInfR;
@@ -180,11 +226,38 @@ export function buildTrackTerrain(
   const trackMinZ = bounds.min[2] - maxTrackInfR;
   const trackMaxZ = bounds.max[2] + maxTrackInfR;
 
-  const convHalfMax = blueprint.conveyor.width * 0.5 + 0.9 + CONVEYOR_INFLUENCE_PAD + cellDiagHalf;
-  const convMinX = Math.min(blueprint.conveyor.entryPoint[0], blueprint.conveyor.exitPoint[0]) - convHalfMax;
-  const convMaxX = Math.max(blueprint.conveyor.entryPoint[0], blueprint.conveyor.exitPoint[0]) + convHalfMax;
-  const convMinZ = Math.min(blueprint.conveyor.entryPoint[2], blueprint.conveyor.exitPoint[2]) - convHalfMax;
-  const convMaxZ = Math.max(blueprint.conveyor.entryPoint[2], blueprint.conveyor.exitPoint[2]) + convHalfMax;
+  const convHalfMax =
+    Math.max(blueprint.conveyor.width, 2.8) * 0.5 + 1.25 + CONVEYOR_INFLUENCE_PAD + cellDiagHalf;
+  let convMinX = Number.POSITIVE_INFINITY;
+  let convMaxX = Number.NEGATIVE_INFINITY;
+  let convMinZ = Number.POSITIVE_INFINITY;
+  let convMaxZ = Number.NEGATIVE_INFINITY;
+  for (const c of convSpine) {
+    if (c.x < convMinX) convMinX = c.x;
+    if (c.x > convMaxX) convMaxX = c.x;
+    if (c.z < convMinZ) convMinZ = c.z;
+    if (c.z > convMaxZ) convMaxZ = c.z;
+  }
+  convMinX -= convHalfMax;
+  convMaxX += convHalfMax;
+  convMinZ -= convHalfMax;
+  convMaxZ += convHalfMax;
+
+  const camCoverR = 3.5 + cellDiagHalf;
+  let camMinX = Number.POSITIVE_INFINITY;
+  let camMaxX = Number.NEGATIVE_INFINITY;
+  let camMinZ = Number.POSITIVE_INFINITY;
+  let camMaxZ = Number.NEGATIVE_INFINITY;
+  for (const p of camSightlinePts) {
+    if (p.x < camMinX) camMinX = p.x;
+    if (p.x > camMaxX) camMaxX = p.x;
+    if (p.z < camMinZ) camMinZ = p.z;
+    if (p.z > camMaxZ) camMaxZ = p.z;
+  }
+  camMinX -= camCoverR;
+  camMaxX += camCoverR;
+  camMinZ -= camCoverR;
+  camMaxZ += camCoverR;
 
   const cols = TERRAIN_SEGS_X + 1;
   const rows = TERRAIN_SEGS_Z + 1;
@@ -198,6 +271,7 @@ export function buildTrackTerrain(
     const wz = minGridZ + gz * stepZ;
     const inTrackZ = wz >= trackMinZ && wz <= trackMaxZ;
     const inConvZ = wz >= convMinZ && wz <= convMaxZ;
+    const inCamZ = wz >= camMinZ && wz <= camMaxZ;
     for (let gx = 0; gx < cols; gx += 1) {
       const wx = minGridX + gx * stepX;
       const idx = gz * cols + gx;
@@ -221,9 +295,9 @@ export function buildTrackTerrain(
           if (d < minTrackDist) {
             minTrackDist = d;
           }
-          const coverR = s.halfW + 2.6 + cellDiagHalf;
-          if (d <= coverR && s.y < lowestCoveringY) {
-            lowestCoveringY = s.y;
+          const coverR = s.halfW + 3.2 + cellDiagHalf;
+          if (d <= coverR && s.minEdgeY < lowestCoveringY) {
+            lowestCoveringY = s.minEdgeY;
           }
 
           const localInf = 1 - smoothstep(s.halfW + 1.2, infR, d);
@@ -234,7 +308,7 @@ export function buildTrackTerrain(
           // Favor lower decks near Figure-8 crossings so terrain follows the underpass
           const elevationBias = 1 / (1 + Math.max(0, s.y - bounds.min[1]) * 0.14);
           const w = (localInf + 0.02) * elevationBias;
-          weightedSum += (s.y - 0.78) * w;
+          weightedSum += (s.minEdgeY - 0.85) * w;
           weightTotal += w;
         }
       }
@@ -254,7 +328,7 @@ export function buildTrackTerrain(
           if (d2 > infR * infR) continue;
 
           const d = Math.sqrt(d2);
-          const coverR = c.halfW + 2.2 + cellDiagHalf;
+          const coverR = c.halfW + 2.6 + cellDiagHalf;
           if (d <= coverR && c.y < lowestConvY) {
             lowestConvY = c.y;
           }
@@ -262,7 +336,7 @@ export function buildTrackTerrain(
           if (localInf > maxConvInfluence) {
             maxConvInfluence = localInf;
           }
-          convWeightedSum += (c.y - 0.92) * (localInf + 0.02);
+          convWeightedSum += (c.y - 0.96) * (localInf + 0.02);
           convWeightTotal += localInf + 0.02;
         }
       }
@@ -299,10 +373,21 @@ export function buildTrackTerrain(
       }
 
       if (lowestCoveringY < Number.POSITIVE_INFINITY) {
-        targetY = Math.min(targetY, lowestCoveringY - 0.72);
+        targetY = Math.min(targetY, lowestCoveringY - 0.82);
       }
       if (lowestConvY < Number.POSITIVE_INFINITY) {
-        targetY = Math.min(targetY, lowestConvY - 0.85);
+        targetY = Math.min(targetY, lowestConvY - 0.92);
+      }
+      if (inCamZ && wx >= camMinX && wx <= camMaxX) {
+        const camCoverSq = camCoverR * camCoverR;
+        for (let pIdx = 0; pIdx < camSightlinePts.length; pIdx += 1) {
+          const cp = camSightlinePts[pIdx]!;
+          const dx = wx - cp.x;
+          const dz = wz - cp.z;
+          if (dx * dx + dz * dz <= camCoverSq) {
+            targetY = Math.min(targetY, cp.y - 1.1);
+          }
+        }
       }
 
       heights[idx] = targetY;
@@ -478,7 +563,7 @@ export function buildTrackTerrain(
         isPillarClearOfConveyor(px, pz)
       ) {
         const gY = getHeightAt(px, pz);
-        const topY = s.position[1] - 0.22;
+        const topY = s.position[1] + s.right[1] * sign * latOffset - 0.28;
         const bottomY = gY - 1.2;
         if (topY - bottomY > 1.2) {
           pillars.push({ x: px, z: pz, bottomY, topY });
@@ -492,7 +577,7 @@ export function buildTrackTerrain(
   }
 
   // Also support elevated conveyor spans where clear of the track
-  for (let k = 3; k < convSpine.length - 3; k += 4) {
+  for (let k = mainBeltStart + 2; k < mainBeltEnd - 2; k += 4) {
     const c = convSpine[k]!;
     const gY = getHeightAt(c.x, c.z);
     if (c.y - 0.3 - gY <= 2.0) continue;
