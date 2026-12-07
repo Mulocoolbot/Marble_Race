@@ -3,12 +3,16 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   COMMENTATOR_PERSONAS,
   createCommentatorEngine,
+  MAX_PACING_GAP_MS,
+  MIN_PACING_GAP_MS,
   resolveEmotionProsody,
+  STALE_EVENT_TTL_MS,
   TEMPLATE_HISTORY_RING_SIZE,
   type CommentaryEmotion,
   type CommentatorSpeechSink,
   type SpeechSynthesisOptions,
 } from '../commentatorEngine';
+import type { LlmCommentatorEngine } from '../llmCommentatorEngine';
 import { COMMENTARY_TEMPLATE_CATEGORIES } from '../commentatorTemplates';
 import type { CameraFocusContext } from '../../racing3d/cameraManager';
 import type { RaceTelemetrySnapshot } from '../../racing3d/raceController';
@@ -724,5 +728,285 @@ describe('Sprint 19 — Anti-Repetition Ring Buffer, Rich Banter Catalog & Speec
     disposeEngine.dispose();
     await disposeWait;
     expect(disposeResolved).toBe(true);
+  });
+});
+
+describe('Sprint 23 — Stale-Event TTL, Subtitle-Audio Sync, 2–5s Pacing & Hard Transition Guard', () => {
+  it('discards stale events past 2500ms TTL on enqueue and from queue before speaking', () => {
+    expect(STALE_EVENT_TTL_MS).toBe(2500);
+    let nowMs = 30_000;
+    const mock = createMockSpeechSink();
+    const engine = createCommentatorEngine({
+      trackName: 'Jakarta Harbor Circuit',
+      hostLocation: 'Jakarta, Indonesia',
+      now: () => nowMs,
+      speechSink: mock.sink,
+    });
+
+    // Reject event that is already older than 2500ms on arrival
+    expect(
+      engine.enqueue({
+        text: 'Old overtake from 3 seconds ago',
+        priority: 2,
+        kind: 'lead_change',
+        pov: 'follow_leader',
+        eventTimestampMs: nowMs - 2600,
+      }),
+    ).toBe(false);
+
+    // Occupy active speaker with P1, queue P2 event, advance > 2500ms, verify P2 is discarded
+    expect(
+      engine.enqueue({
+        text: 'Active P1 call',
+        priority: 1,
+        kind: 'lights_out',
+        pov: 'trackside',
+      }),
+    ).toBe(true);
+
+    expect(
+      engine.enqueue({
+        text: 'Queued P2 lead change',
+        priority: 2,
+        kind: 'lead_change',
+        pov: 'follow_leader',
+      }),
+    ).toBe(true);
+    expect(engine.getState().queueDepth).toBe(1);
+
+    nowMs += 2600;
+    mock.completeActive();
+    nowMs += 600;
+    engine.tick(nowMs);
+
+    expect(mock.spokenTexts).not.toContain('Queued P2 lead change');
+    expect(engine.getState().queueDepth).toBe(0);
+    engine.dispose();
+  });
+
+  it('synchronizes subtitle visibility with async audio playback start callback', () => {
+    let nowMs = 10_000;
+    let activeOptions: SpeechSynthesisOptions | undefined;
+    const endCallbacks: Array<() => void> = [];
+
+    const asyncSink: CommentatorSpeechSink = {
+      isSupported: () => true,
+      supportsPlaybackStartCallback: () => true,
+      speak(_text, _vol, onEnd, opts) {
+        activeOptions = opts;
+        endCallbacks.push(onEnd);
+      },
+      cancel: vi.fn(),
+    };
+
+    const engine = createCommentatorEngine({
+      trackName: 'Tokyo Neon Ring',
+      hostLocation: 'Tokyo, Japan',
+      now: () => nowMs,
+      speechSink: asyncSink,
+    });
+
+    engine.enqueue({
+      text: 'Lights out in Tokyo!',
+      priority: 1,
+      kind: 'lights_out',
+      pov: 'drone',
+    });
+
+    // Synthesizing in worker: speaking flag is active, subtitle stays hidden until PCM playback starts
+    expect(engine.getState().isSpeaking).toBe(true);
+    expect(engine.getState().currentLine).toBeNull();
+
+    // Audio playback begins -> subtitle appears immediately in sync
+    activeOptions?.onPlaybackStart?.();
+    expect(engine.getState().currentLine?.text).toBe('Lights out in Tokyo!');
+
+    endCallbacks.shift()?.();
+    expect(engine.getState().isSpeaking).toBe(false);
+    engine.dispose();
+  });
+
+  it('maintains 2–5s natural pacing cadence and never repeats catalog template IDs within a race', () => {
+    expect(MIN_PACING_GAP_MS).toBe(2000);
+    expect(MAX_PACING_GAP_MS).toBe(5000);
+
+    let nowMs = 100_000;
+    const mock = createMockSpeechSink();
+    const engine = createCommentatorEngine({
+      trackName: 'Alpine Glacier Loop',
+      hostLocation: 'Zermatt, Switzerland',
+      biomeLabel: 'Alpine Snow',
+      now: () => nowMs,
+      speechSink: mock.sink,
+    });
+
+    const snap = makeSnapshot({
+      phase: 'RACING_10_LAPS',
+      fastestLapCode: 'IDN',
+      fastestLapMs: 13_890,
+    });
+    const focus = makeFocus({
+      activePov: 'drone',
+      closestVisibleBattle: null,
+      activeSector: {
+        checkpointIndex: 2,
+        slopeZone: 'banked_sweeper',
+        inConveyorZone: false,
+        mountRole: null,
+      },
+    });
+
+    // First line starts immediately
+    engine.ingestTelemetry(snap, focus);
+    expect(mock.spokenTexts).toHaveLength(1);
+    mock.completeActive();
+
+    // At +1500ms after speech end (< 2000ms min pacing), no new ambient banter triggers yet
+    nowMs += 1500;
+    engine.tick(nowMs);
+    engine.ingestTelemetry(snap, focus);
+    expect(mock.spokenTexts).toHaveLength(1);
+
+    // Advance through 25 banter cycles with 5200ms steps -> every cycle speaks & zero template IDs repeat
+    for (let i = 0; i < 25; i += 1) {
+      nowMs += 5200;
+      engine.tick(nowMs);
+      engine.ingestTelemetry(
+        makeSnapshot({
+          phase: 'RACING_10_LAPS',
+          leaderCompletedLaps: (i % 9) + 1,
+        }),
+        focus,
+      );
+      mock.completeActive();
+    }
+
+    const usedIds = engine.getUsedTemplateIds();
+    expect(usedIds.length).toBeGreaterThanOrEqual(20);
+    expect(new Set(usedIds).size).toBe(usedIds.length);
+    engine.dispose();
+  });
+
+  it('waits for active speech plus 2000ms buffer in waitForSpeechFinishWithBuffer(2000, 7000)', async () => {
+    vi.useFakeTimers();
+    const mock = createMockSpeechSink();
+    const engine = createCommentatorEngine({
+      trackName: 'Monza Marble GP',
+      hostLocation: 'Italy',
+      speechSink: mock.sink,
+    });
+
+    engine.enqueue({
+      text: 'Final corner showdown!',
+      priority: 1,
+      kind: 'final_lap',
+      pov: 'finish_cam',
+    });
+
+    let done = false;
+    const guardPromise = engine.waitForSpeechFinishWithBuffer(2000, 7000).then(() => {
+      done = true;
+    });
+
+    // Complete active speech after 500ms -> guard must still wait for 2000ms buffer
+    await vi.advanceTimersByTimeAsync(500);
+    mock.completeActive();
+    await Promise.resolve();
+    expect(done).toBe(false);
+
+    // At +1800ms after completion, still buffering
+    await vi.advanceTimersByTimeAsync(1800);
+    expect(done).toBe(false);
+
+    // At +2000ms after completion, resolves cleanly
+    await vi.advanceTimersByTimeAsync(250);
+    await guardPromise;
+    expect(done).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    engine.dispose();
+  });
+
+  it('uses Local LLM line when ready and falls back to Composable Phrase Engine on null or disabled', async () => {
+    let nowMs = 60_000;
+    const mock = createMockSpeechSink();
+
+    let llmEnabled = true;
+    const generateLineMock = vi
+      .fn<LlmCommentatorEngine['generateLine']>()
+      .mockResolvedValueOnce({
+        text: 'Raka Putra nails the harbor chicane while Haruto Sato hunts in his slipstream!',
+        elapsedMs: 1200,
+      })
+      .mockResolvedValueOnce(null);
+
+    const mockLlm: LlmCommentatorEngine = {
+      initialize: vi.fn(async () => ({
+        status: 'ready' as const,
+        backend: 'wasm' as const,
+        progressPercent: 100,
+        message: 'ready',
+      })),
+      generateLine: generateLineMock,
+      isReady: () => llmEnabled,
+      isEnabled: () => llmEnabled,
+      setEnabled: (next) => {
+        llmEnabled = next;
+      },
+      getProgress: () => ({
+        status: llmEnabled ? 'ready' : 'disabled',
+        backend: llmEnabled ? 'wasm' : 'none',
+        progressPercent: llmEnabled ? 100 : 0,
+        message: '',
+      }),
+      cancelPending: vi.fn(),
+      dispose: vi.fn(),
+    };
+
+    const engine = createCommentatorEngine({
+      trackName: 'Jakarta Harbor Circuit',
+      hostLocation: 'Jakarta, Indonesia',
+      biomeLabel: 'Coastal Tropical Harbor',
+      llmEngine: mockLlm,
+      localAiEnabled: true,
+      now: () => nowMs,
+      speechSink: mock.sink,
+    });
+
+    const snap = makeSnapshot({ phase: 'RACING_10_LAPS' });
+    const focus = makeFocus({ activePov: 'drone', closestVisibleBattle: null });
+
+    // Cycle 0 (even banterCursor) -> Composable Phrase Engine
+    engine.ingestTelemetry(snap, focus);
+    expect(mock.spokenTexts).toHaveLength(1);
+    mock.completeActive();
+
+    // Cycle 1 (odd banterCursor) -> Local LLM generates fresh commentary
+    nowMs += 5500;
+    engine.tick(nowMs);
+    engine.ingestTelemetry(snap, focus);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(generateLineMock).toHaveBeenCalledTimes(1);
+    expect(mock.spokenTexts[1]).toBe(
+      'Raka Putra nails the harbor chicane while Haruto Sato hunts in his slipstream!',
+    );
+    mock.completeActive();
+
+    // Advance two cycles so odd banterCursor hits LLM returning null -> seamlessly falls back to Composable Phrase Engine
+    nowMs += 5500;
+    engine.tick(nowMs);
+    engine.ingestTelemetry(snap, focus);
+    mock.completeActive();
+
+    nowMs += 5500;
+    engine.tick(nowMs);
+    engine.ingestTelemetry(snap, focus);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(generateLineMock).toHaveBeenCalledTimes(2);
+    expect(mock.spokenTexts.length).toBeGreaterThanOrEqual(4);
+    engine.dispose();
   });
 });

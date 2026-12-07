@@ -5,14 +5,20 @@ import type { LiveWeatherType } from '../racing3d/weatherSystem';
 import { formatTrackRecordTimeMs } from '../types/career';
 import type { CountryCode, RaceWeather } from '../types/tournament';
 import {
-  COMMENTARY_TEMPLATE_CATEGORIES,
+  ALL_COMMENTARY_TEMPLATE_IDS,
+  createRaceTemplateTracker,
   type CommentaryTemplateCategory,
   type CommentaryTemplateContext,
   type CommentaryTemplateEntry,
 } from './commentatorTemplates';
+import type { LlmCommentatorEngine } from './llmCommentatorEngine';
+import type { LlmCommentaryRequest } from './llmCommentatorWorker';
 import type { KokoroVoiceId, NeuralTtsBackend } from './neuralTtsEngine';
 
 export const TEMPLATE_HISTORY_RING_SIZE = 15;
+export const STALE_EVENT_TTL_MS = 2_500;
+export const MIN_PACING_GAP_MS = 2_000;
+export const MAX_PACING_GAP_MS = 5_000;
 
 export type CommentaryPriority = 1 | 2 | 3;
 
@@ -35,6 +41,11 @@ export type CommentaryEventKind =
   | 'steep_descent_speed'
   | 'corner_weather_analysis'
   | 'live_standings_shift'
+  | 'duo_banter'
+  | 'podium_battle'
+  | 'charge_from_back'
+  | 'track_record_pace'
+  | 'biome_track_craft'
   | 'camera_racer_focus'
   | 'camera_incident_replay'
   | 'camera_sector_battle'
@@ -141,6 +152,7 @@ export interface CommentaryLine {
   readonly emotion: CommentaryEmotion;
   readonly speechSpeed: number;
   readonly createdAtMs: number;
+  readonly eventTimestampMs?: number;
 }
 
 export type VoiceFallbackReason = 'unsupported' | 'no_english_voice' | null;
@@ -152,6 +164,7 @@ export interface SpeechSynthesisOptions {
   readonly emotion: CommentaryEmotion;
   readonly speed: number;
   readonly pitch: number;
+  readonly onPlaybackStart?: () => void;
 }
 
 export interface CommentatorState {
@@ -166,6 +179,7 @@ export interface CommentatorState {
 
 export interface CommentatorSpeechSink {
   isSupported(): boolean;
+  supportsPlaybackStartCallback?(): boolean;
   speak(
     text: string,
     volume: number,
@@ -190,6 +204,7 @@ export interface EnqueueCommentaryInput {
   readonly speaker?: CommentatorSpeakerId;
   readonly emotion?: CommentaryEmotion;
   readonly ttlMs?: number;
+  readonly eventTimestampMs?: number;
   readonly dedupeKey?: string;
   readonly racerCooldownKey?: CountryCode | null;
 }
@@ -207,9 +222,12 @@ export interface TrackRecordAnnouncementInput {
 export interface CommentatorEngineOptions {
   readonly trackName: string;
   readonly hostLocation: string;
+  readonly biomeLabel?: string;
   readonly racerRoster?: Readonly<Record<CountryCode, string>>;
   readonly seasonStatsByCode?: Readonly<Record<CountryCode, RacerSeasonStats>>;
   readonly existingTrackRecordMs?: number | null;
+  readonly llmEngine?: LlmCommentatorEngine | null;
+  readonly localAiEnabled?: boolean;
   readonly now?: () => number;
   readonly speechSink?: CommentatorSpeechSink;
   readonly getVolume?: () => number;
@@ -223,10 +241,13 @@ export interface CommentatorEngine {
   announceTrackRecord(params: TrackRecordAnnouncementInput): void;
   tick(nowMs?: number): void;
   setTtsEnabled(enabled: boolean): void;
+  setLocalAiEnabled(enabled: boolean): void;
   setMuted(muted: boolean): void;
   setPaused(paused: boolean): void;
   waitForCurrentSpeechToFinish(maxWaitMs?: number): Promise<void>;
+  waitForSpeechFinishWithBuffer(minPauseMs?: number, maxWaitMs?: number): Promise<void>;
   getRecentTemplateIds(): readonly string[];
+  getUsedTemplateIds(): readonly string[];
   getState(): CommentatorState;
   dispose(): void;
 }
@@ -239,38 +260,43 @@ interface QueuedCommentaryItem {
 }
 
 const TTL_BY_PRIORITY_MS: Readonly<Record<CommentaryPriority, number>> = {
-  1: 9000,
-  2: 4500,
-  3: 2600,
+  1: STALE_EVENT_TTL_MS,
+  2: STALE_EVENT_TTL_MS,
+  3: STALE_EVENT_TTL_MS,
 };
 
 const KIND_COOLDOWN_MS: Readonly<Record<CommentaryEventKind, number>> = {
   intro_welcome: 0,
   intro_weather_analysis: 0,
   weather_strategy: 12000,
-  solo_qualifying: 2400,
+  solo_qualifying: 2000,
   lights_out: 0,
   red_flag: 0,
   final_lap: 0,
-  final_lap_countdown: 3000,
+  final_lap_countdown: 2500,
   race_winner: 0,
-  lead_change: 3500,
-  yellow_flag_emergency: 6000,
-  dnf: 2500,
-  fastest_lap: 4500,
+  lead_change: 3000,
+  yellow_flag_emergency: 5000,
+  dnf: 2200,
+  fastest_lap: 3500,
   track_record_broken: 0,
-  midfield_duel: 4200,
-  steep_descent_speed: 4200,
-  corner_weather_analysis: 4200,
-  live_standings_shift: 4200,
-  camera_racer_focus: 7500,
-  camera_incident_replay: 6500,
-  camera_sector_battle: 7500,
-  camera_pov_flavor: 4500,
+  midfield_duel: 2200,
+  steep_descent_speed: 2200,
+  corner_weather_analysis: 2200,
+  live_standings_shift: 2200,
+  duo_banter: 2200,
+  podium_battle: 2200,
+  charge_from_back: 2400,
+  track_record_pace: 2600,
+  biome_track_craft: 2400,
+  camera_racer_focus: 4500,
+  camera_incident_replay: 5500,
+  camera_sector_battle: 4500,
+  camera_pov_flavor: 2400,
 };
 
-const RACER_P3_COOLDOWN_MS = 6500;
-const SUBTITLE_HOLD_AFTER_SPEECH_MS = 2800;
+const RACER_P3_COOLDOWN_MS = 3000;
+const SUBTITLE_HOLD_AFTER_SPEECH_MS = 1500;
 
 export function resolveEmotionProsody(emotion: CommentaryEmotion): EmotionProsodyProfile {
   return EMOTION_PROSODY_PROFILES[emotion];
@@ -287,6 +313,8 @@ export function resolveDefaultSpeakerForKind(kind: CommentaryEventKind): Comment
     case 'camera_incident_replay':
     case 'corner_weather_analysis':
     case 'live_standings_shift':
+    case 'track_record_pace':
+    case 'biome_track_craft':
       return 'elena';
     case 'intro_welcome':
     case 'solo_qualifying':
@@ -299,6 +327,9 @@ export function resolveDefaultSpeakerForKind(kind: CommentaryEventKind): Comment
     case 'track_record_broken':
     case 'midfield_duel':
     case 'steep_descent_speed':
+    case 'duo_banter':
+    case 'podium_battle':
+    case 'charge_from_back':
     case 'camera_sector_battle':
     case 'camera_pov_flavor':
       return 'alex';
@@ -324,6 +355,9 @@ export function resolveDefaultEmotionForKind(kind: CommentaryEventKind): Comment
     case 'solo_qualifying':
     case 'midfield_duel':
     case 'steep_descent_speed':
+    case 'duo_banter':
+    case 'podium_battle':
+    case 'charge_from_back':
       return 'excited';
     case 'intro_weather_analysis':
     case 'weather_strategy':
@@ -331,6 +365,8 @@ export function resolveDefaultEmotionForKind(kind: CommentaryEventKind): Comment
     case 'camera_incident_replay':
     case 'corner_weather_analysis':
     case 'live_standings_shift':
+    case 'track_record_pace':
+    case 'biome_track_craft':
       return 'analytical';
     case 'camera_pov_flavor':
       return 'calm';
@@ -650,6 +686,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
   const getVolume = options.getVolume ?? (() => 1.0);
 
   let ttsEnabled = true;
+  let localAiEnabled = options.localAiEnabled ?? true;
   let muted = false;
   let paused = false;
   let disposed = false;
@@ -660,16 +697,25 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
   const lastRacerP3AtMs = new Map<CountryCode, number>();
   const seenDedupeKeys = new Set<string>();
   const recentTemplateIds: string[] = [];
+  const spokenTemplateIds = new Set<string>();
+  const raceTemplateTracker = createRaceTemplateTracker();
+  const recentSpokenLines: string[] = [];
   const speechIdleWaiters = new Set<() => void>();
+  const bufferWaiters = new Set<() => void>();
 
   let currentLine: CommentaryLine | null = null;
+  let activeSpeakingLine: CommentaryLine | null = null;
   let isSpeaking = false;
   let activeSpeechToken = 0;
   let activeSpeechWatchdog: ReturnType<typeof setTimeout> | null = null;
   let nextAllowedSpeakMs = 0;
   let subtitleExpiresAtMs = 0;
   let lastAnyLineEndedAtMs = 0;
+  let lastAnyLineEndedWallMs = 0;
+  let hadAnySpeechThisSession = false;
   let banterCursor = 0;
+  let llmInFlight = false;
+  let nextLlmSpeaker: CommentatorSpeakerId = 'alex';
 
   // Previous telemetry snapshot tracking for diffing
   let prevPhase: RacePhase | null = null;
@@ -686,6 +732,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
   let prevQualRunnerCode: CountryCode | null = null;
   let prevQualCompletedCount = 0;
   let prevQualPoleCode: CountryCode | null = null;
+  const initialGridRankByCode = new Map<CountryCode, number>();
 
   const resolveRacerLabel = (code: CountryCode | null | undefined): string => {
     if (!code) return 'the field';
@@ -753,6 +800,15 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     }
   };
 
+  const notifyBufferWaiters = (): void => {
+    if (bufferWaiters.size === 0) return;
+    const waiters = Array.from(bufferWaiters);
+    bufferWaiters.clear();
+    for (const resolve of waiters) {
+      resolve();
+    }
+  };
+
   const clearSpeechWatchdog = (): void => {
     if (activeSpeechWatchdog !== null) {
       clearTimeout(activeSpeechWatchdog);
@@ -773,8 +829,10 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     if (disposed || token !== activeSpeechToken) return;
     clearSpeechWatchdog();
     const doneMs = nowFn();
+    activeSpeakingLine = null;
     setSpeakingFlag(false);
     lastAnyLineEndedAtMs = doneMs;
+    lastAnyLineEndedWallMs = Date.now();
     nextAllowedSpeakMs = doneMs + interLineGapMs;
     subtitleExpiresAtMs = doneMs + SUBTITLE_HOLD_AFTER_SPEECH_MS;
     emitState();
@@ -782,6 +840,10 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
 
   const recordTemplateId = (templateId: string | undefined): void => {
     if (!templateId) return;
+    raceTemplateTracker.markUsed(templateId);
+    if (ALL_COMMENTARY_TEMPLATE_IDS.has(templateId) || templateId.startsWith('comp-')) {
+      spokenTemplateIds.add(templateId);
+    }
     const existingIdx = recentTemplateIds.indexOf(templateId);
     if (existingIdx !== -1) {
       recentTemplateIds.splice(existingIdx, 1);
@@ -792,40 +854,21 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     }
   };
 
+  const recordSpokenLine = (text: string): void => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    recentSpokenLines.push(trimmed);
+    while (recentSpokenLines.length > 8) {
+      recentSpokenLines.shift();
+    }
+  };
+
   const pickTemplateEntry = (
     category: CommentaryTemplateCategory,
     preferredIds?: readonly string[],
   ): CommentaryTemplateEntry => {
-    const pool = COMMENTARY_TEMPLATE_CATEGORIES[category];
-    const recentSet = new Set(recentTemplateIds);
-
-    if (preferredIds && preferredIds.length > 0) {
-      const preferredFresh = pool.filter(
-        (entry) => preferredIds.includes(entry.id) && !recentSet.has(entry.id),
-      );
-      if (preferredFresh.length > 0) {
-        return preferredFresh[(banterCursor++) % preferredFresh.length]!;
-      }
-    }
-
-    const fresh = pool.filter((entry) => !recentSet.has(entry.id));
-    if (fresh.length > 0) {
-      return fresh[(banterCursor++) % fresh.length]!;
-    }
-
-    // Fallback to least-recently-used entry in ring buffer
-    let lruEntry = pool[0]!;
-    let oldestRank = Number.POSITIVE_INFINITY;
-    for (const entry of pool) {
-      const idx = recentTemplateIds.indexOf(entry.id);
-      const rank = idx === -1 ? -1 : idx;
-      if (rank < oldestRank) {
-        oldestRank = rank;
-        lruEntry = entry;
-      }
-    }
     banterCursor += 1;
-    return lruEntry;
+    return raceTemplateTracker.pickNext(category, preferredIds);
   };
 
   const buildTemplateContext = (
@@ -835,6 +878,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
   ): CommentaryTemplateContext => {
     const leader = snapshot.leaderboard[0];
     const runnerUp = snapshot.leaderboard[1];
+    const thirdPlace = snapshot.leaderboard[2];
     const midIdx = snapshot.leaderboard.length >= 5 ? 3 : Math.min(2, Math.max(0, snapshot.leaderboard.length - 2));
     const midTarget = snapshot.leaderboard[midIdx] ?? leader;
     const midChallenger = snapshot.leaderboard[midIdx + 1] ?? runnerUp ?? leader;
@@ -853,13 +897,42 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     const lapsRemaining = Math.max(0, snapshot.totalLaps - snapshot.leaderCompletedLaps);
     const poleMs = snapshot.qualifyingState?.provisionalPoleMs;
 
+    let bestMoverCode: CountryCode | null = null;
+    let bestMoverGrid = 1;
+    let bestGain = 0;
+    for (const entry of snapshot.leaderboard) {
+      if (entry.status !== 'racing') continue;
+      const startGrid = initialGridRankByCode.get(entry.code);
+      if (startGrid !== undefined) {
+        const gain = startGrid - entry.position;
+        if (gain > bestGain) {
+          bestGain = gain;
+          bestMoverCode = entry.code;
+          bestMoverGrid = startGrid;
+        }
+      }
+    }
+
+    const fastestMs = snapshot.fastestLapMs;
+    const recordMs = knownTrackRecordMs;
+    const deltaMs =
+      fastestMs !== null && recordMs !== null ? Math.abs(fastestMs - recordMs) : null;
+
     return {
       trackName: options.trackName,
       hostLocation: options.hostLocation,
+      biomeLabel: options.biomeLabel,
       leaderLabel: resolveRacerLabel(leader?.code),
       runnerUpLabel: resolveRacerLabel(runnerUp?.code),
+      thirdPlaceLabel: resolveRacerLabel(thirdPlace?.code),
       challengerLabel: resolveRacerLabel(midChallenger?.code),
       targetLabel: resolveRacerLabel(targetCode),
+      moverLabel: resolveRacerLabel(bestMoverCode ?? midTarget?.code ?? leader?.code),
+      gridStartNum: bestGain > 0 ? bestMoverGrid : undefined,
+      positionsGained: bestGain > 0 ? bestGain : undefined,
+      fastestLapStr: fastestMs ? `${(fastestMs / 1000).toFixed(3)}s` : undefined,
+      trackRecordStr: recordMs ? `${(recordMs / 1000).toFixed(3)}s` : undefined,
+      recordDeltaStr: deltaMs !== null ? (deltaMs / 1000).toFixed(2) : undefined,
       sectorDesc: formatSectorName(
         focus.activeSector.slopeZone,
         focus.activeSector.inConveyorZone,
@@ -881,7 +954,8 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
 
   const nextIdleBanterGapMs = (): number => {
     if (lastAnyLineEndedAtMs === 0) return 0;
-    return 4000 + ((banterCursor * 733) % 2001);
+    const span = MAX_PACING_GAP_MS - MIN_PACING_GAP_MS + 1;
+    return MIN_PACING_GAP_MS + ((banterCursor * 733) % span);
   };
 
   const pruneExpired = (nowMs: number): void => {
@@ -893,7 +967,6 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
   };
 
   const startSpeakingItem = (item: QueuedCommentaryItem, nowMs: number): void => {
-    currentLine = item.line;
     lastKindAtMs.set(item.line.kind, nowMs);
     if (item.racerCooldownKey && item.line.priority === 3) {
       lastRacerP3AtMs.set(item.racerCooldownKey, nowMs);
@@ -902,14 +975,26 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
       seenDedupeKeys.add(item.dedupeKey);
     }
     recordTemplateId(item.line.templateId);
+    recordSpokenLine(item.line.text);
 
     const token = ++activeSpeechToken;
     const persona = COMMENTATOR_PERSONAS[item.line.speaker];
     const prosody = resolveEmotionProsody(item.line.emotion);
     const estimatedMs = estimateSpeechDurationMs(item.line.text, prosody.speed);
+    const asyncPlaybackStart = speechSink.supportsPlaybackStartCallback?.() === true;
+
     clearSpeechWatchdog();
+    hadAnySpeechThisSession = true;
+    activeSpeakingLine = item.line;
     setSpeakingFlag(true);
-    subtitleExpiresAtMs = nowMs + estimatedMs + SUBTITLE_HOLD_AFTER_SPEECH_MS;
+
+    if (!asyncPlaybackStart) {
+      currentLine = item.line;
+      subtitleExpiresAtMs = nowMs + estimatedMs + SUBTITLE_HOLD_AFTER_SPEECH_MS;
+    } else {
+      currentLine = null;
+      subtitleExpiresAtMs = nowMs + estimatedMs + 6_000;
+    }
     emitState();
 
     const vol = ttsEnabled && !muted ? getVolume() : 0;
@@ -917,7 +1002,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
 
     activeSpeechWatchdog = setTimeout(() => {
       finishCurrentSpeech(token, prosody.interLineGapMs);
-    }, Math.min(12_000, estimatedMs + 2500));
+    }, Math.min(12_000, estimatedMs + 4500));
 
     try {
       speechSink.speak(
@@ -933,6 +1018,12 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
           emotion: prosody.emotion,
           speed: prosody.speed,
           pitch: prosody.pitch,
+          onPlaybackStart: () => {
+            if (disposed || token !== activeSpeechToken) return;
+            currentLine = item.line;
+            subtitleExpiresAtMs = nowFn() + estimatedMs + SUBTITLE_HOLD_AFTER_SPEECH_MS;
+            emitState();
+          },
         },
       );
     } catch {
@@ -943,17 +1034,28 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
   const enqueue = (input: EnqueueCommentaryInput): boolean => {
     if (disposed) return false;
     const nowMs = nowFn();
+    const eventTs = input.eventTimestampMs ?? nowMs;
+    const maxAgeMs = input.ttlMs ?? TTL_BY_PRIORITY_MS[input.priority];
+    if (nowMs - eventTs > maxAgeMs) {
+      return false;
+    }
 
     if (input.dedupeKey && seenDedupeKeys.has(input.dedupeKey)) {
       return false;
     }
 
-    if (
-      input.templateId &&
-      (recentTemplateIds.includes(input.templateId) ||
-        queue.some((q) => q.line.templateId === input.templateId))
-    ) {
-      return false;
+    if (input.templateId) {
+      const isCatalogLocked =
+        (ALL_COMMENTARY_TEMPLATE_IDS.has(input.templateId) ||
+          input.templateId.startsWith('comp-')) &&
+        spokenTemplateIds.has(input.templateId);
+      if (
+        isCatalogLocked ||
+        recentTemplateIds.includes(input.templateId) ||
+        queue.some((q) => q.line.templateId === input.templateId)
+      ) {
+        return false;
+      }
     }
 
     const kindCooldown = KIND_COOLDOWN_MS[input.kind];
@@ -992,18 +1094,21 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
       emotion,
       speechSpeed: prosody.speed,
       createdAtMs: nowMs,
+      eventTimestampMs: eventTs,
     };
 
     const item: QueuedCommentaryItem = {
       line,
       dedupeKey: input.dedupeKey,
       racerCooldownKey: input.racerCooldownKey ?? null,
-      expiresAtMs: nowMs + (input.ttlMs ?? TTL_BY_PRIORITY_MS[input.priority]),
+      expiresAtMs: eventTs + maxAgeMs,
     };
 
     // Preemption rule: P1 preempts active P2/P3; P2 preempts active P3. Never preempt equal or higher priority.
-    if (isSpeaking && currentLine && input.priority < currentLine.priority) {
+    const preemptTarget = activeSpeakingLine ?? currentLine;
+    if (isSpeaking && preemptTarget && input.priority < preemptTarget.priority) {
       activeSpeechToken += 1;
+      activeSpeakingLine = null;
       speechSink.cancel();
       setSpeakingFlag(false);
       nextAllowedSpeakMs = nowMs;
@@ -1022,6 +1127,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
       queue.pop();
     }
 
+    pruneExpired(nowMs);
     if (!isSpeaking && !paused && nowMs >= nextAllowedSpeakMs) {
       const next = queue.shift();
       if (next) {
@@ -1154,7 +1260,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
 
       if (
         (focus.activeSector.slopeZone === 'steep_straight' || focus.activePov === 'follow_leader') &&
-        banterCursor % 4 === 0
+        banterCursor % 9 === 0
       ) {
         const tpl = pickTemplateEntry('steep_descent_speed');
         return {
@@ -1170,7 +1276,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
         };
       }
 
-      if (midfieldBattle && banterCursor % 4 === 1) {
+      if (midfieldBattle && banterCursor % 9 === 1) {
         const tpl = pickTemplateEntry('midfield_duel');
         return {
           text: tpl.render({
@@ -1191,7 +1297,82 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
         };
       }
 
-      if (banterCursor % 4 === 2) {
+      if (banterCursor % 9 === 2) {
+        const tpl = pickTemplateEntry('duo_banter');
+        return {
+          text: tpl.render(ctx),
+          templateId: tpl.id,
+          priority: 3,
+          kind: 'duo_banter',
+          pov: focus.activePov,
+          focusedRacerCode: leader.code,
+          racerCooldownKey: leader.code,
+          speaker: tpl.speaker,
+          emotion: tpl.emotion,
+        };
+      }
+
+      if (banterCursor % 9 === 3) {
+        const tpl = pickTemplateEntry('podium_battle');
+        return {
+          text: tpl.render(ctx),
+          templateId: tpl.id,
+          priority: 3,
+          kind: 'podium_battle',
+          pov: focus.activePov,
+          focusedRacerCode: leader.code,
+          racerCooldownKey: leader.code,
+          speaker: tpl.speaker,
+          emotion: tpl.emotion,
+        };
+      }
+
+      if ((ctx.positionsGained ?? 0) >= 2 && banterCursor % 9 === 4) {
+        const tpl = pickTemplateEntry('charge_from_back');
+        return {
+          text: tpl.render(ctx),
+          templateId: tpl.id,
+          priority: 3,
+          kind: 'charge_from_back',
+          pov: focus.activePov,
+          focusedRacerCode: leader.code,
+          racerCooldownKey: leader.code,
+          speaker: tpl.speaker,
+          emotion: tpl.emotion,
+        };
+      }
+
+      if (banterCursor % 9 === 5) {
+        const tpl = pickTemplateEntry('track_record_pace');
+        return {
+          text: tpl.render(ctx),
+          templateId: tpl.id,
+          priority: 3,
+          kind: 'track_record_pace',
+          pov: focus.activePov,
+          focusedRacerCode: leader.code,
+          racerCooldownKey: leader.code,
+          speaker: tpl.speaker,
+          emotion: tpl.emotion,
+        };
+      }
+
+      if (banterCursor % 9 === 6) {
+        const tpl = pickTemplateEntry('biome_track_craft');
+        return {
+          text: tpl.render(ctx),
+          templateId: tpl.id,
+          priority: 3,
+          kind: 'biome_track_craft',
+          pov: focus.activePov,
+          focusedRacerCode: leader.code,
+          racerCooldownKey: leader.code,
+          speaker: tpl.speaker,
+          emotion: tpl.emotion,
+        };
+      }
+
+      if (banterCursor % 9 === 7) {
         const tpl = pickTemplateEntry('corner_weather_analysis');
         return {
           text: tpl.render(ctx),
@@ -1221,6 +1402,48 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     }
 
     return null;
+  };
+
+  const buildLlmPayload = (
+    snapshot: RaceTelemetrySnapshot,
+    focus: CameraFocusContext,
+  ): LlmCommentaryRequest | null => {
+    const leader = snapshot.leaderboard[0];
+    if (!leader) return null;
+    const runnerUp = snapshot.leaderboard[1];
+    const speaker = nextLlmSpeaker === 'alex' ? 'Alex Mercer' : 'Elena Vance';
+    nextLlmSpeaker = nextLlmSpeaker === 'alex' ? 'elena' : 'alex';
+
+    const leaderLabel = resolveRacerLabel(leader.code);
+    const runnerUpLabel = runnerUp ? resolveRacerLabel(runnerUp.code) : null;
+    const leaderStats = options.seasonStatsByCode?.[leader.code];
+    const standingsContext = leaderStats
+      ? `${leaderLabel} P${leaderStats.rank} (${leaderStats.points} pts, ${leaderStats.wins} wins)`
+      : `Top 3: ${snapshot.leaderboard
+          .slice(0, 3)
+          .map((e) => `P${e.position} ${e.code}`)
+          .join(', ')}`;
+
+    const featuredBattle = focus.closestVisibleBattle
+      ? `${resolveRacerLabel(focus.closestVisibleBattle.behindCode)} chasing ${resolveRacerLabel(focus.closestVisibleBattle.aheadCode)} (${focus.closestVisibleBattle.gapSec.toFixed(2)}s)`
+      : runnerUpLabel
+        ? `${runnerUpLabel} chasing ${leaderLabel}`
+        : null;
+
+    return {
+      speaker,
+      eventType: focus.activePov === 'racer_3rd_person' ? 'onboard_focus' : 'live_race_action',
+      circuitName: options.trackName,
+      biome: options.biomeLabel ?? options.hostLocation,
+      weather: formatTrackWeatherLabel(snapshot.weatherState.weather),
+      lap: Math.min(snapshot.totalLaps, Math.max(1, leader.lap || snapshot.leaderCompletedLaps + 1)),
+      totalLaps: snapshot.totalLaps,
+      leader: leaderLabel,
+      gapSec: runnerUp?.gapToLeaderSec ?? null,
+      featuredBattle,
+      standingsContext,
+      recentLines: recentSpokenLines.slice(-5),
+    };
   };
 
   return {
@@ -1254,8 +1477,12 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
         });
       }
 
-      // Priority 1: Lights Out (Alex Mercer — Explosive)
+      // Capture starting grid positions on lights out for Charge From The Back insights
       if (prevPhase === 'GRID_READY' && snapshot.phase === 'RACING_10_LAPS') {
+        initialGridRankByCode.clear();
+        snapshot.qualifyingGrid.forEach((code, idx) => {
+          initialGridRankByCode.set(code, idx + 1);
+        });
         const pole = snapshot.qualifyingGrid[0];
         enqueue({
           text: `Lights out and away we go at ${options.trackName}! ${resolveRacerLabel(pole)} leads the charge off the grid!`,
@@ -1282,6 +1509,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
           pov: focus.activePov,
           speaker: 'elena',
           emotion: 'urgent',
+          ttlMs: 8_000,
           dedupeKey: 'phase:red_flag',
         });
       }
@@ -1297,6 +1525,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
           focusedRacerCode: winnerCode,
           speaker: 'alex',
           emotion: 'explosive',
+          ttlMs: 8_000,
           dedupeKey: 'phase:race_winner',
         });
       }
@@ -1607,16 +1836,73 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
         }
       }
 
-      // Priority 3: Camera-Aware lively banter (4-6s natural gap when idle)
+      // Priority 3: Camera-Aware lively banter (2–5s natural gap when idle, optional Local LLM with 4s watchdog fallback)
       if (
         snapshot.phase === 'RACING_10_LAPS' &&
         !isSpeaking &&
         queue.length === 0 &&
+        !llmInFlight &&
         nowMs - lastAnyLineEndedAtMs >= nextIdleBanterGapMs()
       ) {
-        const focusLine = buildCameraAwareFocusLine(snapshot, focus);
-        if (focusLine) {
-          enqueue(focusLine);
+        const llmEngine = options.llmEngine;
+        if (
+          localAiEnabled &&
+          llmEngine &&
+          llmEngine.isEnabled() &&
+          llmEngine.isReady() &&
+          banterCursor % 2 === 1
+        ) {
+          const llmPayload = buildLlmPayload(snapshot, focus);
+          if (llmPayload) {
+            llmInFlight = true;
+            const requestSpeaker: CommentatorSpeakerId =
+              llmPayload.speaker === 'Alex Mercer' ? 'alex' : 'elena';
+            const requestLeader = snapshot.leaderboard[0]?.code ?? null;
+            const requestPov = focus.activePov;
+            const requestTs = nowMs;
+            banterCursor += 1;
+            void llmEngine
+              .generateLine(llmPayload, { timeoutMs: 4000 })
+              .then((generated) => {
+                llmInFlight = false;
+                if (disposed || paused || prevPhase !== 'RACING_10_LAPS') return;
+                if (isSpeaking || queue.length > 0) return;
+                if (generated && generated.text) {
+                  enqueue({
+                    text: generated.text,
+                    priority: 3,
+                    kind: 'duo_banter',
+                    pov: requestPov,
+                    focusedRacerCode: requestLeader,
+                    racerCooldownKey: requestLeader,
+                    speaker: requestSpeaker,
+                    emotion: requestSpeaker === 'alex' ? 'excited' : 'analytical',
+                    eventTimestampMs: nowFn(),
+                    ttlMs: STALE_EVENT_TTL_MS,
+                  });
+                  return;
+                }
+                if (nowFn() - requestTs <= STALE_EVENT_TTL_MS + 2000) {
+                  const fallbackLine = buildCameraAwareFocusLine(snapshot, focus);
+                  if (fallbackLine) {
+                    enqueue(fallbackLine);
+                  }
+                }
+              })
+              .catch(() => {
+                llmInFlight = false;
+              });
+          } else {
+            const focusLine = buildCameraAwareFocusLine(snapshot, focus);
+            if (focusLine) {
+              enqueue(focusLine);
+            }
+          }
+        } else {
+          const focusLine = buildCameraAwareFocusLine(snapshot, focus);
+          if (focusLine) {
+            enqueue(focusLine);
+          }
         }
       }
 
@@ -1661,38 +1947,53 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
 
     setTtsEnabled(enabled) {
       ttsEnabled = enabled;
-      if (!enabled && isSpeaking) {
-        activeSpeechToken += 1;
-        clearSpeechWatchdog();
-        try {
-          speechSink.cancel();
-        } catch {
-          // ignore sink cancel errors
+      if (!enabled) {
+        if (isSpeaking) {
+          activeSpeechToken += 1;
+          clearSpeechWatchdog();
+          try {
+            speechSink.cancel();
+          } catch {
+            // ignore sink cancel errors
+          }
+          activeSpeakingLine = null;
+          setSpeakingFlag(false);
+          const nowMs = nowFn();
+          lastAnyLineEndedAtMs = nowMs;
+          lastAnyLineEndedWallMs = Date.now();
+          nextAllowedSpeakMs = nowMs + 300;
+          subtitleExpiresAtMs = nowMs + SUBTITLE_HOLD_AFTER_SPEECH_MS;
         }
-        setSpeakingFlag(false);
-        const nowMs = nowFn();
-        lastAnyLineEndedAtMs = nowMs;
-        nextAllowedSpeakMs = nowMs + 300;
-        subtitleExpiresAtMs = nowMs + SUBTITLE_HOLD_AFTER_SPEECH_MS;
+        notifyBufferWaiters();
       }
       emitState();
     },
 
+    setLocalAiEnabled(enabled) {
+      localAiEnabled = enabled;
+      options.llmEngine?.setEnabled(enabled);
+    },
+
     setMuted(nextMuted) {
       muted = nextMuted;
-      if (nextMuted && isSpeaking) {
-        activeSpeechToken += 1;
-        clearSpeechWatchdog();
-        try {
-          speechSink.cancel();
-        } catch {
-          // ignore sink cancel errors
+      if (nextMuted) {
+        if (isSpeaking) {
+          activeSpeechToken += 1;
+          clearSpeechWatchdog();
+          try {
+            speechSink.cancel();
+          } catch {
+            // ignore sink cancel errors
+          }
+          activeSpeakingLine = null;
+          setSpeakingFlag(false);
+          const nowMs = nowFn();
+          lastAnyLineEndedAtMs = nowMs;
+          lastAnyLineEndedWallMs = Date.now();
+          nextAllowedSpeakMs = nowMs + 300;
+          subtitleExpiresAtMs = nowMs + SUBTITLE_HOLD_AFTER_SPEECH_MS;
         }
-        setSpeakingFlag(false);
-        const nowMs = nowFn();
-        lastAnyLineEndedAtMs = nowMs;
-        nextAllowedSpeakMs = nowMs + 300;
-        subtitleExpiresAtMs = nowMs + SUBTITLE_HOLD_AFTER_SPEECH_MS;
+        notifyBufferWaiters();
       }
       emitState();
     },
@@ -1729,8 +2030,77 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
       });
     },
 
+    async waitForSpeechFinishWithBuffer(minPauseMs = 2000, maxWaitMs = 7000) {
+      if (disposed || muted || !ttsEnabled || getVolume() <= 0.01) {
+        return;
+      }
+      const safeMax = Number.isFinite(maxWaitMs) ? Math.max(0, maxWaitMs) : 7000;
+      const safeMin = Number.isFinite(minPauseMs)
+        ? Math.max(0, Math.min(minPauseMs, safeMax))
+        : Math.min(2000, safeMax);
+      const startedWallMs = Date.now();
+      const wasActiveOrRecent =
+        isSpeaking ||
+        (hadAnySpeechThisSession &&
+          lastAnyLineEndedWallMs > 0 &&
+          startedWallMs - lastAnyLineEndedWallMs < safeMin);
+
+      if (isSpeaking) {
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          let timerId: ReturnType<typeof setTimeout> | null = null;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            if (timerId !== null) {
+              clearTimeout(timerId);
+              timerId = null;
+            }
+            speechIdleWaiters.delete(finish);
+            resolve();
+          };
+          speechIdleWaiters.add(finish);
+          timerId = setTimeout(finish, safeMax);
+        });
+      }
+
+      if (disposed || muted || !ttsEnabled || getVolume() <= 0.01 || !wasActiveOrRecent) {
+        return;
+      }
+
+      const elapsedWallMs = Math.max(0, Date.now() - startedWallMs);
+      const remainingMaxMs = Math.max(0, safeMax - elapsedWallMs);
+      const sinceEndedMs =
+        lastAnyLineEndedWallMs > 0 ? Math.max(0, Date.now() - lastAnyLineEndedWallMs) : 0;
+      const neededBufferMs = Math.min(remainingMaxMs, Math.max(0, safeMin - sinceEndedMs));
+      if (neededBufferMs <= 0) {
+        return;
+      }
+
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        let timerId: ReturnType<typeof setTimeout> | null = null;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          if (timerId !== null) {
+            clearTimeout(timerId);
+            timerId = null;
+          }
+          bufferWaiters.delete(finish);
+          resolve();
+        };
+        bufferWaiters.add(finish);
+        timerId = setTimeout(finish, neededBufferMs);
+      });
+    },
+
     getRecentTemplateIds() {
       return [...recentTemplateIds];
+    },
+
+    getUsedTemplateIds() {
+      return raceTemplateTracker.getUsedIds();
     },
 
     getState() {
@@ -1751,12 +2121,18 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
       disposed = true;
       activeSpeechToken += 1;
       clearSpeechWatchdog();
+      options.llmEngine?.cancelPending();
       queue.length = 0;
       seenDedupeKeys.clear();
       prevDnfCodes.clear();
       lastKindAtMs.clear();
       lastRacerP3AtMs.clear();
       recentTemplateIds.length = 0;
+      recentSpokenLines.length = 0;
+      initialGridRankByCode.clear();
+      spokenTemplateIds.clear();
+      raceTemplateTracker.reset();
+      activeSpeakingLine = null;
       try {
         speechSink.cancel();
       } catch {
@@ -1765,6 +2141,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
       speechSink.dispose?.();
       setSpeakingFlag(false);
       notifySpeechIdleWaiters();
+      notifyBufferWaiters();
     },
   };
 }

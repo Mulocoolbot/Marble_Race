@@ -199,6 +199,7 @@ export function useAudioSettingsSlice(): AudioSettingsSlice {
       updateAudioSettings: state.updateAudioSettings,
       toggleMasterMute: state.toggleMasterMute,
       toggleCommentatorEnabled: state.toggleCommentatorEnabled,
+      toggleLocalAiCommentary: state.toggleLocalAiCommentary,
       toggleAnthemEnabled: state.toggleAnthemEnabled,
       resetAudioSettings: state.resetAudioSettings,
     })),

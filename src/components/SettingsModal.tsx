@@ -1,5 +1,7 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import {
+  Cpu,
+  Database,
   Disc3,
   Mic,
   MicOff,
@@ -13,6 +15,7 @@ import {
 } from 'lucide-react';
 import { getAudioMasterBus } from '../audio/audioMasterBus';
 import { MAX_MARBLE_SFX_GAIN, MIN_MARBLE_SFX_GAIN } from '../audio/raceAudioEngine';
+import { getAssetPreloader, type AssetPreloaderSnapshot } from '../services/assetPreloader';
 import type { AudioSettingsPreferences } from '../store/types';
 
 export interface SettingsModalProps {
@@ -22,6 +25,7 @@ export interface SettingsModalProps {
   readonly onUpdate: (partial: Partial<AudioSettingsPreferences>) => void;
   readonly onToggleMasterMute: () => void;
   readonly onToggleCommentator: () => void;
+  readonly onToggleLocalAi?: () => void;
   readonly onToggleAnthem: () => void;
   readonly onResetDefaults: () => void;
 }
@@ -76,11 +80,17 @@ export function SettingsModal({
   onUpdate,
   onToggleMasterMute,
   onToggleCommentator,
+  onToggleLocalAi,
   onToggleAnthem,
   onResetDefaults,
 }: SettingsModalProps) {
+  const [assetSnapshot, setAssetSnapshot] = useState<AssetPreloaderSnapshot>(() =>
+    getAssetPreloader().getSnapshot(),
+  );
+
   useEffect(() => {
     if (!isOpen) return undefined;
+    const unsub = getAssetPreloader().subscribe(setAssetSnapshot);
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         onClose();
@@ -88,6 +98,7 @@ export function SettingsModal({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => {
+      unsub();
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [isOpen, onClose]);
@@ -101,6 +112,32 @@ export function SettingsModal({
     getAudioMasterBus().primeOnGesture();
     fn();
   };
+
+  const handleToggleLocalAi = () => {
+    const nextEnabled = !settings.localAiCommentaryEnabled;
+    if (onToggleLocalAi) {
+      onToggleLocalAi();
+    } else {
+      onUpdate({ localAiCommentaryEnabled: nextEnabled });
+    }
+    if (nextEnabled) {
+      void getAssetPreloader().startStage1Preload({ enableLocalLlm: true });
+    }
+  };
+
+  const assetBadgeClass =
+    assetSnapshot.stage1Status === 'ready'
+      ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+      : assetSnapshot.stage1Status === 'caching'
+        ? 'border-amber-400/35 bg-amber-500/15 text-amber-300'
+        : 'border-[#2C3342] bg-[#171B24] text-[#9BA5B7]';
+
+  const assetItems = [
+    { key: 'three', label: 'Three.js', state: assetSnapshot.assets.three },
+    { key: 'rapier', label: 'Rapier3D', state: assetSnapshot.assets.rapier },
+    { key: 'kokoro', label: 'Kokoro TTS', state: assetSnapshot.assets.kokoro },
+    { key: 'llm', label: 'Local LLM', state: assetSnapshot.assets.llm },
+  ] as const;
 
   return (
     <div
@@ -276,6 +313,81 @@ export function SettingsModal({
               disabled={settings.masterMuted}
               onChangePct={(pct) => onUpdate({ marbleSfxVolume: pct / 100 })}
             />
+          </section>
+
+          <section className="space-y-3 rounded-xl border border-[#242A36] bg-[#0D1016] p-4">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Cpu
+                  className={`h-4 w-4 ${settings.localAiCommentaryEnabled ? 'text-emerald-400' : 'text-[#6E788B]'}`}
+                  aria-hidden="true"
+                />
+                <div>
+                  <span className="block text-xs font-extrabold uppercase tracking-[0.12em]">
+                    Local AI Commentary
+                  </span>
+                  <span className="block text-[11px] text-[#9BA5B7]">
+                    SmolLM2-135M WASM with Composable Phrase fallback
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="settings-local-ai-toggle"
+                aria-pressed={settings.localAiCommentaryEnabled}
+                onClick={primeAnd(handleToggleLocalAi)}
+                className={`inline-flex min-h-[44px] items-center rounded-xl border px-3.5 text-xs font-bold transition-all duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] ${
+                  settings.localAiCommentaryEnabled
+                    ? 'border-[#2C3342] bg-[#171B24] text-[#F4F6FA] hover:bg-[#1E2430]'
+                    : 'border-[#242A36] bg-[#11141B] text-[#9BA5B7] hover:bg-[#171B24]'
+                }`}
+              >
+                <span>{settings.localAiCommentaryEnabled ? 'AI Active' : 'Phrase Engine'}</span>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#1D2330] pt-3">
+              <div className="flex items-center gap-1.5 text-xs text-[#9BA5B7]">
+                <Database className="h-3.5 w-3.5 text-[#9BA5B7]" aria-hidden="true" />
+                <span>Persistent Cache</span>
+              </div>
+              <span
+                data-testid="settings-broadcast-assets-status"
+                className={`tabular-nums rounded-lg border px-2.5 py-1 text-[11px] font-bold ${assetBadgeClass}`}
+              >
+                {assetSnapshot.summaryLabel}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {assetItems.map((item) => {
+                const statusText =
+                  item.state.status === 'ready'
+                    ? 'Ready'
+                    : item.state.status === 'caching'
+                      ? `${item.state.progressPercent}%`
+                      : item.state.status === 'skipped'
+                        ? 'Skipped'
+                        : item.state.status === 'error'
+                          ? 'Fallback'
+                          : item.state.cachedPersistent
+                            ? 'Cached'
+                            : 'Queued';
+                return (
+                  <div
+                    key={item.key}
+                    className="rounded-lg border border-[#242A36] bg-[#11141B] px-2.5 py-1.5 text-[11px]"
+                  >
+                    <span className="block truncate font-semibold text-[#F4F6FA]">
+                      {item.label}
+                    </span>
+                    <span className="tabular-nums font-mono text-[10px] text-[#9BA5B7]">
+                      {statusText}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
           </section>
         </div>
 

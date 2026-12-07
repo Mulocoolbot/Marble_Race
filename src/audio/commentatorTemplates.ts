@@ -7,7 +7,12 @@ export type CommentaryTemplateCategory =
   | 'corner_weather_analysis'
   | 'live_standings_shift'
   | 'emergency_marble_drama'
-  | 'final_lap_countdown';
+  | 'final_lap_countdown'
+  | 'duo_banter'
+  | 'podium_battle'
+  | 'charge_from_back'
+  | 'track_record_pace'
+  | 'biome_track_craft';
 
 export interface CommentaryTemplateContext {
   readonly trackName: string;
@@ -28,6 +33,15 @@ export interface CommentaryTemplateContext {
   readonly runnerSlot: number;
   readonly totalRunners: number;
   readonly pointsText: string;
+  readonly biomeLabel?: string;
+  readonly thirdPlaceLabel?: string;
+  readonly moverLabel?: string;
+  readonly gridStartNum?: number;
+  readonly positionsGained?: number;
+  readonly fastestLapStr?: string;
+  readonly trackRecordStr?: string;
+  readonly recordDeltaStr?: string;
+  readonly previousSpeakerName?: string;
 }
 
 export interface CommentaryTemplateEntry {
@@ -36,6 +50,27 @@ export interface CommentaryTemplateEntry {
   readonly emotion: CommentaryEmotion;
   readonly render: (ctx: CommentaryTemplateContext) => string;
 }
+
+export interface RaceTemplateTracker {
+  readonly usedTemplateIds: ReadonlySet<string>;
+  pickNext(
+    category: CommentaryTemplateCategory,
+    preferredIds?: readonly string[],
+  ): CommentaryTemplateEntry;
+  markUsed(id: string): void;
+  hasUsed(id: string): boolean;
+  getUsedIds(): readonly string[];
+  reset(): void;
+}
+
+const biomeOf = (c: CommentaryTemplateContext): string => c.biomeLabel ?? 'the stadium arena';
+const p3Of = (c: CommentaryTemplateContext): string => c.thirdPlaceLabel ?? c.challengerLabel;
+const moverOf = (c: CommentaryTemplateContext): string => c.moverLabel ?? c.targetLabel;
+const gainedOf = (c: CommentaryTemplateContext): number => c.positionsGained ?? 3;
+const gridOf = (c: CommentaryTemplateContext): number => c.gridStartNum ?? Math.max(4, c.positionNum + 3);
+const fastestOf = (c: CommentaryTemplateContext): string => c.fastestLapStr ?? c.qualifyingTimeStr;
+const recordOf = (c: CommentaryTemplateContext): string => c.trackRecordStr ?? c.poleTimeStr;
+const deltaOf = (c: CommentaryTemplateContext): string => c.recordDeltaStr ?? '0.18';
 
 export const COMMENTARY_TEMPLATE_CATEGORIES: Readonly<
   Record<CommentaryTemplateCategory, readonly CommentaryTemplateEntry[]>
@@ -648,4 +683,628 @@ export const COMMENTARY_TEMPLATE_CATEGORIES: Readonly<
         `Down the final straight they come! ${c.leaderLabel} leads the pack straight toward the chequered banner!`,
     },
   ],
+
+  duo_banter: [
+    {
+      id: 'db-01',
+      speaker: 'alex',
+      emotion: 'excited',
+      render: (c) =>
+        `Elena, look at the pace ${c.leaderLabel} is carrying through ${c.sectorDesc} — can anyone live with that speed right now?`,
+    },
+    {
+      id: 'db-02',
+      speaker: 'elena',
+      emotion: 'analytical',
+      render: (c) =>
+        `Alex, the telemetry says ${c.runnerUpLabel} is actually matching them in the lower chutes, just losing tenths on entry.`,
+    },
+    {
+      id: 'db-03',
+      speaker: 'alex',
+      emotion: 'calm',
+      render: (c) =>
+        `You called it before lights out, Elena — ${c.weatherLabel} here in ${c.hostLocation} is turning ${c.trackName} into a pure chess match.`,
+    },
+    {
+      id: 'db-04',
+      speaker: 'elena',
+      emotion: 'excited',
+      render: (c) =>
+        `Exactly right, Alex, and watch ${p3Of(c)} lurking in third — they are quietly waiting for the top two to trip each other up.`,
+    },
+    {
+      id: 'db-05',
+      speaker: 'alex',
+      emotion: 'excited',
+      render: (c) =>
+        `Elena, what makes ${c.sectorDesc} so treacherous on Lap ${c.lapNumber} when twenty-two marbles compress into one lane?`,
+    },
+    {
+      id: 'db-06',
+      speaker: 'elena',
+      emotion: 'analytical',
+      render: () =>
+        `It is all about exit angle, Alex. One bump off the barrier scrubs speed all the way down to the conveyor lift.`,
+    },
+    {
+      id: 'db-07',
+      speaker: 'alex',
+      emotion: 'calm',
+      render: (c) =>
+        `I love how ${biomeOf(c)} frames this battle — Elena, how much does the conveyor cycle reset the gaps?`,
+    },
+    {
+      id: 'db-08',
+      speaker: 'elena',
+      emotion: 'analytical',
+      render: (c) =>
+        `It bunches the midfield slightly, Alex, which is why ${c.leaderLabel}'s ${c.gapStr}-second margin is never truly safe.`,
+    },
+    {
+      id: 'db-09',
+      speaker: 'alex',
+      emotion: 'excited',
+      render: (c) =>
+        `Listen to that crowd roar in ${c.hostLocation}! Elena, have you seen a tighter front-running duel this season?`,
+    },
+    {
+      id: 'db-10',
+      speaker: 'elena',
+      emotion: 'excited',
+      render: (c) =>
+        `Not since the opening regional rounds, Alex! ${c.leaderLabel} and ${c.runnerUpLabel} are trading hundredths every sector.`,
+    },
+    {
+      id: 'db-11',
+      speaker: 'alex',
+      emotion: 'calm',
+      render: (c) =>
+        `Championship standings are shifting live underneath us, Elena — every single point out of ${c.trackName} could swing qualification.`,
+    },
+    {
+      id: 'db-12',
+      speaker: 'elena',
+      emotion: 'analytical',
+      render: (c) =>
+        `And that is why nobody is settling for safe lines today, Alex. Look at ${c.challengerLabel} still diving for gaps on Lap ${c.lapNumber}!`,
+    },
+  ],
+
+  podium_battle: [
+    {
+      id: 'pb-01',
+      speaker: 'alex',
+      emotion: 'explosive',
+      render: (c) =>
+        `Podium scrap heating up! ${c.leaderLabel}, ${c.runnerUpLabel}, and ${p3Of(c)} are separated by fractions at ${c.trackName}!`,
+    },
+    {
+      id: 'pb-02',
+      speaker: 'elena',
+      emotion: 'analytical',
+      render: (c) =>
+        `Watch P2 and P3 closely — ${p3Of(c)} has a cleaner run off ${c.sectorDesc} and is sizing up ${c.runnerUpLabel}!`,
+    },
+    {
+      id: 'pb-03',
+      speaker: 'alex',
+      emotion: 'excited',
+      render: (c) =>
+        `Nose-to-tail for the lead! ${c.runnerUpLabel} is just ${c.gapStr} seconds behind ${c.leaderLabel} heading into ${c.sectorDesc}!`,
+    },
+    {
+      id: 'pb-04',
+      speaker: 'elena',
+      emotion: 'excited',
+      render: (c) =>
+        `Three marbles in the frame for podium hardware! ${c.leaderLabel} cannot afford a single bobble with ${c.runnerUpLabel} right there.`,
+    },
+    {
+      id: 'pb-05',
+      speaker: 'alex',
+      emotion: 'excited',
+      render: (c) =>
+        `What a fight for the rostrum in ${c.hostLocation}! ${p3Of(c)} defends P3 tooth and nail on Lap ${c.lapNumber}!`,
+    },
+    {
+      id: 'pb-06',
+      speaker: 'elena',
+      emotion: 'analytical',
+      render: (c) =>
+        `${c.runnerUpLabel} keeps probing the outside line, trying to carry extra exit velocity past ${c.leaderLabel}.`,
+    },
+    {
+      id: 'pb-07',
+      speaker: 'alex',
+      emotion: 'excited',
+      render: (c) =>
+        `Big momentum swing at the front! ${c.leaderLabel} answers ${c.runnerUpLabel}'s charge with a blistering middle sector!`,
+    },
+    {
+      id: 'pb-08',
+      speaker: 'elena',
+      emotion: 'calm',
+      render: (c) =>
+        `Top three points separate the title contenders from the chasers — ${p3Of(c)} knows P3 today is pure championship gold.`,
+    },
+    {
+      id: 'pb-09',
+      speaker: 'alex',
+      emotion: 'excited',
+      render: (c) =>
+        `Closing fast! ${c.runnerUpLabel} trims the gap to ${c.gapStr} seconds while ${p3Of(c)} stalks both leaders!`,
+    },
+    {
+      id: 'pb-10',
+      speaker: 'elena',
+      emotion: 'analytical',
+      render: (c) =>
+        `Notice how ${c.leaderLabel} brakes into the apex cleanly while ${c.runnerUpLabel} rides the high camber to stay attached.`,
+    },
+    {
+      id: 'pb-11',
+      speaker: 'alex',
+      emotion: 'explosive',
+      render: (c) =>
+        `Electric podium battle on Lap ${c.lapNumber}! One brave dive through ${c.sectorDesc} could reshuffle P1, P2, and P3!`,
+    },
+    {
+      id: 'pb-12',
+      speaker: 'elena',
+      emotion: 'analytical',
+      render: (c) =>
+        `Every lap ${c.leaderLabel} survives ahead of ${c.runnerUpLabel} is another tactical win in ${c.weatherLabel}.`,
+    },
+  ],
+
+  charge_from_back: [
+    {
+      id: 'cb-01',
+      speaker: 'alex',
+      emotion: 'excited',
+      render: (c) =>
+        `What a charge from the back! ${moverOf(c)} started P${gridOf(c)} on the grid and has already stormed up ${gainedOf(c)} places!`,
+    },
+    {
+      id: 'cb-02',
+      speaker: 'elena',
+      emotion: 'analytical',
+      render: (c) =>
+        `Driver of the race so far: ${moverOf(c)} is slicing through traffic from P${gridOf(c)}, picking off rivals in ${c.sectorDesc}!`,
+    },
+    {
+      id: 'cb-03',
+      speaker: 'alex',
+      emotion: 'excited',
+      render: (c) =>
+        `Unstoppable recovery drive! ${moverOf(c)} climbs ${gainedOf(c)} spots since lights out and is still hunting more!`,
+    },
+    {
+      id: 'cb-04',
+      speaker: 'elena',
+      emotion: 'excited',
+      render: (c) =>
+        `Starting back in P${gridOf(c)} only fired up ${moverOf(c)} — they are carrying ruthless pace through the midfield pack.`,
+    },
+    {
+      id: 'cb-05',
+      speaker: 'alex',
+      emotion: 'excited',
+      render: (c) =>
+        `Look at ${moverOf(c)} carving forward! Up ${gainedOf(c)} positions on the timing tower around ${c.trackName}!`,
+    },
+    {
+      id: 'cb-06',
+      speaker: 'elena',
+      emotion: 'analytical',
+      render: (c) =>
+        `${moverOf(c)} avoided every early bottleneck off the grid and turned P${gridOf(c)} into a real points-scoring comeback.`,
+    },
+    {
+      id: 'cb-07',
+      speaker: 'alex',
+      emotion: 'calm',
+      render: (c) =>
+        `Keep watching ${moverOf(c)} — up ${gainedOf(c)} places already on Lap ${c.lapNumber}, and their sector splits are still climbing.`,
+    },
+    {
+      id: 'cb-08',
+      speaker: 'elena',
+      emotion: 'analytical',
+      render: (c) =>
+        `Climbing from P${gridOf(c)} requires fearless overtakes in ${c.weatherLabel}; ${moverOf(c)} is making every lunge stick.`,
+    },
+    {
+      id: 'cb-09',
+      speaker: 'alex',
+      emotion: 'excited',
+      render: (c) =>
+        `Comeback story of the round! ${moverOf(c)} rockets ${gainedOf(c)} places up the order in ${c.hostLocation}!`,
+    },
+    {
+      id: 'cb-10',
+      speaker: 'elena',
+      emotion: 'excited',
+      render: (c) =>
+        `If ${moverOf(c)} keeps gaining ground at this rate from P${gridOf(c)}, nobody ahead of them can relax.`,
+    },
+  ],
+
+  track_record_pace: [
+    {
+      id: 'tr-01',
+      speaker: 'elena',
+      emotion: 'analytical',
+      render: (c) =>
+        `Comparing live telemetry to the All-Time Track Record of ${recordOf(c)}: ${c.leaderLabel} is pushing within ${deltaOf(c)} seconds of circuit history!`,
+    },
+    {
+      id: 'tr-02',
+      speaker: 'alex',
+      emotion: 'excited',
+      render: (c) =>
+        `Blistering lap times at ${c.trackName}! ${fastestOf(c)} on the live clock is threatening the ${recordOf(c)} all-time benchmark!`,
+    },
+    {
+      id: 'tr-03',
+      speaker: 'elena',
+      emotion: 'analytical',
+      render: (c) =>
+        `The circuit record at ${c.trackName} stands at ${recordOf(c)}, and ${c.leaderLabel}'s ${fastestOf(c)} pace shows how fast this surface is running.`,
+    },
+    {
+      id: 'tr-04',
+      speaker: 'alex',
+      emotion: 'excited',
+      render: (c) =>
+        `Purple-sector threat! ${c.targetLabel} is flying on Lap ${c.lapNumber}, chasing down that ${recordOf(c)} track benchmark!`,
+    },
+    {
+      id: 'tr-05',
+      speaker: 'elena',
+      emotion: 'calm',
+      render: (c) =>
+        `Even in ${c.weatherLabel}, the front-runners are posting ${fastestOf(c)} laps — remarkably close to the Hall of Fame mark of ${recordOf(c)}.`,
+    },
+    {
+      id: 'tr-06',
+      speaker: 'alex',
+      emotion: 'excited',
+      render: (c) =>
+        `Every tenth counts for the Hall of Fame bonus point! ${c.leaderLabel} is just ${deltaOf(c)} seconds shy of the all-time pace.`,
+    },
+    {
+      id: 'tr-07',
+      speaker: 'elena',
+      emotion: 'analytical',
+      render: (c) =>
+        `Clean air makes all the difference when hunting ${recordOf(c)} — ${c.leaderLabel} has clear track through ${c.sectorDesc}.`,
+    },
+    {
+      id: 'tr-08',
+      speaker: 'alex',
+      emotion: 'calm',
+      render: (c) =>
+        `With ${fastestOf(c)} already on the timing sheets, the race for the fastest lap point is wide open in ${c.hostLocation}.`,
+    },
+    {
+      id: 'tr-09',
+      speaker: 'elena',
+      emotion: 'analytical',
+      render: (c) =>
+        `Sector one and sector two are flat out today; beating ${recordOf(c)} comes down to surviving the final kink cleanly.`,
+    },
+    {
+      id: 'tr-10',
+      speaker: 'alex',
+      emotion: 'excited',
+      render: (c) =>
+        `Watch the timing purple light up! ${c.runnerUpLabel} and ${c.leaderLabel} are both running at near-record velocity!`,
+    },
+  ],
+
+  biome_track_craft: [
+    {
+      id: 'bt-01',
+      speaker: 'elena',
+      emotion: 'analytical',
+      render: (c) =>
+        `Here in ${biomeOf(c)}, the elevated banking around ${c.sectorDesc} rewards smooth weight transfer over aggressive kerb hops.`,
+    },
+    {
+      id: 'bt-02',
+      speaker: 'alex',
+      emotion: 'calm',
+      render: (c) =>
+        `What a backdrop at ${c.trackName}! Racing across ${biomeOf(c)} gives this ${c.totalLaps}-lap showdown a real stadium spectacle.`,
+    },
+    {
+      id: 'bt-03',
+      speaker: 'elena',
+      emotion: 'analytical',
+      render: (c) =>
+        `Notice the wedge transitions and narrow pinch points — ${c.leaderLabel} threads the center groove while rivals drift wide.`,
+    },
+    {
+      id: 'bt-04',
+      speaker: 'alex',
+      emotion: 'excited',
+      render: (c) =>
+        `The pack dives through the sculpted terrain of ${biomeOf(c)}, with ${c.leaderLabel} leading ${c.runnerUpLabel} into ${c.sectorDesc}!`,
+    },
+    {
+      id: 'bt-05',
+      speaker: 'elena',
+      emotion: 'analytical',
+      render: (c) =>
+        `In ${c.weatherLabel} across ${biomeOf(c)}, braking too late before the wedge chicane sends marbles skittering toward the guardrail.`,
+    },
+    {
+      id: 'bt-06',
+      speaker: 'alex',
+      emotion: 'calm',
+      render: (c) =>
+        `Look at the elevation change carved into ${c.trackName} — every lap drops the field straight past the ${c.hostLocation} landmarks.`,
+    },
+    {
+      id: 'bt-07',
+      speaker: 'elena',
+      emotion: 'calm',
+      render: () =>
+        `The split-lane wedges reward bold line choice: take the shorter inside arc if clear, or carry sweeping speed outside.`,
+    },
+    {
+      id: 'bt-08',
+      speaker: 'alex',
+      emotion: 'excited',
+      render: (c) =>
+        `Stunning helicopter angle over ${biomeOf(c)} as twenty-two contenders snake through ${c.sectorDesc} on Lap ${c.lapNumber}!`,
+    },
+    {
+      id: 'bt-09',
+      speaker: 'elena',
+      emotion: 'analytical',
+      render: (c) =>
+        `Crossing the rumble wedges at speed unsettles lighter lines, which explains why ${c.challengerLabel} closed so fast on ${c.targetLabel}.`,
+    },
+    {
+      id: 'bt-10',
+      speaker: 'alex',
+      emotion: 'calm',
+      render: (c) =>
+        `Built right into ${biomeOf(c)}, ${c.trackName} forces every marble to earn its speed from top gate to conveyor return.`,
+    },
+    {
+      id: 'bt-11',
+      speaker: 'elena',
+      emotion: 'analytical',
+      render: (c) =>
+        `Look at the camber angle on exit — ${c.leaderLabel} uses the slope to slingshot cleanly onto the straight in ${c.weatherLabel}.`,
+    },
+    {
+      id: 'bt-12',
+      speaker: 'alex',
+      emotion: 'excited',
+      render: (c) =>
+        `Championship points on the line inside ${biomeOf(c)}, and the pace around ${c.trackName} is relentless!`,
+    },
+  ],
 };
+
+interface ComposableSegmentBank {
+  readonly openers: ReadonlyArray<{
+    readonly key: string;
+    readonly speaker: CommentatorSpeakerId;
+    readonly emotion: CommentaryEmotion;
+    readonly text: (c: CommentaryTemplateContext) => string;
+  }>;
+  readonly insights: ReadonlyArray<{
+    readonly key: string;
+    readonly text: (c: CommentaryTemplateContext) => string;
+  }>;
+  readonly closers: ReadonlyArray<{
+    readonly key: string;
+    readonly text: (c: CommentaryTemplateContext) => string;
+  }>;
+}
+
+const COMPOSABLE_BANK: ComposableSegmentBank = {
+  openers: [
+    {
+      key: 'op-lap',
+      speaker: 'alex',
+      emotion: 'excited',
+      text: (c) => `Lap ${c.lapNumber} action at ${c.trackName}:`,
+    },
+    {
+      key: 'op-tel',
+      speaker: 'elena',
+      emotion: 'analytical',
+      text: (c) => `Live telemetry from ${c.sectorDesc}:`,
+    },
+    {
+      key: 'op-duel',
+      speaker: 'alex',
+      emotion: 'excited',
+      text: (c) => `Eyes on the battle in ${c.hostLocation}:`,
+    },
+    {
+      key: 'op-biome',
+      speaker: 'elena',
+      emotion: 'calm',
+      text: (c) => `Across ${biomeOf(c)} in ${c.weatherLabel}:`,
+    },
+    {
+      key: 'op-stand',
+      speaker: 'elena',
+      emotion: 'analytical',
+      text: (c) => `With ${c.lapsRemaining} laps left on the counter:`,
+    },
+    {
+      key: 'op-pack',
+      speaker: 'alex',
+      emotion: 'calm',
+      text: (c) => `Checking the timing tower on Lap ${c.lapNumber}:`,
+    },
+  ],
+  insights: [
+    {
+      key: 'in-lead',
+      text: (c) => `${c.leaderLabel} holds a ${c.gapStr}-second edge over ${c.runnerUpLabel}`,
+    },
+    {
+      key: 'in-mid',
+      text: (c) => `${c.challengerLabel} is sizing up ${c.targetLabel} around P${c.positionNum}`,
+    },
+    {
+      key: 'in-p3',
+      text: (c) => `${p3Of(c)} keeps both ${c.leaderLabel} and ${c.runnerUpLabel} in range`,
+    },
+    {
+      key: 'in-charge',
+      text: (c) => `${moverOf(c)} is charging forward from P${gridOf(c)}`,
+    },
+    {
+      key: 'in-apex',
+      text: (c) => `${c.targetLabel} threads ${c.sectorDesc} with textbook balance`,
+    },
+    {
+      key: 'in-pace',
+      text: (c) => `${c.leaderLabel} keeps the pace fierce against the ${recordOf(c)} benchmark`,
+    },
+  ],
+  closers: [
+    {
+      key: 'cl-pts',
+      text: () => `with crucial championship points hanging in the balance.`,
+    },
+    {
+      key: 'cl-conv',
+      text: () => `before the pack hits the conveyor climb again.`,
+    },
+    {
+      key: 'cl-wx',
+      text: (c) => `despite shifting grip levels in ${c.weatherLabel}.`,
+    },
+    {
+      key: 'cl-exit',
+      text: (c) => `looking for clean air out of ${c.sectorDesc}.`,
+    },
+    {
+      key: 'cl-crowd',
+      text: (c) => `while the ${c.hostLocation} crowd stays on its feet!`,
+    },
+    {
+      key: 'cl-rec',
+      text: () => `as every tenth of a second reshapes the standings.`,
+    },
+  ],
+};
+
+export function getAllCommentaryTemplates(): readonly CommentaryTemplateEntry[] {
+  return Object.values(COMMENTARY_TEMPLATE_CATEGORIES).flat();
+}
+
+export const ALL_COMMENTARY_TEMPLATE_IDS: ReadonlySet<string> = new Set(
+  getAllCommentaryTemplates().map((entry) => entry.id),
+);
+
+export const TOTAL_COMMENTARY_TEMPLATES: number = ALL_COMMENTARY_TEMPLATE_IDS.size;
+
+export function composeUniqueFallbackEntry(
+  category: CommentaryTemplateCategory,
+  usedIds: ReadonlySet<string>,
+  seedCursor: number,
+): CommentaryTemplateEntry {
+  const { openers, insights, closers } = COMPOSABLE_BANK;
+  const totalCombos = openers.length * insights.length * closers.length;
+
+  for (let offset = 0; offset < totalCombos; offset += 1) {
+    const idx = (Math.abs(seedCursor) + offset) % totalCombos;
+    const oIdx = idx % openers.length;
+    const iIdx = Math.floor(idx / openers.length) % insights.length;
+    const cIdx = Math.floor(idx / (openers.length * insights.length)) % closers.length;
+
+    const opener = openers[oIdx]!;
+    const insight = insights[iIdx]!;
+    const closer = closers[cIdx]!;
+    const id = `comp-${category}-${opener.key}-${insight.key}-${closer.key}`;
+    if (!usedIds.has(id)) {
+      return {
+        id,
+        speaker: opener.speaker,
+        emotion: opener.emotion,
+        render: (ctx) => `${opener.text(ctx)} ${insight.text(ctx)} ${closer.text(ctx)}`,
+      };
+    }
+  }
+
+  let seq = Math.max(1, seedCursor);
+  while (usedIds.has(`comp-${category}-seq-${seq}`)) {
+    seq += 1;
+  }
+  const opener = openers[seq % openers.length]!;
+  const insight = insights[(seq * 3) % insights.length]!;
+  const closer = closers[(seq * 5) % closers.length]!;
+  return {
+    id: `comp-${category}-seq-${seq}`,
+    speaker: opener.speaker,
+    emotion: opener.emotion,
+    render: (ctx) => `${opener.text(ctx)} ${insight.text(ctx)} ${closer.text(ctx)}`,
+  };
+}
+
+/**
+ * Strict Per-Race Exhaustion Lock: guarantees a template ID never repeats within a single race.
+ */
+export function createRaceTemplateTracker(): RaceTemplateTracker {
+  const usedIds = new Set<string>();
+  let cursor = 0;
+
+  return {
+    usedTemplateIds: usedIds,
+    pickNext(category, preferredIds) {
+      const pool = COMMENTARY_TEMPLATE_CATEGORIES[category];
+      if (preferredIds && preferredIds.length > 0) {
+        const preferredFresh = pool.filter(
+          (entry) => preferredIds.includes(entry.id) && !usedIds.has(entry.id),
+        );
+        if (preferredFresh.length > 0) {
+          const chosen = preferredFresh[cursor % preferredFresh.length]!;
+          cursor += 1;
+          usedIds.add(chosen.id);
+          return chosen;
+        }
+      }
+
+      const fresh = pool.filter((entry) => !usedIds.has(entry.id));
+      if (fresh.length > 0) {
+        const chosen = fresh[cursor % fresh.length]!;
+        cursor += 1;
+        usedIds.add(chosen.id);
+        return chosen;
+      }
+
+      const composed = composeUniqueFallbackEntry(category, usedIds, cursor);
+      cursor += 1;
+      usedIds.add(composed.id);
+      return composed;
+    },
+    markUsed(id) {
+      if (id) {
+        usedIds.add(id);
+      }
+    },
+    hasUsed(id) {
+      return usedIds.has(id);
+    },
+    getUsedIds() {
+      return Array.from(usedIds);
+    },
+    reset() {
+      usedIds.clear();
+      cursor = 0;
+    },
+  };
+}

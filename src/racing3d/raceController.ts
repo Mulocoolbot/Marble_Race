@@ -35,9 +35,9 @@ import type { ConveyorVisualSyncState, RapierModule } from './conveyorPhysics';
 import {
   buildStaggeredGridSpawnPoints,
   didCrossGateForwardWithFraction,
+  getOrSampleTrackSpline,
   projectPointToTrackWindow,
   samplePointAtT,
-  sampleTrackBlueprint,
   signedGateDistance,
 } from './trackSpline';
 import type {
@@ -552,7 +552,7 @@ export function createRaceSimulationController(
       ? 4
       : Math.max(2, Math.ceil(participantCodes.length * 0.4)));
 
-  const sampled = sampleTrackBlueprint(blueprint);
+  const sampled = getOrSampleTrackSpline(blueprint);
   const metrics = buildLoopMetrics(blueprint, sampled);
   const downhillFinishSample = samplePointAtT(sampled, RACE_PACING_TUNING.downhillFinishGateT);
   const downhillFinishGate: CheckpointGateSpec = {

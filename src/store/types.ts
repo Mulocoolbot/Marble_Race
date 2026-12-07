@@ -143,6 +143,7 @@ export interface AudioSettingsPreferences {
   readonly masterVolume: number;
   readonly commentatorEnabled: boolean;
   readonly commentatorVolume: number;
+  readonly localAiCommentaryEnabled: boolean;
   readonly anthemEnabled: boolean;
   readonly anthemVolume: number;
   readonly crowdVolume: number;
@@ -157,6 +158,7 @@ export interface AudioSettingsSlice {
   updateAudioSettings(partial: Partial<AudioSettingsPreferences>): void;
   toggleMasterMute(): void;
   toggleCommentatorEnabled(): void;
+  toggleLocalAiCommentary(): void;
   toggleAnthemEnabled(): void;
   resetAudioSettings(): void;
 }

@@ -156,7 +156,11 @@ export default function LiveRacePage({
         submittedRef.current = true;
         void getVideoRecorder().handleRaceCompleted();
         submitTimerRef.current = window.setTimeout(() => {
-          void (engineRef.current?.waitForCurrentSpeechToFinish(6000) ?? Promise.resolve())
+          const engine = engineRef.current;
+          const guard = engine?.waitForSpeechFinishWithBuffer
+            ? engine.waitForSpeechFinishWithBuffer(2000, 7000)
+            : (engine?.waitForCurrentSpeechToFinish(7000) ?? Promise.resolve());
+          void guard
             .catch(() => undefined)
             .then(() => {
               if (abortController.signal.aborted) return;
@@ -253,6 +257,7 @@ export default function LiveRacePage({
     if (!engine || engineStatus !== 'ready') return;
     engine.setMuted(audioSettings.masterMuted);
     engine.setTtsEnabled(audioSettings.commentatorEnabled);
+    engine.setLocalAiEnabled?.(audioSettings.localAiCommentaryEnabled);
     engine.setAudioVolumes({
       master: 1.0,
       commentator: audioSettings.commentatorVolume,

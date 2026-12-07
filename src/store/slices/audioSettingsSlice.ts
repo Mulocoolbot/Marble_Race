@@ -20,6 +20,7 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettingsPreferences = {
   masterVolume: DEFAULT_MASTER_GAIN,
   commentatorEnabled: true,
   commentatorVolume: DEFAULT_COMMENTATOR_GAIN,
+  localAiCommentaryEnabled: true,
   anthemEnabled: true,
   anthemVolume: DEFAULT_ANTHEM_VOLUME,
   crowdVolume: DEFAULT_CROWD_GAIN,
@@ -45,6 +46,10 @@ export function normalizeAudioSettings(raw: unknown): AudioSettingsPreferences {
       typeof obj.commentatorVolume === 'number'
         ? clampUnitGain(obj.commentatorVolume)
         : DEFAULT_AUDIO_SETTINGS.commentatorVolume,
+    localAiCommentaryEnabled:
+      typeof obj.localAiCommentaryEnabled === 'boolean'
+        ? obj.localAiCommentaryEnabled
+        : DEFAULT_AUDIO_SETTINGS.localAiCommentaryEnabled,
     anthemEnabled:
       typeof obj.anthemEnabled === 'boolean'
         ? obj.anthemEnabled
@@ -118,6 +123,13 @@ export function createAudioSettingsSlice(): GameSliceCreator<AudioSettingsSlice>
     toggleCommentatorEnabled() {
       const current = get().audioSettings;
       get().updateAudioSettings({ commentatorEnabled: !current.commentatorEnabled });
+    },
+
+    toggleLocalAiCommentary() {
+      const current = get().audioSettings;
+      get().updateAudioSettings({
+        localAiCommentaryEnabled: !current.localAiCommentaryEnabled,
+      });
     },
 
     toggleAnthemEnabled() {

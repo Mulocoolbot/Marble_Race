@@ -862,11 +862,13 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
       : getAudioMasterBus().playPcm(generated.audio, generated.sampling_rate, volume, finish);
 
     if (!handle) {
+      speechOptions?.onPlaybackStart?.();
       fallbackSink.speak(text, volume, finish, speechOptions);
       return;
     }
 
     activePlayback = handle;
+    speechOptions?.onPlaybackStart?.();
     // Safety watchdog in case Web Audio Context is suspended/locked and onended never fires
     const watchdogMs = computePcmWatchdogMs(generated.audio.length, generated.sampling_rate);
     activeTimer = setTimeout(() => {
@@ -878,6 +880,9 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
   const speechSink: CommentatorSpeechSink = {
     isSupported() {
       return status === 'ready' || fallbackSink.isSupported();
+    },
+    supportsPlaybackStartCallback() {
+      return true;
     },
     getVoiceFallbackReason(): VoiceFallbackReason {
       if (status === 'ready') return null;
@@ -905,6 +910,7 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
       }
 
       if (volume <= 0.01) {
+        speechOptions?.onPlaybackStart?.();
         activeTimer = setTimeout(
           finish,
           estimateMutedSpeechMs(text, speechOptions?.speed ?? 1.0),
@@ -927,6 +933,7 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
           })
           .catch(() => {
             if (disposed || token !== speechToken) return;
+            speechOptions?.onPlaybackStart?.();
             fallbackSink.speak(text, volume, finish, speechOptions);
           });
         return;
@@ -942,11 +949,13 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
           })
           .catch(() => {
             if (disposed || token !== speechToken) return;
+            speechOptions?.onPlaybackStart?.();
             fallbackSink.speak(text, volume, finish, speechOptions);
           });
         return;
       }
 
+      speechOptions?.onPlaybackStart?.();
       fallbackSink.speak(text, volume, finish, speechOptions);
     },
     cancel() {

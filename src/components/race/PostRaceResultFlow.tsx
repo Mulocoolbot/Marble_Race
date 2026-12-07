@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, CheckCircle2, Flag, Mic, ShieldAlert, Trophy, Zap } from 'lucide-react';
 import {
   buildTrackRecordCommentaryLines,
   COMMENTATOR_PERSONAS,
   createCommentatorEngine,
+  type CommentatorEngine,
 } from '../../audio/commentatorEngine';
 import { COUNTRY_BY_CODE } from '../../data/countries';
 import { getTrackForRace } from '../../racing3d/tracks';
@@ -72,6 +73,7 @@ export function PostRaceResultFlow({
   const [step, setStep] = useState<'match_result' | 'updated_standings'>('match_result');
   const [wipeTriggerKey, setWipeTriggerKey] = useState(`post-result-${race.id}`);
   const [wipeLabel, setWipeLabel] = useState('OFFICIAL RACE CLASSIFICATION');
+  const trackRecordCommentatorRef = useRef<CommentatorEngine | null>(null);
 
   const track = getTrackForRace(race);
   const result = race.result;
@@ -96,6 +98,7 @@ export function PostRaceResultFlow({
 
   useEffect(() => {
     if (!trackRecordBreak?.isNewRecord) {
+      trackRecordCommentatorRef.current = null;
       return undefined;
     }
     const engine = createCommentatorEngine({
@@ -103,6 +106,7 @@ export function PostRaceResultFlow({
       hostLocation: track.hostLocation,
       racerRoster,
     });
+    trackRecordCommentatorRef.current = engine;
     engine.announceTrackRecord({
       trackName: trackRecordBreak.trackName || track.name,
       racerCode: trackRecordBreak.countryCode,
@@ -116,6 +120,9 @@ export function PostRaceResultFlow({
     }, 250);
     return () => {
       window.clearInterval(tickTimer);
+      if (trackRecordCommentatorRef.current === engine) {
+        trackRecordCommentatorRef.current = null;
+      }
       engine.dispose();
     };
   }, [racerRoster, track.hostLocation, track.name, trackRecordBreak]);
@@ -131,10 +138,22 @@ export function PostRaceResultFlow({
     if (step !== 'match_result' || !autoAdvanceMs || autoAdvanceMs <= 0) {
       return undefined;
     }
+    let cancelled = false;
     const timer = window.setTimeout(() => {
-      advanceToStandings();
+      const commentator = trackRecordCommentatorRef.current;
+      const guard = commentator
+        ? commentator.waitForSpeechFinishWithBuffer(2000, 7000)
+        : Promise.resolve();
+      void guard
+        .catch(() => undefined)
+        .then(() => {
+          if (!cancelled) {
+            advanceToStandings();
+          }
+        });
     }, autoAdvanceMs);
     return () => {
+      cancelled = true;
       window.clearTimeout(timer);
     };
   }, [advanceToStandings, autoAdvanceMs, step]);

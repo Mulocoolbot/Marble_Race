@@ -6,6 +6,7 @@ import {
   type CommentatorState,
   type RacerSeasonStats,
 } from '../audio/commentatorEngine';
+import { getSharedLlmCommentatorEngine } from '../audio/llmCommentatorEngine';
 import {
   createNeuralTtsEngine,
   type NeuralTtsEngineOptions,
@@ -102,6 +103,7 @@ export interface LiveRaceEngineOptions {
     readonly masterVolume: number;
     readonly commentatorEnabled: boolean;
     readonly commentatorVolume: number;
+    readonly localAiCommentaryEnabled?: boolean;
     readonly crowdVolume: number;
     readonly marbleSfxVolume: number;
   };
@@ -118,7 +120,9 @@ export interface LiveRaceEngine {
   setAudioVolumes(volumes: Partial<AudioChannelVolumes>): void;
   resetAudioVolumes(): void;
   setTtsEnabled(enabled: boolean): void;
+  setLocalAiEnabled?(enabled: boolean): void;
   waitForCurrentSpeechToFinish(maxWaitMs?: number): Promise<void>;
+  waitForSpeechFinishWithBuffer?(minPauseMs?: number, maxWaitMs?: number): Promise<void>;
   getMasterAudioStream(): MediaStream | null;
   resize(width: number, height: number): void;
   getSnapshot(): RaceTelemetrySnapshot;
@@ -186,7 +190,7 @@ function disposeSceneResources(scene: THREE.Scene): void {
 }
 
 let rapierInitPromise: Promise<void> | null = null;
-function ensureRapierInit(): Promise<void> {
+export function ensureRapierInit(): Promise<void> {
   if (!rapierInitPromise) {
     rapierInitPromise = RAPIER.init();
   }
@@ -439,12 +443,20 @@ export async function createLiveRaceEngine(
     throw new Error('Live 3D race initialization was aborted.');
   }
 
+  const sharedLlm = getSharedLlmCommentatorEngine();
+  if (options.initialAudioSettings?.localAiCommentaryEnabled !== undefined) {
+    sharedLlm.setEnabled(options.initialAudioSettings.localAiCommentaryEnabled);
+  }
+
   commentator = createCommentatorEngine({
     trackName: blueprint.name,
     hostLocation: blueprint.hostLocation,
+    biomeLabel: circuitBiome.biome.label,
     racerRoster: options.racerRoster,
     seasonStatsByCode: options.seasonStatsByCode,
     existingTrackRecordMs: options.existingTrackRecordMs,
+    llmEngine: sharedLlm,
+    localAiEnabled: options.initialAudioSettings?.localAiCommentaryEnabled ?? true,
     speechSink: neuralTts.asSpeechSink(),
     getVolume: () => audioEngine.getEffectiveCommentatorVolume(),
     onSpeakingChange: (speaking) => {
@@ -1064,7 +1076,7 @@ export async function createLiveRaceEngine(
       if (awaitingTransitionKey !== transitionKey) {
         awaitingTransitionKey = transitionKey;
         const guard = commentator
-          ? commentator.waitForCurrentSpeechToFinish(6000)
+          ? commentator.waitForSpeechFinishWithBuffer(2000, 7000)
           : Promise.resolve();
         void guard
           .catch(() => undefined)
@@ -1123,8 +1135,17 @@ export async function createLiveRaceEngine(
       commentator?.setTtsEnabled(enabled);
       hudDirty = true;
     },
+    setLocalAiEnabled(enabled) {
+      commentator?.setLocalAiEnabled(enabled);
+      hudDirty = true;
+    },
     waitForCurrentSpeechToFinish(maxWaitMs = 6000) {
       return commentator ? commentator.waitForCurrentSpeechToFinish(maxWaitMs) : Promise.resolve();
+    },
+    waitForSpeechFinishWithBuffer(minPauseMs = 2000, maxWaitMs = 7000) {
+      return commentator
+        ? commentator.waitForSpeechFinishWithBuffer(minPauseMs, maxWaitMs)
+        : Promise.resolve();
     },
     getMasterAudioStream() {
       return audioEngine.getMasterAudioStream();

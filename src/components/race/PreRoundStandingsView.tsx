@@ -1,8 +1,10 @@
+import { useEffect, useState } from 'react';
 import { CloudLightning, CloudRain, Flag, Play, Sun, Wind } from 'lucide-react';
 import { primeRaceAudioOnGesture } from '../../audio/raceAudioEngine';
 import { COUNTRY_BY_CODE } from '../../data/countries';
 import { getTrackForRace } from '../../racing3d/tracks';
 import { normalizeLiveWeather, type LiveWeatherType } from '../../racing3d/weatherSystem';
+import { getAssetPreloader, type Stage2RacePrepState } from '../../services/assetPreloader';
 import type {
   CountryCode,
   FlagColors,
@@ -52,6 +54,31 @@ export function PreRoundStandingsView({
   const cutoffRowRank = quota.directQualifierCount;
   const playoffEndRank = quota.playoffRange?.[1] ?? null;
 
+  const [prepState, setPrepState] = useState<Stage2RacePrepState>(() =>
+    getAssetPreloader().getSnapshot().stage2,
+  );
+
+  useEffect(() => {
+    let active = true;
+    const participantCodes =
+      race.participantCodes.length > 0
+        ? race.participantCodes
+        : standing.rows.map((r) => r.countryCode);
+
+    void getAssetPreloader()
+      .prewarmRaceAssets({ race, participantCodes })
+      .then((nextState) => {
+        if (active) {
+          setPrepState(nextState);
+        }
+      })
+      .catch(() => undefined);
+
+    return () => {
+      active = false;
+    };
+  }, [race, standing.rows]);
+
   return (
     <section
       aria-label="Pre-Round Overall Standings"
@@ -76,6 +103,20 @@ export function PreRoundStandingsView({
               <span className="tabular-nums inline-flex items-center gap-1 rounded-lg border border-[#2C3342] bg-[#171B24] px-2.5 py-1 text-xs font-bold text-[#F4F6FA]">
                 <Flag className="h-3.5 w-3.5 text-[#E10600]" aria-hidden="true" />
                 <span>{totalLaps} Laps</span>
+              </span>
+              <span
+                data-testid="stage2-asset-prep-badge"
+                className={`tabular-nums inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                  prepState.status === 'ready' && prepState.raceId === race.id
+                    ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+                    : 'border-[#2C3342] bg-[#171B24] text-[#9BA5B7]'
+                }`}
+              >
+                <span>
+                  {prepState.status === 'ready' && prepState.raceId === race.id
+                    ? `Track & ${prepState.flagsReady} Flags Ready`
+                    : 'Preparing Track & Flags...'}
+                </span>
               </span>
             </div>
 

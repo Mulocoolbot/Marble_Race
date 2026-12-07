@@ -698,6 +698,7 @@ export function App() {
         onUpdate={audioSettingsSlice.updateAudioSettings}
         onToggleMasterMute={audioSettingsSlice.toggleMasterMute}
         onToggleCommentator={audioSettingsSlice.toggleCommentatorEnabled}
+        onToggleLocalAi={audioSettingsSlice.toggleLocalAiCommentary}
         onToggleAnthem={audioSettingsSlice.toggleAnthemEnabled}
         onResetDefaults={audioSettingsSlice.resetAudioSettings}
       />

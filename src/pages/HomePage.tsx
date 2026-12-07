@@ -1,7 +1,10 @@
+import { useEffect } from 'react';
 import { Settings } from 'lucide-react';
 import { MarbleGpLogo } from '../components/brand/MarbleGpLogo';
 import { ProfilePopover } from '../components/ProfilePopover';
+import { getAssetPreloader } from '../services/assetPreloader';
 import type { AuthUser } from '../services/authService';
+import { useGameStore } from '../store/useGameStore';
 
 export interface HomePageProps {
   readonly user: AuthUser | null;
@@ -22,6 +25,14 @@ export function HomePage({
   onOpenAuthModal,
   onSignOut,
 }: HomePageProps) {
+  useEffect(() => {
+    const localAiEnabled = useGameStore.getState().audioSettings.localAiCommentaryEnabled;
+    return getAssetPreloader().scheduleStage1Preload({
+      delayMs: 1500,
+      enableLocalLlm: localAiEnabled,
+    });
+  }, []);
+
   return (
     <section
       aria-label="Marble GP Title Screen"

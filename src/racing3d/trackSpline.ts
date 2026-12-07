@@ -329,6 +329,29 @@ export function sampleTrackBlueprint(
   };
 }
 
+const sampledTrackSplineCache = new WeakMap<TrackBlueprint, Map<number, SampledTrackData>>();
+
+/**
+ * Returns a cached sampled spline for a TrackBlueprint instance, sampling once per stepM.
+ */
+export function getOrSampleTrackSpline(
+  blueprint: TrackBlueprint,
+  stepM = 1.05,
+): SampledTrackData {
+  let byStep = sampledTrackSplineCache.get(blueprint);
+  if (!byStep) {
+    byStep = new Map<number, SampledTrackData>();
+    sampledTrackSplineCache.set(blueprint, byStep);
+  }
+  const cached = byStep.get(stepM);
+  if (cached) {
+    return cached;
+  }
+  const sampled = sampleTrackBlueprint(blueprint, stepM);
+  byStep.set(stepM, sampled);
+  return sampled;
+}
+
 export interface LapProgressState {
   readonly lap: number;
   readonly nextCheckpointIndex: number;
