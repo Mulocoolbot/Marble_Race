@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { resolveCircuitBiome } from './biomeCatalog';
+import { buildBiomeSceneryAndLandmarks } from './biomeScenery';
 import type { StadiumThemeConfig } from './stadiumThemes';
 import { samplePointAtT } from './trackSpline';
 import type { SampledTrackData, TrackBlueprint } from './trackTypes';
@@ -6,6 +8,11 @@ import type { SampledTrackData, TrackBlueprint } from './trackTypes';
 export interface StadiumDecorUpdateContext {
   readonly phase?: string;
   readonly countdownSec?: number;
+}
+
+export interface StadiumDecorOptions {
+  readonly terrainHeightAt?: (x: number, z: number) => number;
+  readonly waterLevelY?: number | null;
 }
 
 export interface BuiltStadiumDecor {
@@ -64,12 +71,14 @@ export function buildStadiumDecor(
   theme: StadiumThemeConfig,
   sampled: SampledTrackData,
   blueprint: TrackBlueprint,
+  options?: StadiumDecorOptions,
 ): BuiltStadiumDecor {
   const group = new THREE.Group();
   group.name = `stadium-decor-${theme.id}`;
 
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
+  const instancedMeshes: THREE.InstancedMesh[] = [];
 
   const regGeo = <T extends THREE.BufferGeometry>(g: T): T => {
     geometries.push(g);
@@ -78,6 +87,10 @@ export function buildStadiumDecor(
   const regMat = <T extends THREE.Material>(m: T): T => {
     materials.push(m);
     return m;
+  };
+  const regInstanced = <T extends THREE.InstancedMesh>(im: T): T => {
+    instancedMeshes.push(im);
+    return im;
   };
 
   const bounds = sampled.bounds;
@@ -96,6 +109,16 @@ export function buildStadiumDecor(
 
   const floorY = bounds.min[1] - 6;
   const startY = sampled.samples[0]?.position[1] ?? 40;
+  const terrainHeightAt = options?.terrainHeightAt;
+  const groundYAt = (x: number, z: number): number =>
+    terrainHeightAt ? terrainHeightAt(x, z) : floorY;
+  const circuitBiome = resolveCircuitBiome(blueprint);
+  const waterLevelY =
+    options?.waterLevelY !== undefined
+      ? options.waterLevelY
+      : circuitBiome.biome.hasWaterPlane || circuitBiome.landmarkPack === 'harbor_grand_prix'
+        ? bounds.min[1] - circuitBiome.biome.waterLevelOffset
+        : null;
 
   // Full vertical-column track & conveyor clearance boxes prevent overpass pier/deck overlap
   const roadBoxes: THREE.Box3[] = sampled.samples.map((s) => {
@@ -248,7 +271,8 @@ export function buildStadiumDecor(
   }
 
   const pitDeckY = startY - 0.5;
-  const pitSupportH = Math.max(4, pitDeckY - floorY);
+  const pitGroundY = Math.min(pitDeckY - 2.0, groundYAt(pitX, pitZ) - 1.5);
+  const pitSupportH = Math.max(4, pitDeckY - pitGroundY);
 
   const pitPad = new THREE.Mesh(regGeo(new THREE.BoxGeometry(6.8, 0.45, 16.5)), concreteMat);
   pitPad.position.set(pitX, pitDeckY, pitZ);
@@ -257,7 +281,7 @@ export function buildStadiumDecor(
   const pierGeo = regGeo(new THREE.BoxGeometry(1.1, pitSupportH, 1.1));
   for (const dz of [-6, 0, 6]) {
     const pier = new THREE.Mesh(pierGeo, darkMetalMat);
-    pier.position.set(pitX, floorY + pitSupportH * 0.5, pitZ + dz);
+    pier.position.set(pitX, pitDeckY - pitSupportH * 0.5, pitZ + dz);
     pitComplex.add(pier);
   }
 
@@ -317,9 +341,11 @@ export function buildStadiumDecor(
     placedFootprints.push(computeRotatedAabbXZ(towerX, towerZ, 2.6, 2.6, 0, 0.4));
   }
 
-  const towerH = Math.max(12, pitDeckY - floorY + 8.5);
+  const towerGroundY = Math.min(pitDeckY - 2.0, groundYAt(towerX, towerZ) - 1.5);
+  const towerTopY = Math.max(floorY + 12, pitDeckY + 8.5);
+  const towerH = Math.max(12, towerTopY - towerGroundY);
   const towerShaft = new THREE.Mesh(regGeo(new THREE.BoxGeometry(2.1, towerH, 2.1)), darkMetalMat);
-  towerShaft.position.set(towerX, floorY + towerH * 0.5, towerZ);
+  towerShaft.position.set(towerX, towerGroundY + towerH * 0.5, towerZ);
   const towerStripMat = regMat(
     new THREE.MeshStandardMaterial({
       color: '#38BDF8',
@@ -331,7 +357,7 @@ export function buildStadiumDecor(
   const towerScreen = new THREE.Mesh(regGeo(new THREE.BoxGeometry(2.24, 4.6, 1.3)), towerStripMat);
   towerScreen.position.set(towerX, pitDeckY + 4.4, towerZ);
   const towerCrown = new THREE.Mesh(regGeo(new THREE.CylinderGeometry(1.3, 1.5, 0.7, 12)), accentMat);
-  towerCrown.position.set(towerX, floorY + towerH + 0.35, towerZ);
+  towerCrown.position.set(towerX, towerTopY + 0.35, towerZ);
   timingTower.add(towerShaft, towerScreen, towerCrown);
   group.add(timingTower);
 
@@ -475,7 +501,8 @@ export function buildStadiumDecor(
 
     const standW = st.cols * STAND_COL_SPACING + 1.2;
     const standD = st.rows * STAND_STEP_WIDTH + 1.2;
-    const standSupportH = Math.max(3.5, st.cy - floorY);
+    const standGroundY = Math.min(st.cy - 2.0, groundYAt(st.cx, st.cz) - 1.5);
+    const standSupportH = Math.max(3.5, st.cy - standGroundY);
 
     const baseSlab = new THREE.Mesh(regGeo(new THREE.BoxGeometry(standW, 0.5, standD)), concreteMat);
     baseSlab.position.set(0, -0.25, 0);
@@ -536,7 +563,7 @@ export function buildStadiumDecor(
       metalness: 0.08,
     }),
   );
-  const spectatorMesh = new THREE.InstancedMesh(specGeo, specMat, spectatorCount);
+  const spectatorMesh = regInstanced(new THREE.InstancedMesh(specGeo, specMat, spectatorCount));
   spectatorMesh.name = 'marble-spectator-crowd';
 
   const specBaseX = new Float32Array(spectatorCount);
@@ -562,208 +589,30 @@ export function buildStadiumDecor(
   group.add(spectatorMesh);
 
   // =========================================================================
-  // 3. PROCEDURAL LOW-POLY REGIONAL LANDMARKS (OUTER SKYLINE RING — 6 THEMES)
+  // 3. LIVING COUNTRY BIOMES (INSTANCED SCENERY + OUTER ICONIC LANDMARKS)
   // =========================================================================
-  const landmarksGroup = new THREE.Group();
-  landmarksGroup.name = 'regional-landmarks';
-
-  const perimeterSpots: readonly [number, number][] = [
-    [centerX - outerX, centerZ - backdropHalfZ * 0.55],
-    [centerX + outerX, centerZ - backdropHalfZ * 0.55],
-    [centerX - outerX, centerZ + backdropHalfZ * 0.55],
-    [centerX + outerX, centerZ + backdropHalfZ * 0.55],
-    [centerX - backdropHalfX * 0.65, centerZ + outerZ],
-    [centerX + backdropHalfX * 0.65, centerZ + outerZ],
-  ];
-
-  let blimpGroup: THREE.Group | null = null;
-  const searchlightBeams: THREE.Mesh[] = [];
-
-  if (theme.id === 'africa') {
-    const sandstoneMat = regMat(new THREE.MeshStandardMaterial({ color: '#D97706', roughness: 0.85 }));
-    const terracottaMat = regMat(new THREE.MeshStandardMaterial({ color: '#B45309', roughness: 0.82 }));
-    const trunkMat = regMat(new THREE.MeshStandardMaterial({ color: '#5C3A21', roughness: 0.9 }));
-    const canopyMat = regMat(new THREE.MeshStandardMaterial({ color: '#4D7C0F', roughness: 0.8 }));
-
-    for (let i = 0; i < 2; i += 1) {
-      const [px, pz] = perimeterSpots[i]!;
-      const pyr = new THREE.Mesh(regGeo(new THREE.ConeGeometry(11, 16, 4)), sandstoneMat);
-      pyr.position.set(px, floorY + 8, pz);
-      pyr.rotation.y = Math.PI * 0.25;
-      landmarksGroup.add(pyr);
-    }
-    for (let i = 2; i < perimeterSpots.length; i += 1) {
-      const [tx, tz] = perimeterSpots[i]!;
-      const trunk = new THREE.Mesh(regGeo(new THREE.CylinderGeometry(0.45, 0.7, 7, 7)), trunkMat);
-      trunk.position.set(tx, floorY + 3.5, tz);
-      const canopy = new THREE.Mesh(regGeo(new THREE.CylinderGeometry(4.8, 2.2, 1.4, 9)), canopyMat);
-      canopy.position.set(tx, floorY + 7.7, tz);
-      landmarksGroup.add(trunk, canopy);
-    }
-    const archL = new THREE.Mesh(regGeo(new THREE.BoxGeometry(2.2, 9, 2.2)), terracottaMat);
-    archL.position.set(centerX - 6, floorY + 4.5, centerZ + outerZ);
-    const archR = new THREE.Mesh(regGeo(new THREE.BoxGeometry(2.2, 9, 2.2)), terracottaMat);
-    archR.position.set(centerX + 6, floorY + 4.5, centerZ + outerZ);
-    const archTop = new THREE.Mesh(regGeo(new THREE.BoxGeometry(15, 2.2, 2.6)), terracottaMat);
-    archTop.position.set(centerX, floorY + 10.1, centerZ + outerZ);
-    landmarksGroup.add(archL, archR, archTop);
-  } else if (theme.id === 'americas_oceania') {
-    const mesaMat = regMat(new THREE.MeshStandardMaterial({ color: '#C2410C', roughness: 0.86 }));
-    const palmMat = regMat(new THREE.MeshStandardMaterial({ color: '#15803D', roughness: 0.75 }));
-    const trunkMat = regMat(new THREE.MeshStandardMaterial({ color: '#78350F', roughness: 0.88 }));
-    const sailMat = regMat(new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.35 }));
-
-    for (let i = 0; i < 2; i += 1) {
-      const [mx, mz] = perimeterSpots[i]!;
-      const mesa = new THREE.Mesh(regGeo(new THREE.CylinderGeometry(7, 10, 14, 7)), mesaMat);
-      mesa.position.set(mx, floorY + 7, mz);
-      landmarksGroup.add(mesa);
-    }
-    for (let i = 2; i < 4; i += 1) {
-      const [px, pz] = perimeterSpots[i]!;
-      const trunk = new THREE.Mesh(regGeo(new THREE.CylinderGeometry(0.35, 0.55, 8.5, 7)), trunkMat);
-      trunk.position.set(px, floorY + 4.25, pz);
-      const fronds = new THREE.Mesh(regGeo(new THREE.ConeGeometry(3.8, 2.4, 7)), palmMat);
-      fronds.position.set(px, floorY + 9.7, pz);
-      landmarksGroup.add(trunk, fronds);
-    }
-    for (let s = 0; s < 3; s += 1) {
-      const sailH = 13 - s * 2;
-      const sail = new THREE.Mesh(regGeo(new THREE.ConeGeometry(4.2, sailH, 4)), sailMat);
-      sail.position.set(centerX + (s - 1) * 5.5, floorY + sailH * 0.5, centerZ + outerZ);
-      sail.scale.set(0.45, 1, 1.3);
-      landmarksGroup.add(sail);
-    }
-  } else if (theme.id === 'asia') {
-    const vermilionMat = regMat(new THREE.MeshStandardMaterial({ color: '#DC2626', roughness: 0.45 }));
-    const skyTowerMat = regMat(new THREE.MeshStandardMaterial({ color: '#0F172A', roughness: 0.35, metalness: 0.6 }));
-    const neonMat = regMat(
-      new THREE.MeshStandardMaterial({
-        color: '#38BDF8',
-        emissive: '#0EA5E9',
-        emissiveIntensity: 0.85,
-      }),
-    );
-
-    const [pgX, pgZ] = perimeterSpots[0]!;
-    for (let tier = 0; tier < 3; tier += 1) {
-      const body = new THREE.Mesh(
-        regGeo(new THREE.BoxGeometry(5.2 - tier * 1.1, 3.0, 5.2 - tier * 1.1)),
-        vermilionMat,
-      );
-      body.position.set(pgX, floorY + 1.5 + tier * 3.8, pgZ);
-      const roof = new THREE.Mesh(
-        regGeo(new THREE.ConeGeometry(4.8 - tier * 1.0, 1.5, 4)),
-        darkMetalMat,
-      );
-      roof.position.set(pgX, floorY + 3.75 + tier * 3.8, pgZ);
-      roof.rotation.y = Math.PI * 0.25;
-      landmarksGroup.add(body, roof);
-    }
-
-    for (let i = 1; i < perimeterSpots.length; i += 1) {
-      const [sx, sz] = perimeterSpots[i]!;
-      const h = 18 + (i % 3) * 7;
-      const bldg = new THREE.Mesh(regGeo(new THREE.BoxGeometry(6.5, h, 6.5)), skyTowerMat);
-      bldg.position.set(sx, floorY + h * 0.5, sz);
-      const band = new THREE.Mesh(regGeo(new THREE.BoxGeometry(6.7, 0.7, 6.7)), neonMat);
-      band.position.set(sx, floorY + h * 0.78, sz);
-      landmarksGroup.add(bldg, band);
-    }
-  } else if (theme.id === 'europe') {
-    const alpineMat = regMat(new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.85 }));
-    const snowMat = regMat(new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.5 }));
-    const pineMat = regMat(new THREE.MeshStandardMaterial({ color: '#166534', roughness: 0.82 }));
-
-    for (let i = 0; i < 3; i += 1) {
-      const [ax, az] = perimeterSpots[i]!;
-      const peak = new THREE.Mesh(regGeo(new THREE.ConeGeometry(12, 22, 6)), alpineMat);
-      peak.position.set(ax, floorY + 11, az);
-      const snowCap = new THREE.Mesh(regGeo(new THREE.ConeGeometry(4.4, 8.2, 6)), snowMat);
-      snowCap.position.set(ax, floorY + 18.6, az);
-      landmarksGroup.add(peak, snowCap);
-    }
-    for (let i = 3; i < perimeterSpots.length; i += 1) {
-      const [tx, tz] = perimeterSpots[i]!;
-      const tree = new THREE.Mesh(regGeo(new THREE.ConeGeometry(2.2, 9, 7)), pineMat);
-      tree.position.set(tx, floorY + 4.5, tz);
-      landmarksGroup.add(tree);
-    }
-  } else if (theme.id === 'playoff') {
-    const trussMat = regMat(new THREE.MeshStandardMaterial({ color: '#EA580C', roughness: 0.4, metalness: 0.5 }));
-    const beamMat = regMat(
-      new THREE.MeshBasicMaterial({
-        color: '#FEF08A',
-        transparent: true,
-        opacity: 0.14,
-        depthWrite: false,
-      }),
-    );
-
-    const beamGeo = regGeo(new THREE.CylinderGeometry(5.8, 0.85, 28, 12, 1, true));
-    for (let i = 0; i < 4; i += 1) {
-      const [px, pz] = perimeterSpots[i]!;
-      const pylon = new THREE.Mesh(regGeo(new THREE.BoxGeometry(1.6, 22, 1.6)), trussMat);
-      pylon.position.set(px, floorY + 11, pz);
-      const beam = new THREE.Mesh(beamGeo, beamMat);
-      beam.position.set(px, floorY + 36, pz);
-      beam.rotation.x = pz > centerZ ? -0.18 : 0.18;
-      landmarksGroup.add(pylon, beam);
-      searchlightBeams.push(beam);
-    }
-  } else {
-    const goldMat = regMat(
-      new THREE.MeshStandardMaterial({
-        color: '#FACC15',
-        emissive: '#CA8A04',
-        emissiveIntensity: 0.35,
-        roughness: 0.25,
-        metalness: 0.8,
-      }),
-    );
-    const beamMat = regMat(
-      new THREE.MeshBasicMaterial({
-        color: '#FDE68A',
-        transparent: true,
-        opacity: 0.16,
-        depthWrite: false,
-      }),
-    );
-
-    const beamGeo = regGeo(new THREE.CylinderGeometry(6.4, 0.9, 30, 14, 1, true));
-    for (let i = 0; i < 4; i += 1) {
-      const [sx, sz] = perimeterSpots[i]!;
-      const pillar = new THREE.Mesh(regGeo(new THREE.CylinderGeometry(1.0, 1.4, 24, 10)), goldMat);
-      pillar.position.set(sx, floorY + 12, sz);
-      const beam = new THREE.Mesh(beamGeo, beamMat);
-      beam.position.set(sx, floorY + 39, sz);
-      beam.rotation.x = sz > centerZ ? -0.18 : 0.18;
-      landmarksGroup.add(pillar, beam);
-      searchlightBeams.push(beam);
-    }
-
-    const [tx, tz] = perimeterSpots[4]!;
-    const plinth = new THREE.Mesh(regGeo(new THREE.CylinderGeometry(3.2, 3.8, 5, 12)), darkMetalMat);
-    plinth.position.set(tx, floorY + 2.5, tz);
-    const cup = new THREE.Mesh(regGeo(new THREE.SphereGeometry(3.4, 14, 10)), goldMat);
-    cup.position.set(tx, floorY + 8.5, tz);
-    landmarksGroup.add(plinth, cup);
-
-    blimpGroup = new THREE.Group();
-    blimpGroup.name = 'championship-blimp';
-    const hull = new THREE.Mesh(regGeo(new THREE.SphereGeometry(3.4, 16, 12)), whiteMat);
-    hull.scale.set(1, 0.72, 2.35);
-    const gondola = new THREE.Mesh(regGeo(new THREE.BoxGeometry(1.4, 0.9, 3.6)), darkMetalMat);
-    gondola.position.set(0, -2.85, 0);
-    const finStripe = new THREE.Mesh(regGeo(new THREE.BoxGeometry(3.8, 0.5, 6.2)), goldMat);
-    finStripe.position.set(0, 0.1, -1.2);
-    blimpGroup.add(hull, gondola, finStripe);
-    const blimpBaseY = Math.max(startY + 26, bounds.max[1] + 24, floorY + 46);
-    blimpGroup.position.set(centerX, blimpBaseY, centerZ);
-    landmarksGroup.add(blimpGroup);
-  }
-
-  group.add(landmarksGroup);
+  const biomeScenery = buildBiomeSceneryAndLandmarks({
+    theme,
+    blueprint,
+    circuitBiome,
+    bounds,
+    centerX,
+    centerZ,
+    backdropHalfX,
+    backdropHalfZ,
+    outerX,
+    outerZ,
+    startY,
+    floorY,
+    waterLevelY,
+    groundYAt,
+    isClearSpot: (x, z, radius) =>
+      isFootprintClear(computeRotatedAabbXZ(x, z, radius * 2, radius * 2, 0, 0.35), false),
+    regGeo,
+    regMat,
+    regInstanced,
+  });
+  group.add(biomeScenery.sceneryGroup, biomeScenery.landmarksGroup);
 
   // =========================================================================
   // 4. ANIMATION STATE (ZERO PER-FRAME ALLOCATION)
@@ -771,10 +620,6 @@ export function buildStadiumDecor(
   let cheerTimer = 0;
   let cheerIntensity = 0;
   let disposed = false;
-
-  const blimpAltitudeY = Math.max(startY + 26, bounds.max[1] + 24, floorY + 46);
-  const blimpRx = Math.min(backdropHalfX * 0.55, spanX * 0.45);
-  const blimpRz = Math.min(backdropHalfZ * 0.55, spanZ * 0.45);
 
   const dummyMatrix = new THREE.Matrix4();
   const dummyPos = new THREE.Vector3();
@@ -837,18 +682,7 @@ export function buildStadiumDecor(
       }
     }
 
-    if (blimpGroup) {
-      const orbitA = elapsedSec * 0.14;
-      blimpGroup.position.set(
-        centerX + Math.cos(orbitA) * blimpRx,
-        blimpAltitudeY + Math.sin(elapsedSec * 0.6) * 1.2,
-        centerZ + Math.sin(orbitA) * blimpRz,
-      );
-      blimpGroup.rotation.y = -orbitA;
-    }
-    for (let i = 0; i < searchlightBeams.length; i += 1) {
-      searchlightBeams[i]!.rotation.z = Math.sin(elapsedSec * 0.7 + i * 1.4) * 0.22;
-    }
+    biomeScenery.update(elapsedSec);
   };
 
   update(0, 0);
@@ -862,7 +696,9 @@ export function buildStadiumDecor(
     dispose() {
       if (disposed) return;
       disposed = true;
-      spectatorMesh.dispose();
+      for (const im of instancedMeshes) {
+        im.dispose();
+      }
       for (const geo of geometries) {
         geo.dispose();
       }

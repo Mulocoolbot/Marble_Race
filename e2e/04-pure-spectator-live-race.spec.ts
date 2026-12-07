@@ -1,15 +1,18 @@
 import { expect, test } from '@playwright/test';
 import {
   attachErrorWatchers,
+  assertCustomScrollbarActive,
+  assertNoSparklesIcon,
+  AUDIO_SETTINGS_STORAGE_KEY,
   completeNewChampionshipFlow,
   seedAuthenticatedE2eUser,
 } from './helpers';
 
-test.describe('Sprint 19 — Fullscreen Live Race, Pure Spectator HUD, AI POV, Commentator Identity & 1-Click REC', () => {
-  test('verifies 100% fullscreen 3D WebGL arena, Looping Logo Loader, zero manual playback/camera controls, AI POV + speaker badges, and 1-Click REC', async ({
+test.describe('Sprint 19–22 — Fullscreen Live Race, Clean HUD Safe Zones, Settings, Grounded 3D Biomes & 1-Click REC', () => {
+  test('verifies fullscreen 3D WebGL arena, zero GREEN FLAG/CONVEYOR ACTIVE/Sparkles, zero Subtitle-Tower overlap, Settings persistence & 1-Click REC', async ({
     page,
   }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(150_000);
     const errors = attachErrorWatchers(page);
     await seedAuthenticatedE2eUser(page);
     await completeNewChampionshipFlow(page);
@@ -24,6 +27,7 @@ test.describe('Sprint 19 — Fullscreen Live Race, Pure Spectator HUD, AI POV, C
     // 1. Fullscreen container & Looping Logo Loader during 3D + neural voice init
     const arena = page.getByTestId('live-race-fullscreen');
     await expect(arena).toBeVisible({ timeout: 30_000 });
+    await assertCustomScrollbarActive(page);
 
     const loaderStatus = arena.getByRole('status');
     await expect(loaderStatus.locator('svg.mgp-orbit-ring')).toBeVisible();
@@ -42,7 +46,12 @@ test.describe('Sprint 19 — Fullscreen Live Race, Pure Spectator HUD, AI POV, C
     expect(box!.width).toBeGreaterThanOrEqual(viewport.width - 2);
     expect(box!.height).toBeGreaterThanOrEqual(viewport.height - 2);
 
-    // 3. Pure Spectator audit: NO Pause, 1x, 2x, Skip, or manual Camera Switcher buttons
+    // 3. Phase 6 HUD hygiene: zero GREEN FLAG, zero CONVEYOR ACTIVE, zero Sparkles
+    await expect(arena.getByText(/GREEN FLAG/i)).toHaveCount(0);
+    await expect(arena.getByText(/CONVEYOR ACTIVE/i)).toHaveCount(0);
+    await assertNoSparklesIcon(page);
+
+    // 3b. Pure Spectator audit: NO Pause, 1x, 2x, Skip, or manual Camera Switcher buttons
     const forbiddenButtonLabels = [
       /Pause/i,
       /Resume/i,
@@ -60,11 +69,48 @@ test.describe('Sprint 19 — Fullscreen Live Race, Pure Spectator HUD, AI POV, C
       await expect(arena.getByRole('button', { name: pattern })).toHaveCount(0);
     }
 
+    // 3c. Mid-race Settings Modal opens, saves to localStorage, and closes cleanly
+    const hudSettingsBtn = arena.getByTestId('hud-settings-button');
+    await expect(hudSettingsBtn).toBeVisible();
+    await hudSettingsBtn.click();
+    const settingsDialog = page.getByRole('dialog', { name: /Broadcast & Audio Settings/i });
+    await expect(settingsDialog).toBeVisible();
+    await settingsDialog.getByTestId('settings-master-mute').click();
+    const savedMidRace = await page.evaluate((key: string) => {
+      const raw = window.localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : null;
+    }, AUDIO_SETTINGS_STORAGE_KEY);
+    expect(savedMidRace).toMatchObject({ masterMuted: true });
+    await settingsDialog.getByRole('button', { name: /Reset Defaults/i }).click();
+    await settingsDialog.getByRole('button', { name: /^Done$/i }).click();
+    await expect(settingsDialog).toHaveCount(0);
+
     // 4. Verify autonomous AI POV badge and commentator identity subtitle
     await expect(povBadge).not.toBeEmpty();
     const commentatorBadge = arena.getByTestId('commentator-identity-badge');
     await expect(commentatorBadge).toBeVisible({ timeout: 15_000 });
     await expect(commentatorBadge).toContainText(/Alex Mercer|Elena Vance/);
+
+    // 4b. Wait for Track Intro (~9s) -> Qualifying / Main Race so Left Timing Tower mounts, then verify zero overlap with Subtitle Box
+    const leftTowerZone = arena.getByTestId('hud-left-tower-safe-zone');
+    await expect(leftTowerZone).toBeVisible({ timeout: 75_000 });
+    await expect(arena.getByText(/GREEN FLAG/i)).toHaveCount(0);
+    await expect(arena.getByText(/CONVEYOR ACTIVE/i)).toHaveCount(0);
+
+    const subtitleBoxEl = arena.getByLabel('Live Commentary Subtitle');
+    await expect(subtitleBoxEl).toBeVisible();
+    const towerBox = await leftTowerZone.boundingBox();
+    const subtitleBox = await subtitleBoxEl.boundingBox();
+    expect(towerBox && subtitleBox).toBeTruthy();
+    const boxesOverlap =
+      towerBox!.x < subtitleBox!.x + subtitleBox!.width &&
+      towerBox!.x + towerBox!.width > subtitleBox!.x &&
+      towerBox!.y < subtitleBox!.y + subtitleBox!.height &&
+      towerBox!.y + towerBox!.height > subtitleBox!.y;
+    expect(
+      boxesOverlap,
+      `Live Timing Tower (${JSON.stringify(towerBox)}) overlaps Subtitle Box (${JSON.stringify(subtitleBox)})`,
+    ).toBe(false);
 
     // 5. Verify 1-Click Race REC button works & triggers auto-download .webm / .mp4 without errors
     const recButton = arena.getByTestId('rec-race-button');

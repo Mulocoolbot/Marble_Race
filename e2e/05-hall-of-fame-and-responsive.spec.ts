@@ -1,6 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import {
   attachErrorWatchers,
+  assertCustomScrollbarActive,
+  assertNoSparklesIcon,
   completeNewChampionshipFlow,
   seedAuthenticatedE2eUser,
 } from './helpers';
@@ -102,6 +104,8 @@ test.describe('Phase 5 — Hall of Fame Tabs, 70-Track Search/Filter & Responsiv
 
     const hofRegion = page.getByRole('region', { name: 'Hall of Fame' });
     await expect(hofRegion).toBeVisible();
+    await assertCustomScrollbarActive(page);
+    await assertNoSparklesIcon(page);
     await expect(
       hofRegion.getByRole('heading', { name: /Champions & Track Records/i }),
     ).toBeVisible();
@@ -196,10 +200,19 @@ test.describe('Phase 5 — Hall of Fame Tabs, 70-Track Search/Filter & Responsiv
       await seedAuthenticatedE2eUser(page);
       await seedHallOfFameData(page);
 
-      // 1. HomePage
+      // 1. HomePage + Settings modal responsive check
       await page.goto('/');
       await expect(page.getByRole('region', { name: 'Marble GP Title Screen' })).toBeVisible();
+      await assertCustomScrollbarActive(page);
+      await assertNoSparklesIcon(page);
       await assertNoHorizontalOverflow(page, `HomePage (${viewport.label})`);
+
+      await page.getByTestId('menu-settings-button').click();
+      const settingsDialog = page.getByRole('dialog', { name: /Broadcast & Audio Settings/i });
+      await expect(settingsDialog).toBeVisible();
+      await assertNoHorizontalOverflow(page, `SettingsModal (${viewport.label})`);
+      await settingsDialog.getByRole('button', { name: /^Done$/i }).click();
+      await expect(settingsDialog).toHaveCount(0);
 
       // 2. MainMenuPage
       await page.getByRole('button', { name: /^START$/i }).click();

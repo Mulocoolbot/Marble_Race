@@ -176,6 +176,12 @@ export function resolveStadiumThemeId(
   return 'europe';
 }
 
+export interface StadiumBackdropOptions {
+  readonly includeFlatGround?: boolean;
+  readonly includePerimeterStands?: boolean;
+  readonly terrainHeightAt?: (x: number, z: number) => number;
+}
+
 export interface BuiltStadiumBackdrop {
   readonly group: THREE.Group;
   readonly lights: THREE.Group;
@@ -185,7 +191,12 @@ export interface BuiltStadiumBackdrop {
 export function buildStadiumBackdrop(
   theme: StadiumThemeConfig,
   bounds: TrackBounds,
+  options?: StadiumBackdropOptions,
 ): BuiltStadiumBackdrop {
+  const includeFlatGround = options?.includeFlatGround ?? true;
+  const includePerimeterStands = options?.includePerimeterStands ?? true;
+  const terrainHeightAt = options?.terrainHeightAt;
+
   const group = new THREE.Group();
   group.name = `stadium-${theme.id}`;
 
@@ -213,95 +224,99 @@ export function buildStadiumBackdrop(
   const halfZ = spanZ * 0.5 + margin;
   const floorY = bounds.min[1] - 6;
 
-  // Infield ground plane + stadium apron
-  const infieldGeo = trackGeometry(new THREE.PlaneGeometry(halfX * 2.4, halfZ * 2.4));
-  const infieldMat = trackMaterial(
-    new THREE.MeshStandardMaterial({
-      color: theme.infieldColor,
-      roughness: 0.92,
-      metalness: 0.02,
-    }),
-  );
-  const infieldMesh = new THREE.Mesh(infieldGeo, infieldMat);
-  infieldMesh.rotation.x = -Math.PI / 2;
-  infieldMesh.position.set(centerX, floorY, centerZ);
-  infieldMesh.receiveShadow = true;
-  group.add(infieldMesh);
+  if (includeFlatGround) {
+    // Infield ground plane + stadium apron
+    const infieldGeo = trackGeometry(new THREE.PlaneGeometry(halfX * 2.4, halfZ * 2.4));
+    const infieldMat = trackMaterial(
+      new THREE.MeshStandardMaterial({
+        color: theme.infieldColor,
+        roughness: 0.92,
+        metalness: 0.02,
+      }),
+    );
+    const infieldMesh = new THREE.Mesh(infieldGeo, infieldMat);
+    infieldMesh.rotation.x = -Math.PI / 2;
+    infieldMesh.position.set(centerX, floorY, centerZ);
+    infieldMesh.receiveShadow = true;
+    group.add(infieldMesh);
 
-  const apronGeo = trackGeometry(new THREE.BoxGeometry(halfX * 2.1, 0.4, halfZ * 2.1));
-  const apronMat = trackMaterial(
-    new THREE.MeshStandardMaterial({
-      color: theme.apronColor,
-      roughness: 0.85,
-      metalness: 0.05,
-    }),
-  );
-  const apronMesh = new THREE.Mesh(apronGeo, apronMat);
-  apronMesh.position.set(centerX, floorY - 0.18, centerZ);
-  group.add(apronMesh);
+    const apronGeo = trackGeometry(new THREE.BoxGeometry(halfX * 2.1, 0.4, halfZ * 2.1));
+    const apronMat = trackMaterial(
+      new THREE.MeshStandardMaterial({
+        color: theme.apronColor,
+        roughness: 0.85,
+        metalness: 0.05,
+      }),
+    );
+    const apronMesh = new THREE.Mesh(apronGeo, apronMat);
+    apronMesh.position.set(centerX, floorY - 0.18, centerZ);
+    group.add(apronMesh);
+  }
 
-  const standBaseMat = trackMaterial(
-    new THREE.MeshStandardMaterial({
-      color: theme.grandstandBaseColor,
-      roughness: 0.78,
-      metalness: 0.1,
-    }),
-  );
-  const standTierMat = trackMaterial(
-    new THREE.MeshStandardMaterial({
-      color: theme.grandstandTierColor,
-      roughness: 0.72,
-      metalness: 0.12,
-    }),
-  );
-  const bannerMat = trackMaterial(
-    new THREE.MeshStandardMaterial({
-      color: theme.bannerColor,
-      roughness: 0.5,
-      metalness: 0.15,
-    }),
-  );
+  if (includePerimeterStands) {
+    const standBaseMat = trackMaterial(
+      new THREE.MeshStandardMaterial({
+        color: theme.grandstandBaseColor,
+        roughness: 0.78,
+        metalness: 0.1,
+      }),
+    );
+    const standTierMat = trackMaterial(
+      new THREE.MeshStandardMaterial({
+        color: theme.grandstandTierColor,
+        roughness: 0.72,
+        metalness: 0.12,
+      }),
+    );
+    const bannerMat = trackMaterial(
+      new THREE.MeshStandardMaterial({
+        color: theme.bannerColor,
+        roughness: 0.5,
+        metalness: 0.15,
+      }),
+    );
 
-  // 4 perimeter grandstands well outside track bounds
-  const standSides: ReadonlyArray<{
-    readonly x: number;
-    readonly z: number;
-    readonly w: number;
-    readonly d: number;
-    readonly rotY: number;
-  }> = [
-    { x: centerX, z: centerZ + halfZ + 8, w: halfX * 1.9, d: 12, rotY: 0 },
-    { x: centerX, z: centerZ - halfZ - 8, w: halfX * 1.9, d: 12, rotY: Math.PI },
-    { x: centerX + halfX + 8, z: centerZ, w: halfZ * 1.9, d: 12, rotY: Math.PI / 2 },
-    { x: centerX - halfX - 8, z: centerZ, w: halfZ * 1.9, d: 12, rotY: -Math.PI / 2 },
-  ];
+    // 4 perimeter grandstands well outside track bounds
+    const standSides: ReadonlyArray<{
+      readonly x: number;
+      readonly z: number;
+      readonly w: number;
+      readonly d: number;
+      readonly rotY: number;
+    }> = [
+      { x: centerX, z: centerZ + halfZ + 8, w: halfX * 1.9, d: 12, rotY: 0 },
+      { x: centerX, z: centerZ - halfZ - 8, w: halfX * 1.9, d: 12, rotY: Math.PI },
+      { x: centerX + halfX + 8, z: centerZ, w: halfZ * 1.9, d: 12, rotY: Math.PI / 2 },
+      { x: centerX - halfX - 8, z: centerZ, w: halfZ * 1.9, d: 12, rotY: -Math.PI / 2 },
+    ];
 
-  const standHeight = Math.max(16, (bounds.max[1] - floorY) * 0.78);
-  for (const side of standSides) {
-    const standGroup = new THREE.Group();
-    standGroup.position.set(side.x, floorY, side.z);
-    standGroup.rotation.y = side.rotY;
+    const standHeight = Math.max(16, (bounds.max[1] - floorY) * 0.78);
+    for (const side of standSides) {
+      const standGroup = new THREE.Group();
+      standGroup.position.set(side.x, floorY, side.z);
+      standGroup.rotation.y = side.rotY;
 
-    const baseGeo = trackGeometry(new THREE.BoxGeometry(side.w, standHeight * 0.45, side.d));
-    const baseMesh = new THREE.Mesh(baseGeo, standBaseMat);
-    baseMesh.position.set(0, standHeight * 0.225, 0);
-    standGroup.add(baseMesh);
+      const baseGeo = trackGeometry(new THREE.BoxGeometry(side.w, standHeight * 0.45, side.d));
+      const baseMesh = new THREE.Mesh(baseGeo, standBaseMat);
+      baseMesh.position.set(0, standHeight * 0.225, 0);
+      standGroup.add(baseMesh);
 
-    const tierGeo = trackGeometry(new THREE.BoxGeometry(side.w * 0.96, standHeight * 0.45, side.d * 0.62));
-    const tierMesh = new THREE.Mesh(tierGeo, standTierMat);
-    tierMesh.position.set(0, standHeight * 0.65, side.d * 0.18);
-    standGroup.add(tierMesh);
+      const tierGeo = trackGeometry(new THREE.BoxGeometry(side.w * 0.96, standHeight * 0.45, side.d * 0.62));
+      const tierMesh = new THREE.Mesh(tierGeo, standTierMat);
+      tierMesh.position.set(0, standHeight * 0.65, side.d * 0.18);
+      standGroup.add(tierMesh);
 
-    const bannerGeo = trackGeometry(new THREE.BoxGeometry(side.w * 0.94, 1.4, 0.5));
-    const bannerMesh = new THREE.Mesh(bannerGeo, bannerMat);
-    bannerMesh.position.set(0, standHeight * 0.46, -side.d * 0.51);
-    standGroup.add(bannerMesh);
+      const bannerGeo = trackGeometry(new THREE.BoxGeometry(side.w * 0.94, 1.4, 0.5));
+      const bannerMesh = new THREE.Mesh(bannerGeo, bannerMat);
+      bannerMesh.position.set(0, standHeight * 0.46, -side.d * 0.51);
+      standGroup.add(bannerMesh);
 
-    group.add(standGroup);
+      group.add(standGroup);
+    }
   }
 
   // Stadium floodlight towers at the 4 corners
-  const towerHeight = Math.max(38, bounds.max[1] - floorY + 14);
+  const towerTopY = Math.max(bounds.max[1] + 14, floorY + 38);
   const towerMat = trackMaterial(
     new THREE.MeshStandardMaterial({
       color: theme.towerColor,
@@ -314,7 +329,7 @@ export function buildStadiumBackdrop(
       color: theme.floodlightColor,
     }),
   );
-  const poleGeo = trackGeometry(new THREE.CylinderGeometry(0.65, 0.95, towerHeight, 8));
+  const poleGeo = trackGeometry(new THREE.CylinderGeometry(0.65, 0.95, 1, 8));
   const headGeo = trackGeometry(new THREE.BoxGeometry(5.5, 2.2, 1.2));
 
   const corners: readonly [number, number][] = [
@@ -325,15 +340,18 @@ export function buildStadiumBackdrop(
   ];
 
   for (const [cx, cz] of corners) {
+    const baseGroundY = terrainHeightAt ? terrainHeightAt(cx, cz) - 1.0 : floorY;
+    const h = Math.max(18, towerTopY - baseGroundY);
     const tower = new THREE.Group();
-    tower.position.set(cx, floorY, cz);
+    tower.position.set(cx, baseGroundY, cz);
 
     const pole = new THREE.Mesh(poleGeo, towerMat);
-    pole.position.y = towerHeight * 0.5;
+    pole.scale.set(1, h, 1);
+    pole.position.y = h * 0.5;
     tower.add(pole);
 
     const head = new THREE.Mesh(headGeo, lampMat);
-    head.position.y = towerHeight + 0.5;
+    head.position.y = h + 0.5;
     head.lookAt(centerX, floorY + 12, centerZ);
     tower.add(head);
 
@@ -354,7 +372,14 @@ export function buildStadiumBackdrop(
     centerZ + theme.sunPosition[2],
   );
   sunLight.castShadow = true;
-  sunLight.shadow.mapSize.set(1024, 1024);
+  sunLight.shadow.mapSize.set(512, 512);
+  const shadowExtent = Math.max(halfX, halfZ) * 1.15;
+  sunLight.shadow.camera.left = -shadowExtent;
+  sunLight.shadow.camera.right = shadowExtent;
+  sunLight.shadow.camera.top = shadowExtent;
+  sunLight.shadow.camera.bottom = -shadowExtent;
+  sunLight.shadow.camera.near = 10;
+  sunLight.shadow.camera.far = bounds.max[1] + 240;
 
   lights.add(ambientLight, hemiLight, sunLight);
 

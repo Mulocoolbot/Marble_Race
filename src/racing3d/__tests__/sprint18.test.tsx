@@ -248,7 +248,7 @@ describe('Sprint 18 — Official Flags, Winding 70 Tracks, Marble-Height Walls, 
       decor.dispose();
     }
 
-    expect(instancedDisposeSpy).toHaveBeenCalledTimes(6);
+    expect(instancedDisposeSpy.mock.calls.length).toBeGreaterThanOrEqual(6);
     expect(geoDisposeSpy.mock.calls.length).toBeGreaterThanOrEqual(120);
     expect(matDisposeSpy.mock.calls.length).toBeGreaterThanOrEqual(30);
   });
@@ -390,10 +390,14 @@ describe('Sprint 18 — Official Flags, Winding 70 Tracks, Marble-Height Walls, 
       const decor = buildStadiumDecor(STADIUM_THEMES[track.stadiumTheme], sampled, track);
 
       let instancedCount = 0;
+      let spectatorInstancedCount = 0;
       let sphereMeshCount = 0;
       decor.group.traverse((obj) => {
         if (obj instanceof THREE.InstancedMesh) {
           instancedCount += 1;
+          if (obj.name === 'marble-spectator-crowd') {
+            spectatorInstancedCount += 1;
+          }
         } else if (obj instanceof THREE.Mesh && obj.geometry instanceof THREE.SphereGeometry) {
           if (obj.name === '' && obj.parent?.name.startsWith('spectator-grandstand-')) {
             sphereMeshCount += 1;
@@ -401,7 +405,8 @@ describe('Sprint 18 — Official Flags, Winding 70 Tracks, Marble-Height Walls, 
         }
       });
 
-      expect(instancedCount).toBe(1);
+      expect(spectatorInstancedCount).toBe(1);
+      expect(instancedCount).toBeGreaterThanOrEqual(1);
       expect(sphereMeshCount).toBe(0);
       expect(decor.spectatorMesh.count).toBeGreaterThanOrEqual(200);
       decor.dispose();

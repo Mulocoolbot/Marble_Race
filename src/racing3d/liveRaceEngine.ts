@@ -38,9 +38,11 @@ import {
   type RaceSimulationController,
   type RaceTelemetrySnapshot,
 } from './raceController';
+import { resolveCircuitBiome } from './biomeCatalog';
 import type { ReplayFrame, ReplayMarblePose } from './replayBuffer';
 import { buildStadiumDecor } from './stadiumDecor';
 import { buildStadiumBackdrop, STADIUM_THEMES } from './stadiumThemes';
+import { buildTrackTerrain } from './terrainBuilder';
 import { buildTrackVisuals } from './trackBuilder';
 import { samplePointAtT } from './trackSpline';
 import { MARBLE_RADIUS, PHYSICS_DT, type TrackBlueprint } from './trackTypes';
@@ -282,8 +284,17 @@ export async function createLiveRaceEngine(
   scene.background = new THREE.Color(theme.skyColor);
   scene.fog = fog;
 
-  const stadiumBackdrop = buildStadiumBackdrop(theme, controller.sampled.bounds);
-  const stadiumDecor = buildStadiumDecor(theme, controller.sampled, blueprint);
+  const circuitBiome = resolveCircuitBiome(blueprint);
+  const terrain = buildTrackTerrain(controller.sampled, blueprint, circuitBiome);
+  const stadiumBackdrop = buildStadiumBackdrop(theme, controller.sampled.bounds, {
+    includeFlatGround: false,
+    includePerimeterStands: false,
+    terrainHeightAt: terrain.getHeightAt,
+  });
+  const stadiumDecor = buildStadiumDecor(theme, controller.sampled, blueprint, {
+    terrainHeightAt: terrain.getHeightAt,
+    waterLevelY: terrain.waterLevelY,
+  });
   const trackVisuals = buildTrackVisuals(blueprint, controller.sampled, theme);
   const weatherVisuals = createWeatherVisuals(
     normalizeLiveWeather(options.weather),
@@ -293,6 +304,7 @@ export async function createLiveRaceEngine(
 
   scene.add(
     stadiumBackdrop.lights,
+    terrain.group,
     stadiumBackdrop.group,
     stadiumDecor.group,
     trackVisuals.group,
@@ -397,6 +409,7 @@ export async function createLiveRaceEngine(
     trackVisuals.dispose();
     stadiumDecor.dispose();
     stadiumBackdrop.dispose();
+    terrain.dispose();
     visualEffects.dispose();
     scene.remove(emergencyVisual.mesh);
     emergencyVisual.dispose();
@@ -944,43 +957,53 @@ export async function createLiveRaceEngine(
     lastTime = now;
     elapsedSec += dt;
 
-    accumulator += dt;
-    let subSteps = 0;
-    while (accumulator >= PHYSICS_DT && subSteps < MAX_PHYSICS_SUBSTEPS) {
-      const syncState = controller.step(PHYSICS_DT);
+    if (controller.getPhase() === 'TRACK_INTRO') {
+      const introDt = Math.min(rawDt, 1.0);
+      const syncState = controller.step(introDt);
       if (syncState) {
-        trackVisuals.syncVisuals(syncState, PHYSICS_DT);
+        trackVisuals.syncVisuals(syncState, introDt);
       }
-
-      const clockState = controller.getClockState();
-      const phaseNow = clockState.phase;
-      if (phaseNow === 'RACING_10_LAPS' || phaseNow === 'QUALIFYING_SPRINT') {
-        const simTime =
-          phaseNow === 'QUALIFYING_SPRINT' ? clockState.phaseClockSec : clockState.raceClockSec;
-        cameraManager.recordFrame(buildCurrentReplayFrame(simTime));
-      }
-
-      const impacts = controller.consumeImpactEvents();
-      for (const imp of impacts) {
-        audioEngine.triggerMarbleCollision(imp.impulse);
-        visualEffects.emitImpactSparks(
-          imp.position,
-          imp.impulse,
-          participantPrimaryColor.get(imp.code),
-        );
-      }
-
-      accumulator -= PHYSICS_DT;
-      subSteps += 1;
-    }
-    if (subSteps >= MAX_PHYSICS_SUBSTEPS || accumulator > PHYSICS_DT * MAX_PHYSICS_SUBSTEPS) {
       accumulator = 0;
+    } else {
+      accumulator += dt;
+      let subSteps = 0;
+      while (accumulator >= PHYSICS_DT && subSteps < MAX_PHYSICS_SUBSTEPS) {
+        const syncState = controller.step(PHYSICS_DT);
+        if (syncState) {
+          trackVisuals.syncVisuals(syncState, PHYSICS_DT);
+        }
+
+        const clockState = controller.getClockState();
+        const phaseNow = clockState.phase;
+        if (phaseNow === 'RACING_10_LAPS' || phaseNow === 'QUALIFYING_SPRINT') {
+          const simTime =
+            phaseNow === 'QUALIFYING_SPRINT' ? clockState.phaseClockSec : clockState.raceClockSec;
+          cameraManager.recordFrame(buildCurrentReplayFrame(simTime));
+        }
+
+        const impacts = controller.consumeImpactEvents();
+        for (const imp of impacts) {
+          audioEngine.triggerMarbleCollision(imp.impulse);
+          visualEffects.emitImpactSparks(
+            imp.position,
+            imp.impulse,
+            participantPrimaryColor.get(imp.code),
+          );
+        }
+
+        accumulator -= PHYSICS_DT;
+        subSteps += 1;
+      }
+      if (subSteps >= MAX_PHYSICS_SUBSTEPS || accumulator > PHYSICS_DT * MAX_PHYSICS_SUBSTEPS) {
+        accumulator = 0;
+      }
     }
 
     const snapshot = controller.getSnapshot();
     const transforms = controller.getMarbleTransforms();
 
     weatherVisuals.update(dt, snapshot.weatherState);
+    terrain.update(elapsedSec);
     stadiumDecor.update(dt, elapsedSec, {
       phase: snapshot.phase,
       countdownSec: snapshot.countdownSec,

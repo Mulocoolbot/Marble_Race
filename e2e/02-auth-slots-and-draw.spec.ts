@@ -1,5 +1,9 @@
 import { expect, test } from '@playwright/test';
-import { attachErrorWatchers } from './helpers';
+import {
+  attachErrorWatchers,
+  assertCustomScrollbarActive,
+  assertNoSparklesIcon,
+} from './helpers';
 
 test.describe('Phase 5 — Auth, Vertical 3 Save Slots (No UID/Email), Dramatic Group Draw', () => {
   test('completes START -> Main Menu -> Google Sign-In -> 3 Vertical Slots -> Beat-Synced Opening -> Dramatic Group Draw (195) -> Save', async ({
@@ -17,6 +21,8 @@ test.describe('Phase 5 — Auth, Vertical 3 Save Slots (No UID/Email), Dramatic 
 
     // 2. Verify 3 Save Slots arranged vertically, zero navbar, top-right Back, zero uid/email exposed
     await expect(page.locator('nav')).toHaveCount(0);
+    await assertCustomScrollbarActive(page);
+    await assertNoSparklesIcon(page);
     const slotsRegion = page.getByRole('region', { name: 'Save Slot Selection' });
     await expect(slotsRegion).toBeVisible();
     await expect(slotsRegion.getByRole('button', { name: /^Back$/i })).toBeVisible();
@@ -44,6 +50,7 @@ test.describe('Phase 5 — Auth, Vertical 3 Save Slots (No UID/Email), Dramatic 
 
     const openingModal = page.getByTestId('championship-opening-modal');
     await expect(openingModal).toBeVisible();
+    await assertNoSparklesIcon(page);
     await expect(openingModal).toContainText('128 BPM');
     await expect(openingModal).toContainText('BEAT-SYNCED BROADCAST');
 
@@ -56,14 +63,15 @@ test.describe('Phase 5 — Auth, Vertical 3 Save Slots (No UID/Email), Dramatic 
     // Logo Wipe Transition fires into Official Grid Draw
     await expect(page.getByTestId('logo-wipe-transition')).toBeVisible();
 
-    // 4. Dramatic Random Group Draw — verify 195 countries (54 / 49 / 48 / 44)
+    // 4. Dramatic Random Group Draw — verify 195 countries (54 / 49 / 48 / 44) and zero Sparkles
     const drawSection = page.getByRole('region', { name: 'Random Group Draw Event' });
     await expect(drawSection).toBeVisible();
+    await assertNoSparklesIcon(page);
     await drawSection.getByRole('button', { name: /^Run Draw$/i }).click();
 
     const skipReveal = drawSection.getByRole('button', { name: /Skip Reveal/i });
     if (await skipReveal.isVisible().catch(() => false)) {
-      await skipReveal.click();
+      await skipReveal.click({ timeout: 2500 }).catch(() => undefined);
     }
 
     const regionExpectations = [
@@ -78,7 +86,7 @@ test.describe('Phase 5 — Auth, Vertical 3 Save Slots (No UID/Email), Dramatic 
       await drawSection.getByRole('tab', { name: region.tabPattern }).click();
       const skipTabReveal = drawSection.getByRole('button', { name: /Skip Reveal/i });
       if (await skipTabReveal.isVisible().catch(() => false)) {
-        await skipTabReveal.click();
+        await skipTabReveal.click({ timeout: 2500 }).catch(() => undefined);
       }
       const groupCards = drawSection.locator('article');
       await expect(groupCards).toHaveCount(region.expectedGroups);
@@ -93,6 +101,7 @@ test.describe('Phase 5 — Auth, Vertical 3 Save Slots (No UID/Email), Dramatic 
     const hub = page.getByRole('region', { name: 'Championship Hub' });
     await expect(hub).toBeVisible();
     await expect(hub).toContainText('Slot 1');
+    await assertNoSparklesIcon(page);
 
     errors.assertZeroErrors();
   });

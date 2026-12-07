@@ -1,6 +1,35 @@
 import { expect, type Page } from '@playwright/test';
 
 const E2E_USER_STORAGE_KEY = 'mgp_e2e_user';
+export const AUDIO_SETTINGS_STORAGE_KEY = 'marble_gp_audio_settings_v1';
+
+export async function assertNoSparklesIcon(page: Page): Promise<void> {
+  await expect(page.locator('svg.lucide-sparkles')).toHaveCount(0);
+}
+
+export async function assertCustomScrollbarActive(page: Page): Promise<void> {
+  const result = await page.evaluate(() => {
+    const scrollbarWidth = getComputedStyle(document.documentElement).scrollbarWidth;
+    let hasWebkitScrollbarRule = false;
+    for (const sheet of Array.from(document.styleSheets)) {
+      try {
+        for (const rule of Array.from(sheet.cssRules)) {
+          if (rule.cssText.includes('::-webkit-scrollbar')) {
+            hasWebkitScrollbarRule = true;
+            break;
+          }
+        }
+      } catch {
+        // Ignore cross-origin stylesheets
+      }
+      if (hasWebkitScrollbarRule) break;
+    }
+    return { scrollbarWidth, hasWebkitScrollbarRule };
+  });
+
+  expect(result.scrollbarWidth).toBe('thin');
+  expect(result.hasWebkitScrollbarRule).toBe(true);
+}
 
 export interface ErrorWatcher {
   readonly consoleErrors: string[];
@@ -65,7 +94,7 @@ export async function completeNewChampionshipFlow(page: Page): Promise<void> {
 
   const skipRevealBtn = drawSection.getByRole('button', { name: /Skip Reveal/i });
   if (await skipRevealBtn.isVisible().catch(() => false)) {
-    await skipRevealBtn.click();
+    await skipRevealBtn.click({ timeout: 2500 }).catch(() => undefined);
   }
 
   const confirmBtn = drawSection.getByRole('button', { name: /Confirm & Enter Championship/i });
