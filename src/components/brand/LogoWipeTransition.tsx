@@ -37,33 +37,47 @@ export function LogoWipeTransition({
   const outDurationMs = Math.max(40, safeDuration - outAt);
 
   useLayoutEffect(() => {
+    if (typeof window === 'undefined') {
+      return;
+    }
     if (prevKeyRef.current === triggerKey) {
       return;
     }
     const previousKey = prevKeyRef.current;
     prevKeyRef.current = triggerKey;
+    let active = true;
     let completed = false;
 
     setPhase('in');
 
     const holdTimer = window.setTimeout(() => {
+      if (!active || typeof window === 'undefined') return;
       setPhase('hold');
     }, holdAt);
 
     const outTimer = window.setTimeout(() => {
+      if (!active || typeof window === 'undefined') return;
       setPhase('out');
     }, outAt);
 
     const endTimer = window.setTimeout(() => {
+      if (!active || typeof window === 'undefined') return;
       completed = true;
       setPhase('idle');
       onCompleteRef.current?.();
     }, safeDuration);
 
     return () => {
-      window.clearTimeout(holdTimer);
-      window.clearTimeout(outTimer);
-      window.clearTimeout(endTimer);
+      active = false;
+      if (typeof window !== 'undefined') {
+        window.clearTimeout(holdTimer);
+        window.clearTimeout(outTimer);
+        window.clearTimeout(endTimer);
+      } else {
+        globalThis.clearTimeout(holdTimer);
+        globalThis.clearTimeout(outTimer);
+        globalThis.clearTimeout(endTimer);
+      }
       if (!completed) {
         prevKeyRef.current = previousKey;
       }

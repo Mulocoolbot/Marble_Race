@@ -1,6 +1,6 @@
 import { createElement } from 'react';
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { COUNTRIES } from '../../data/countries';
 import { createSeededRng, generateRegionalGroupDraw } from '../../engine/draw';
 import { createInitialSeason } from '../../engine/seasonManager';
@@ -36,6 +36,10 @@ function makeUser(uid = 'uid-audit-1'): AuthUser {
 }
 
 describe('Sprint 3 Audit & Bug-Hunter Regression Tests', () => {
+  afterEach(() => {
+    cleanup();
+  });
+
   it('1. unsubscribes auth listener on App unmount and ignores stale post-cleanup callbacks', () => {
     const mockUnsub = vi.fn();
     const appSub: { cb: ((user: AuthUser | null) => void) | null } = { cb: null };

@@ -1,8 +1,8 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createElement } from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it } from 'vitest';
 import { App } from '../../App';
 import { CountrySchema, RegionConfigSchema } from '../../types/tournament';
 import { COUNTRIES, COUNTRY_BY_CODE, getCountriesByRegion, getCountryCountsByRegion } from '../countries';
@@ -10,6 +10,10 @@ import { getOfficialFlagUrl, OFFICIAL_FLAG_ASSET_COUNT } from '../flagAssets';
 import { REGIONS, getRegionQualifierCount } from '../regions';
 
 describe('Marble GP — 195 Countries Database', () => {
+  afterEach(() => {
+    cleanup();
+  });
+
   it('contains exactly 195 sovereign countries', () => {
     expect(COUNTRIES).toHaveLength(195);
   });
