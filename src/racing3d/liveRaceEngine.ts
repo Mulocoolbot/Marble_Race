@@ -35,12 +35,16 @@ import {
 import { advanceMarbleRollQuaternion } from './marbleRolling';
 import {
   createRaceSimulationController,
+  type QualifyingEntrySnapshot,
   type RacePhase,
   type RaceSimulationController,
   type RaceTelemetrySnapshot,
 } from './raceController';
 import { resolveCircuitBiome } from './biomeCatalog';
-import type { ReplayFrame, ReplayMarblePose } from './replayBuffer';
+import {
+  REPLAY_CAPTURE_INTERVAL_SEC,
+  type ReplayFrame,
+} from './replayBuffer';
 import { buildStadiumDecor } from './stadiumDecor';
 import { buildStadiumBackdrop, STADIUM_THEMES } from './stadiumThemes';
 import { buildTrackTerrain } from './terrainBuilder';
@@ -62,6 +66,7 @@ export type BroadcastBannerKind =
   | 'dnf'
   | 'weather_alert'
   | 'final_lap'
+  | 'photo_finish'
   | 'red_flag';
 
 export interface BroadcastBanner {
@@ -110,6 +115,7 @@ export interface LiveRaceEngineOptions {
   readonly onLoadingProgress?: (progress: NeuralTtsLoadProgress) => void;
   readonly onTelemetry?: (snapshot: RaceTelemetrySnapshot) => void;
   readonly onHudUpdate?: (hud: LiveHudSnapshot) => void;
+  readonly onStartingGridReady?: (entries: readonly QualifyingEntrySnapshot[]) => void;
   readonly onRaceComplete?: (result: RaceResultInput) => void;
   readonly onError?: (message: string) => void;
 }
@@ -121,6 +127,8 @@ export interface LiveRaceEngine {
   resetAudioVolumes(): void;
   setTtsEnabled(enabled: boolean): void;
   setLocalAiEnabled?(enabled: boolean): void;
+  proceedFromStartingGrid?(): void;
+  isPostRaceSequenceActive?(): boolean;
   waitForCurrentSpeechToFinish(maxWaitMs?: number): Promise<void>;
   waitForSpeechFinishWithBuffer?(minPauseMs?: number, maxWaitMs?: number): Promise<void>;
   getMasterAudioStream(): MediaStream | null;
@@ -496,6 +504,12 @@ export async function createLiveRaceEngine(
   let prevLeaderCode: CountryCode | null = null;
   let weatherAlertShown = false;
   let finalLapShown = false;
+  let qualifyingCooldownBannerShown = false;
+  let photoFinishBannerShown = false;
+  let photoFinishConfirmedShown = false;
+  let lastRecordedSimTime = -999;
+  let lastRecordedPhase: RacePhase | null = null;
+  let latestFocus: CameraFocusContext = cameraManager.getFocusContext();
 
   const skyColorTarget = new THREE.Color();
 
@@ -521,44 +535,67 @@ export async function createLiveRaceEngine(
     hudDirty = true;
   };
 
-  const buildCurrentReplayFrame = (simTimeSec: number): ReplayFrame => {
-    const marbles: Record<CountryCode, ReplayMarblePose> = {};
-    const transforms = controller.getMarbleTransforms();
-    const byCode = new Map(transforms.map((t) => [t.code, t]));
-    for (const code of options.participantCodes) {
-      const tr = byCode.get(code);
-      if (tr) {
-        const rq = marbleRollQuats.get(code);
-        marbles[code] = {
-          position: tr.position,
-          quaternion: rq ? [rq.x, rq.y, rq.z, rq.w] : tr.quaternion,
-          visible: true,
-          speed: Math.hypot(tr.velocity[0], tr.velocity[1], tr.velocity[2]),
-        };
-      } else {
-        marbles[code] = {
-          position: [0, 0, 0],
-          quaternion: [0, 0, 0, 1],
-          visible: false,
-          speed: 0,
-        };
-      }
+  const captureReplayFrameZeroGc = (simTimeSec: number): void => {
+    if (
+      !cameraManager.beginReplayCapture ||
+      !cameraManager.writeReplayMarble ||
+      !cameraManager.endReplayCapture
+    ) {
+      return;
     }
     const emergency = controller.getEmergencyMarbleSnapshot();
     const gate = controller.getStartGateTransform();
-    return {
+    const emPos = emergency.position;
+    const emQuat = emergency.quaternion;
+
+    cameraManager.beginReplayCapture(
       simTimeSec,
-      marbles,
-      emergency: {
-        active: emergency.active,
-        position: emergency.position,
-        quaternion: emergency.quaternion,
-      },
-      startGate: {
-        position: gate.position,
-        quaternion: gate.quaternion,
-      },
-    };
+      gate.position[0],
+      gate.position[1],
+      gate.position[2],
+      gate.quaternion[0],
+      gate.quaternion[1],
+      gate.quaternion[2],
+      gate.quaternion[3],
+      emergency.active,
+      emPos ? emPos[0] : 0,
+      emPos ? emPos[1] : 0,
+      emPos ? emPos[2] : 0,
+      emQuat ? emQuat[0] : 0,
+      emQuat ? emQuat[1] : 0,
+      emQuat ? emQuat[2] : 0,
+      emQuat ? emQuat[3] : 1,
+      emPos !== null,
+      emQuat !== null,
+    );
+
+    const codes = options.participantCodes;
+    for (let i = 0; i < codes.length; i += 1) {
+      const code = codes[i]!;
+      const body = controller.getMarbleBody(code);
+      if (body) {
+        const p = body.translation();
+        const v = body.linvel();
+        const rq = marbleRollQuats.get(code);
+        const r = rq ?? body.rotation();
+        cameraManager.writeReplayMarble(
+          code,
+          true,
+          p.x,
+          p.y,
+          p.z,
+          r.x,
+          r.y,
+          r.z,
+          r.w,
+          Math.hypot(v.x, v.y, v.z),
+        );
+      } else {
+        cameraManager.writeReplayMarble(code, false, 0, 0, 0, 0, 0, 0, 1, 0);
+      }
+    }
+
+    cameraManager.endReplayCapture();
   };
 
   const applyFrameToScene = (frame: ReplayFrame): void => {
@@ -726,6 +763,7 @@ export async function createLiveRaceEngine(
   const processEventsAndBanners = (
     snapshot: RaceTelemetrySnapshot,
     transforms: readonly ReturnType<RaceSimulationController['getMarbleTransforms']>[number][],
+    focus: CameraFocusContext,
     nowMs: number,
   ): void => {
     if (activeBanner && nowMs >= activeBanner.expiresAtMs) {
@@ -735,21 +773,44 @@ export async function createLiveRaceEngine(
 
     // Track Intro -> Qualifying Sprint cheer
     if (prevPhase === 'TRACK_INTRO' && snapshot.phase === 'QUALIFYING_SPRINT') {
+      qualifyingCooldownBannerShown = false;
       audioEngine.triggerCrowdReaction('cheer');
       hudDirty = true;
     }
 
-    // Qualifying -> Grid Ready Pole Position banner
-    if (prevPhase === 'QUALIFYING_SPRINT' && snapshot.phase === 'GRID_READY') {
-      visualEffects.reset();
-      const poleCode = snapshot.qualifyingGrid[0];
+    // Post-Qualifying cool-down Pole Position spotlight banner
+    if (
+      snapshot.phase === 'QUALIFYING_SPRINT' &&
+      snapshot.isCooldownActive &&
+      !qualifyingCooldownBannerShown
+    ) {
+      qualifyingCooldownBannerShown = true;
+      const poleCode =
+        snapshot.qualifyingResults?.[0]?.code ??
+        snapshot.qualifyingState?.provisionalPoleCode ??
+        snapshot.qualifyingGrid[0];
       pushBanner(
         'qualifying_pole',
         'POLE POSITION LOCKED',
-        `${resolveRacerDisplay(poleCode)} starts P1 for the ${snapshot.totalLaps}-lap main race`,
-        4800,
+        `${resolveRacerDisplay(poleCode)} leads the grid for the ${snapshot.totalLaps}-lap main race`,
+        5600,
       );
       audioEngine.triggerCrowdReaction('cheer');
+    }
+
+    // Qualifying -> Grid Ready Pole Position banner (when not already shown during cooldown)
+    if (prevPhase === 'QUALIFYING_SPRINT' && snapshot.phase === 'GRID_READY') {
+      visualEffects.reset();
+      if (!qualifyingCooldownBannerShown) {
+        const poleCode = snapshot.qualifyingGrid[0];
+        pushBanner(
+          'qualifying_pole',
+          'POLE POSITION LOCKED',
+          `${resolveRacerDisplay(poleCode)} starts P1 for the ${snapshot.totalLaps}-lap main race`,
+          4800,
+        );
+        audioEngine.triggerCrowdReaction('cheer');
+      }
     }
 
     // Grid countdown ticks & Lights Out
@@ -770,10 +831,47 @@ export async function createLiveRaceEngine(
       prevLeaderCode = null;
       weatherAlertShown = false;
       finalLapShown = false;
+      qualifyingCooldownBannerShown = false;
+      photoFinishBannerShown = false;
+      photoFinishConfirmedShown = false;
+      lastRecordedSimTime = -999;
       audioEngine.triggerBroadcastChime('lights_out');
       audioEngine.triggerCrowdReaction('roar');
       stadiumDecor.triggerCheer(1.3, 3.2);
       hudDirty = true;
+    }
+
+    if (snapshot.photoFinish?.triggered && !photoFinishBannerShown) {
+      photoFinishBannerShown = true;
+      const pf = snapshot.photoFinish;
+      pushBanner(
+        'photo_finish',
+        'PHOTO FINISH • VAR REVIEW IN PROGRESS',
+        `${resolveRacerDisplay(pf.winnerCode)} vs ${resolveRacerDisplay(pf.runnerUpCode)} (${pf.formattedGap})`,
+        7200,
+      );
+      commentator?.enqueue({
+        text: `Photo finish at the line! Less than fifty milliseconds separate ${resolveRacerDisplay(pf.winnerCode)} and ${resolveRacerDisplay(pf.runnerUpCode)} — going to slow-motion VAR review!`,
+        priority: 1,
+        kind: 'photo_finish',
+        pov: 'finish_cam',
+        focusedRacerCode: pf.winnerCode,
+        speaker: 'alex',
+        emotion: 'explosive',
+        ttlMs: 8000,
+        dedupeKey: 'race:photo_finish_var',
+      });
+    }
+
+    if (focus.photoFinishVar?.stage === 'winner_confirmed' && !photoFinishConfirmedShown) {
+      photoFinishConfirmedShown = true;
+      const pf = focus.photoFinishVar;
+      pushBanner(
+        'photo_finish',
+        'PHOTO FINISH • OFFICIAL WINNER CONFIRMED',
+        `${resolveRacerDisplay(pf.winnerCode)} takes P1 by ${pf.formattedGap}!`,
+        4500,
+      );
     }
 
     // Yellow Flag + Emergency Marble
@@ -990,10 +1088,22 @@ export async function createLiveRaceEngine(
 
         const clockState = controller.getClockState();
         const phaseNow = clockState.phase;
-        if (phaseNow === 'RACING_10_LAPS' || phaseNow === 'QUALIFYING_SPRINT') {
+        if (phaseNow !== lastRecordedPhase) {
+          lastRecordedPhase = phaseNow;
+          lastRecordedSimTime = -999;
+        }
+        if (
+          phaseNow === 'RACING_10_LAPS' ||
+          phaseNow === 'QUALIFYING_SPRINT' ||
+          phaseNow === 'FINISHED' ||
+          phaseNow === 'RED_FLAGGED'
+        ) {
           const simTime =
             phaseNow === 'QUALIFYING_SPRINT' ? clockState.phaseClockSec : clockState.raceClockSec;
-          cameraManager.recordFrame(buildCurrentReplayFrame(simTime));
+          if (simTime - lastRecordedSimTime >= REPLAY_CAPTURE_INTERVAL_SEC - 1e-4) {
+            lastRecordedSimTime = simTime;
+            captureReplayFrameZeroGc(simTime);
+          }
         }
 
         const impacts = controller.consumeImpactEvents();
@@ -1032,7 +1142,6 @@ export async function createLiveRaceEngine(
       snapshot.fastestLapCode,
       snapshot.phase === 'RACING_10_LAPS' || snapshot.phase === 'QUALIFYING_SPRINT',
     );
-    processEventsAndBanners(snapshot, transforms, now);
 
     const focus = cameraManager.update({
       dt,
@@ -1040,6 +1149,8 @@ export async function createLiveRaceEngine(
       snapshot,
       transforms,
     });
+    latestFocus = focus;
+    processEventsAndBanners(snapshot, transforms, focus, now);
 
     cameraManager.render(
       renderer,
@@ -1076,15 +1187,40 @@ export async function createLiveRaceEngine(
       if (awaitingTransitionKey !== transitionKey) {
         awaitingTransitionKey = transitionKey;
         const guard = commentator
-          ? commentator.waitForSpeechFinishWithBuffer(2000, 7000)
+          ? commentator.waitForSpeechFinishWithBuffer(1200, 6000)
           : Promise.resolve();
         void guard
           .catch(() => undefined)
           .then(() => {
             if (disposed) return;
+            const isQualToGrid =
+              pendingTransition.from === 'QUALIFYING_SPRINT' &&
+              pendingTransition.to === 'GRID_READY' &&
+              typeof options.onStartingGridReady === 'function';
+            if (isQualToGrid) {
+              controller.setGridHold?.(true);
+            }
             controller.confirmPendingPhaseTransition();
             awaitingTransitionKey = null;
             hudDirty = true;
+            if (isQualToGrid) {
+              const snapNow = controller.getSnapshot();
+              const gridEntries = snapNow.qualifyingResults ?? [];
+              const poleCode = gridEntries[0]?.code ?? snapNow.qualifyingGrid[0] ?? null;
+              const p2Code = gridEntries[1]?.code ?? snapNow.qualifyingGrid[1] ?? null;
+              commentator?.enqueue({
+                text: `Starting grid is set! ${resolveRacerDisplay(poleCode)} claims Pole Position${p2Code ? ` ahead of ${resolveRacerDisplay(p2Code)} on the front row` : ''}.`,
+                priority: 1,
+                kind: 'starting_grid',
+                pov: 'trackside',
+                focusedRacerCode: poleCode,
+                speaker: 'alex',
+                emotion: 'excited',
+                ttlMs: 8000,
+                dedupeKey: 'phase:starting_grid_lineup',
+              });
+              options.onStartingGridReady?.(gridEntries);
+            }
           });
       }
     }
@@ -1138,6 +1274,24 @@ export async function createLiveRaceEngine(
     setLocalAiEnabled(enabled) {
       commentator?.setLocalAiEnabled(enabled);
       hudDirty = true;
+    },
+    proceedFromStartingGrid() {
+      controller.setGridHold?.(false);
+      hudDirty = true;
+    },
+    isPostRaceSequenceActive() {
+      const snapNow = controller.getSnapshot();
+      const varStageNow = latestFocus.photoFinishVar?.stage;
+      const waitingVar =
+        snapNow.phase === 'FINISHED' &&
+        Boolean(snapNow.photoFinish?.triggered) &&
+        varStageNow !== 'completed';
+      return Boolean(
+        latestFocus.photoFinishVar?.active ||
+          waitingVar ||
+          latestFocus.isReplayActive ||
+          latestFocus.isReplayPendingDelay,
+      );
     },
     waitForCurrentSpeechToFinish(maxWaitMs = 6000) {
       return commentator ? commentator.waitForCurrentSpeechToFinish(maxWaitMs) : Promise.resolve();

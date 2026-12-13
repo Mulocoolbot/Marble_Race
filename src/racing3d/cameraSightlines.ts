@@ -13,9 +13,47 @@ export interface CameraSightlineSegment {
   readonly to: Vec3Tuple;
 }
 
+export interface SideOnFinishCamPose {
+  readonly from: Vec3Tuple;
+  readonly to: Vec3Tuple;
+  readonly gatePosition: Vec3Tuple;
+  readonly fov: number;
+}
+
+/**
+ * Computes a strictly perpendicular side-on camera pose (`tangent` offset = 0)
+ * at the downhill finish line so P1/P2 photo-finish gaps are undistorted.
+ */
+export function computeSideOnFinishCamPose(sampled: SampledTrackData): SideOnFinishCamPose {
+  const finishGateSample = samplePointAtT(sampled, RACE_PACING_TUNING.downhillFinishGateT);
+  const sideDist = finishGateSample.width * 0.5 + 5.2;
+  const from: Vec3Tuple = [
+    finishGateSample.position[0] +
+      finishGateSample.right[0] * sideDist +
+      finishGateSample.up[0] * 2.15,
+    finishGateSample.position[1] +
+      finishGateSample.right[1] * sideDist +
+      finishGateSample.up[1] * 2.15,
+    finishGateSample.position[2] +
+      finishGateSample.right[2] * sideDist +
+      finishGateSample.up[2] * 2.15,
+  ];
+  const to: Vec3Tuple = [
+    finishGateSample.position[0] + finishGateSample.up[0] * 0.38,
+    finishGateSample.position[1] + finishGateSample.up[1] * 0.38,
+    finishGateSample.position[2] + finishGateSample.up[2] * 0.38,
+  ];
+  return {
+    from,
+    to,
+    gatePosition: finishGateSample.position,
+    fov: 40,
+  };
+}
+
 /**
  * Collects all broadcast camera sightlines (authored mounts, auto apex mounts,
- * and downhill finish cam) matching CameraManager placement.
+ * and side-on downhill finish cam) matching CameraManager placement.
  */
 export function collectCameraSightlineSegments(
   blueprint: TrackBlueprint,
@@ -49,38 +87,11 @@ export function collectCameraSightlineSegments(
     });
   }
 
-  const finishGateSample = samplePointAtT(sampled, RACE_PACING_TUNING.downhillFinishGateT);
-  const finishApproachSample = samplePointAtT(
-    sampled,
-    Math.max(0.5, RACE_PACING_TUNING.downhillFinishGateT - 0.08),
-  );
-  const finishSideOffset = finishGateSample.width * 0.42 + 1.5;
-  const finishFrom: Vec3Tuple = [
-    finishGateSample.position[0] +
-      finishGateSample.tangent[0] * 5.2 +
-      finishGateSample.right[0] * finishSideOffset +
-      finishGateSample.up[0] * 2.5,
-    finishGateSample.position[1] +
-      finishGateSample.tangent[1] * 5.2 +
-      finishGateSample.right[1] * finishSideOffset +
-      finishGateSample.up[1] * 2.5,
-    finishGateSample.position[2] +
-      finishGateSample.tangent[2] * 5.2 +
-      finishGateSample.right[2] * finishSideOffset +
-      finishGateSample.up[2] * 2.5,
-  ];
-  const rawLookX = finishGateSample.position[0] - finishGateSample.tangent[0] * 3.4 + finishGateSample.up[0] * 0.35;
-  const rawLookY = finishGateSample.position[1] - finishGateSample.tangent[1] * 3.4 + finishGateSample.up[1] * 0.35;
-  const rawLookZ = finishGateSample.position[2] - finishGateSample.tangent[2] * 3.4 + finishGateSample.up[2] * 0.35;
-  const finishTo: Vec3Tuple = [
-    rawLookX + (finishApproachSample.position[0] - rawLookX) * 0.25,
-    rawLookY + (finishApproachSample.position[1] + 0.3 - rawLookY) * 0.25,
-    rawLookZ + (finishApproachSample.position[2] - rawLookZ) * 0.25,
-  ];
+  const finishPose = computeSideOnFinishCamPose(sampled);
   segments.push({
     id: `${blueprint.id}-downhill-finish-cam`,
-    from: finishFrom,
-    to: finishTo,
+    from: finishPose.from,
+    to: finishPose.to,
   });
 
   return segments;

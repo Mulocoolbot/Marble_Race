@@ -32,6 +32,10 @@ const BANNER_STYLE_MAP: Readonly<
     badge: 'bg-[#F4F6FA] text-[#0A0C10]',
     accent: 'border-l-4 border-l-[#F4F6FA]',
   },
+  photo_finish: {
+    badge: 'bg-amber-400 text-[#0A0C10]',
+    accent: 'border-l-4 border-l-[#E10600]',
+  },
   red_flag: {
     badge: 'bg-[#E10600] text-white',
     accent: 'border-l-4 border-l-[#E10600]',
@@ -48,6 +52,8 @@ function BannerIcon({ kind }: { readonly kind: BroadcastBannerKind }) {
       return <Zap className="h-3.5 w-3.5" aria-hidden="true" />;
     case 'weather_alert':
       return <CloudLightning className="h-3.5 w-3.5" aria-hidden="true" />;
+    case 'photo_finish':
+      return <Trophy className="h-3.5 w-3.5" aria-hidden="true" />;
     case 'red_flag':
       return <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />;
     default:

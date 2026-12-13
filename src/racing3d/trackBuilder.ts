@@ -1030,11 +1030,11 @@ export function buildTrackVisuals(
   }
   const dfBannerGeo = regGeo(new THREE.BoxGeometry(downhillFinish.width + 0.8, 0.45, 0.32));
   const dfLeftPillar = new THREE.Mesh(pillarGeo, gantryMat);
-  dfLeftPillar.position.set(downhillFinish.width * 0.5 + 0.2, 1.35, 0);
+  dfLeftPillar.position.set(downhillFinish.width * 0.5 + 0.2, 1.35, 0.56);
   const dfRightPillar = new THREE.Mesh(pillarGeo, gantryMat);
-  dfRightPillar.position.set(-downhillFinish.width * 0.5 - 0.2, 1.35, 0);
+  dfRightPillar.position.set(-downhillFinish.width * 0.5 - 0.2, 1.35, 0.56);
   const dfTopBanner = new THREE.Mesh(dfBannerGeo, gantryMat);
-  dfTopBanner.position.set(0, 2.65, 0);
+  dfTopBanner.position.set(0, 2.65, 0.56);
   dfGroup.add(dfLeftPillar, dfRightPillar, dfTopBanner);
   group.add(dfGroup);
 

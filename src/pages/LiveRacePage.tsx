@@ -6,7 +6,9 @@ import {
 import { getAnthemEngine } from '../audio/anthemEngine';
 import { getAudioMasterBus } from '../audio/audioMasterBus';
 import type { NeuralTtsLoadProgress } from '../audio/neuralTtsEngine';
+import { LogoWipeTransition } from '../components/brand/LogoWipeTransition';
 import { BroadcastHud } from '../components/race/BroadcastHud';
+import { StartingGridLineupView } from '../components/race/StartingGridLineupView';
 import type { RaceExecutionRequest } from '../engine/raceAdapter';
 import { getVideoRecorder } from '../services/videoRecorder';
 import {
@@ -14,6 +16,8 @@ import {
   type LiveHudSnapshot,
   type LiveRaceEngine,
 } from '../racing3d/liveRaceEngine';
+import { RACE_PACING_TUNING } from '../racing3d/physicsTuning';
+import type { QualifyingEntrySnapshot } from '../racing3d/raceController';
 import { getTrackForRace } from '../racing3d/tracks';
 import { normalizeLiveWeather } from '../racing3d/weatherSystem';
 import { useAudioSettingsSlice, useGameStore } from '../store/useGameStore';
@@ -26,6 +30,8 @@ export interface LiveRacePageProps {
   readonly seasonStandings?: SeasonStandings;
   readonly existingTrackRecordMs?: number | null;
   readonly isSaving: boolean;
+  readonly postRaceCooldownMs?: number;
+  readonly startingGridHoldMs?: number;
   readonly onOpenSettings?: () => void;
   readonly onSubmitResult: (result: RaceResultInput) => void;
   readonly onCancel: () => void;
@@ -75,6 +81,8 @@ export default function LiveRacePage({
   seasonStandings,
   existingTrackRecordMs = null,
   isSaving,
+  postRaceCooldownMs = RACE_PACING_TUNING.postRaceCooldownSec * 1000,
+  startingGridHoldMs = 7500,
   onOpenSettings,
   onSubmitResult,
   onCancel,
@@ -83,6 +91,8 @@ export default function LiveRacePage({
   const engineRef = useRef<LiveRaceEngine | null>(null);
   const submittedRef = useRef(false);
   const submitTimerRef = useRef<number | null>(null);
+  const sequencePollRef = useRef<number | null>(null);
+  const startingGridOpenRef = useRef(false);
   const onSubmitResultRef = useRef(onSubmitResult);
   const { audioSettings, openSettingsModal } = useAudioSettingsSlice();
 
@@ -104,6 +114,12 @@ export default function LiveRacePage({
   const [engineError, setEngineError] = useState<string | null>(null);
   const [loadingProgress, setLoadingProgress] = useState<NeuralTtsLoadProgress | null>(null);
   const [hud, setHud] = useState<LiveHudSnapshot | null>(null);
+  const [startingGridEntries, setStartingGridEntries] = useState<
+    readonly QualifyingEntrySnapshot[] | null
+  >(null);
+  const [pageWipe, setPageWipe] = useState<{ readonly key: string; readonly label: string } | null>(
+    null,
+  );
 
   const ensureAudioUnlocked = useCallback(() => {
     const anthem = getAnthemEngine();
@@ -112,6 +128,17 @@ export default function LiveRacePage({
     }
     engineRef.current?.unlockAudio();
   }, []);
+
+  const handleContinueFromStartingGrid = useCallback(() => {
+    if (!startingGridOpenRef.current) return;
+    startingGridOpenRef.current = false;
+    setStartingGridEntries(null);
+    setPageWipe({
+      key: `lights-out-${request.race.id}`,
+      label: 'LIGHTS OUT — MAIN RACE',
+    });
+    engineRef.current?.proceedFromStartingGrid?.();
+  }, [request.race.id]);
 
   useEffect(() => {
     const container = viewportRef.current;
@@ -123,6 +150,43 @@ export default function LiveRacePage({
     setEngineStatus('loading');
     setEngineError(null);
     setLoadingProgress(null);
+    startingGridOpenRef.current = false;
+    setStartingGridEntries(null);
+    setPageWipe(null);
+
+    const clearCompletionTimers = () => {
+      if (submitTimerRef.current !== null) {
+        window.clearTimeout(submitTimerRef.current);
+        submitTimerRef.current = null;
+      }
+      if (sequencePollRef.current !== null) {
+        window.clearInterval(sequencePollRef.current);
+        sequencePollRef.current = null;
+      }
+    };
+
+    const waitForPostRaceSequences = (): Promise<void> =>
+      new Promise((resolve) => {
+        const engine = engineRef.current;
+        if (!engine?.isPostRaceSequenceActive?.()) {
+          resolve();
+          return;
+        }
+        const deadline = Date.now() + 12_000;
+        sequencePollRef.current = window.setInterval(() => {
+          if (
+            abortController.signal.aborted ||
+            !engineRef.current?.isPostRaceSequenceActive?.() ||
+            Date.now() >= deadline
+          ) {
+            if (sequencePollRef.current !== null) {
+              window.clearInterval(sequencePollRef.current);
+              sequencePollRef.current = null;
+            }
+            resolve();
+          }
+        }, 250);
+      });
 
     void createLiveRaceEngine({
       container,
@@ -151,26 +215,44 @@ export default function LiveRacePage({
           setHud(nextHud);
         }
       },
+      onStartingGridReady: (entries) => {
+        if (abortController.signal.aborted) return;
+        startingGridOpenRef.current = true;
+        setPageWipe({
+          key: `official-grid-${request.race.id}`,
+          label: 'OFFICIAL STARTING GRID',
+        });
+        setStartingGridEntries(entries);
+      },
       onRaceComplete: (result) => {
         if (abortController.signal.aborted || submittedRef.current) return;
         submittedRef.current = true;
-        void getVideoRecorder().handleRaceCompleted();
+        const safeCooldownMs = Math.max(0, postRaceCooldownMs);
         submitTimerRef.current = window.setTimeout(() => {
-          const engine = engineRef.current;
-          const guard = engine?.waitForSpeechFinishWithBuffer
-            ? engine.waitForSpeechFinishWithBuffer(2000, 7000)
-            : (engine?.waitForCurrentSpeechToFinish(7000) ?? Promise.resolve());
-          void guard
-            .catch(() => undefined)
-            .then(() => {
-              if (abortController.signal.aborted) return;
-              submitTimerRef.current = window.setTimeout(() => {
-                if (!abortController.signal.aborted) {
-                  onSubmitResultRef.current(result);
-                }
-              }, 350);
-            });
-        }, 350);
+          if (abortController.signal.aborted) return;
+          void waitForPostRaceSequences().then(() => {
+            if (abortController.signal.aborted) return;
+            const engine = engineRef.current;
+            const guard = engine?.waitForSpeechFinishWithBuffer
+              ? engine.waitForSpeechFinishWithBuffer(1200, 6000)
+              : (engine?.waitForCurrentSpeechToFinish(6000) ?? Promise.resolve());
+            void guard
+              .catch(() => undefined)
+              .then(() => {
+                if (abortController.signal.aborted) return;
+                void getVideoRecorder().handleRaceCompleted();
+                setPageWipe({
+                  key: `post-race-finish-${request.race.id}`,
+                  label: 'OFFICIAL RACE CLASSIFICATION',
+                });
+                submitTimerRef.current = window.setTimeout(() => {
+                  if (!abortController.signal.aborted) {
+                    onSubmitResultRef.current(result);
+                  }
+                }, 420);
+              });
+          });
+        }, safeCooldownMs);
       },
       onError: (msg) => {
         if (!abortController.signal.aborted) {
@@ -204,10 +286,7 @@ export default function LiveRacePage({
     };
     const handlePageHide = () => {
       abortController.abort();
-      if (submitTimerRef.current !== null) {
-        window.clearTimeout(submitTimerRef.current);
-        submitTimerRef.current = null;
-      }
+      clearCompletionTimers();
       cancelGlobalSpeechSynthesis();
       getVideoRecorder().abortAndReleaseStreams();
       engineRef.current?.dispose();
@@ -229,10 +308,7 @@ export default function LiveRacePage({
       window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('beforeunload', handlePageHide);
       resizeObserver?.disconnect();
-      if (submitTimerRef.current !== null) {
-        window.clearTimeout(submitTimerRef.current);
-        submitTimerRef.current = null;
-      }
+      clearCompletionTimers();
       const recorder = getVideoRecorder();
       const recState = recorder.getState();
       if (recState.mode === 'race_canvas') {
@@ -246,7 +322,7 @@ export default function LiveRacePage({
       engineRef.current = null;
       cancelGlobalSpeechSynthesis();
     };
-  }, [existingTrackRecordMs, liveWeather, request, seasonStatsByCode, track]);
+  }, [existingTrackRecordMs, liveWeather, postRaceCooldownMs, request, seasonStatsByCode, track]);
 
   useEffect(() => {
     const masterBus = getAudioMasterBus();
@@ -291,6 +367,29 @@ export default function LiveRacePage({
       onKeyDown={ensureAudioUnlocked}
       className="fixed inset-0 z-30 h-screen w-screen overflow-hidden bg-[#0A0C10]"
     >
+      {pageWipe && (
+        <LogoWipeTransition
+          triggerKey={pageWipe.key}
+          triggerOnMount
+          label={pageWipe.label}
+          durationMs={640}
+          scope="container"
+        />
+      )}
+
+      {startingGridEntries !== null && (
+        <StartingGridLineupView
+          entries={startingGridEntries}
+          track={track}
+          totalLaps={request.totalLaps ?? 10}
+          racerRoster={request.racerRoster}
+          commentary={hud?.commentary ?? null}
+          muted={hud?.audio.muted ?? false}
+          autoAdvanceMs={startingGridHoldMs}
+          onContinueToMainRace={handleContinueFromStartingGrid}
+        />
+      )}
+
       <BroadcastHud
         viewportRef={viewportRef}
         engineStatus={engineStatus}

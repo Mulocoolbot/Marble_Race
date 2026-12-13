@@ -49,7 +49,9 @@ export type CommentaryEventKind =
   | 'camera_racer_focus'
   | 'camera_incident_replay'
   | 'camera_sector_battle'
-  | 'camera_pov_flavor';
+  | 'camera_pov_flavor'
+  | 'starting_grid'
+  | 'photo_finish';
 
 export type CommentatorSpeakerId = 'alex' | 'elena';
 
@@ -293,6 +295,8 @@ const KIND_COOLDOWN_MS: Readonly<Record<CommentaryEventKind, number>> = {
   camera_incident_replay: 5500,
   camera_sector_battle: 4500,
   camera_pov_flavor: 2400,
+  starting_grid: 0,
+  photo_finish: 0,
 };
 
 const RACER_P3_COOLDOWN_MS = 3000;
@@ -332,6 +336,8 @@ export function resolveDefaultSpeakerForKind(kind: CommentaryEventKind): Comment
     case 'charge_from_back':
     case 'camera_sector_battle':
     case 'camera_pov_flavor':
+    case 'starting_grid':
+    case 'photo_finish':
       return 'alex';
   }
 }
@@ -343,6 +349,7 @@ export function resolveDefaultEmotionForKind(kind: CommentaryEventKind): Comment
     case 'final_lap_countdown':
     case 'race_winner':
     case 'track_record_broken':
+    case 'photo_finish':
       return 'explosive';
     case 'red_flag':
     case 'yellow_flag_emergency':
@@ -358,6 +365,7 @@ export function resolveDefaultEmotionForKind(kind: CommentaryEventKind): Comment
     case 'duo_banter':
     case 'podium_battle':
     case 'charge_from_back':
+    case 'starting_grid':
       return 'excited';
     case 'intro_weather_analysis':
     case 'weather_strategy':

@@ -1,19 +1,28 @@
 // @vitest-environment node
+import RAPIER from '@dimforge/rapier3d-compat';
 import { describe, expect, it } from 'vitest';
 import {
   createCameraDirector,
   DEFAULT_CAMERA_DIRECTOR_CONFIG,
   findTop5TightDuel,
   getBroadcastPovBadge,
+  INCIDENT_REPLAY_DELAY_MS,
   MIN_CAMERA_DWELL_MS,
+  QUALIFYING_PIP_DURATION_MS,
   type CameraDirectorInput,
 } from '../cameraDirector';
 import { createCameraManager } from '../cameraManager';
-import { CAMERA_DIRECTOR_TUNING } from '../physicsTuning';
-import type { MarbleLeaderboardEntry, RaceTelemetrySnapshot } from '../raceController';
+import { computeSideOnFinishCamPose } from '../cameraSightlines';
+import { CAMERA_DIRECTOR_TUNING, RACE_PACING_TUNING } from '../physicsTuning';
+import {
+  createRaceSimulationController,
+  type MarbleLeaderboardEntry,
+  type RaceTelemetrySnapshot,
+} from '../raceController';
 import type { ReplayFrame } from '../replayBuffer';
-import { sampleTrackBlueprint } from '../trackSpline';
+import { samplePointAtT, sampleTrackBlueprint } from '../trackSpline';
 import { getTrackForRound } from '../tracks';
+import { PHYSICS_DT } from '../trackTypes';
 
 function makeEntry(
   code: string,
@@ -207,26 +216,34 @@ describe('Sprint 11 — AI Broadcast Camera Director', () => {
     const director = createCameraDirector();
     director.evaluate(makeInput({ nowSec: 20, raceClockSec: 15 }));
 
-    // Urgent Yellow Flag incident immediately overrides 5.5s dwell
-    const incidentDecision = director.evaluate(
-      makeInput({
-        nowSec: 21,
-        raceClockSec: 16,
-        hasPendingIncident: true,
-        replayAvailable: true,
-        activeIncident: {
-          kind: 'yellow_flag',
-          primaryCode: 'BRA',
-          secondaryCodes: [],
-          position: [1, 2, 3],
-          lap: 3,
-          startedAtSec: 16,
-        },
-      }),
-    );
+    // Urgent Yellow Flag incident holds live for 5-10s reaction delay, then overrides dwell with -10s replay
+    const incidentInput = makeInput({
+      nowSec: 21,
+      raceClockSec: 16,
+      hasPendingIncident: true,
+      replayAvailable: true,
+      activeIncident: {
+        kind: 'yellow_flag',
+        primaryCode: 'BRA',
+        secondaryCodes: [],
+        position: [1, 2, 3],
+        lap: 3,
+        startedAtSec: 16,
+      },
+    });
+    const pendingDecision = director.evaluate(incidentInput);
+    expect(pendingDecision.shouldTriggerReplay).toBe(false);
+    expect(pendingDecision.isReplayPendingDelay).toBe(true);
+
+    const incidentDecision = director.evaluate({
+      ...incidentInput,
+      nowSec: 21 + INCIDENT_REPLAY_DELAY_MS / 1000 + 0.1,
+      raceClockSec: 16 + INCIDENT_REPLAY_DELAY_MS / 1000 + 0.1,
+    });
     expect(incidentDecision.pov).toBe('incident_replay');
     expect(incidentDecision.broadcastBadge).toBe('REPLAY');
     expect(incidentDecision.shouldTriggerReplay).toBe(true);
+    expect(incidentDecision.replaySeekOffsetSec).toBe(-10);
     expect(incidentDecision.targetRacerCode).toBe('BRA');
 
     // Final Lap mid-circuit -> Follow Leader, then approaching finish line -> immediately preempts to steady FINISH_CAM
@@ -484,76 +501,84 @@ describe('Sprint 11 — AI Broadcast Camera Director', () => {
     );
     expect(stuckDnfDecision.shouldTriggerReplay).toBe(false);
 
-    // Out-of-Bounds DNF DOES trigger Incident Replay
-    const oobDecision = director.evaluate(
-      makeInput({
-        nowSec: 24,
-        raceClockSec: 19,
-        hasPendingIncident: true,
-        replayAvailable: true,
-        activeIncident: {
-          kind: 'dnf_oob',
-          primaryCode: 'BRA',
-          secondaryCodes: [],
-          position: [0, -12, 0],
-          lap: 3,
-          startedAtSec: 19,
-        },
-      }),
-    );
+    // Out-of-Bounds DNF DOES trigger Incident Replay after 5-10s live reaction delay
+    const oobInput = makeInput({
+      nowSec: 24,
+      raceClockSec: 19,
+      hasPendingIncident: true,
+      replayAvailable: true,
+      activeIncident: {
+        kind: 'dnf_oob',
+        primaryCode: 'BRA',
+        secondaryCodes: [],
+        position: [0, -12, 0],
+        lap: 3,
+        startedAtSec: 19,
+      },
+    });
+    expect(director.evaluate(oobInput).isReplayPendingDelay).toBe(true);
+    const oobDecision = director.evaluate({
+      ...oobInput,
+      nowSec: 30.6,
+      raceClockSec: 25.6,
+    });
     expect(oobDecision.shouldTriggerReplay).toBe(true);
     expect(oobDecision.pov).toBe('incident_replay');
+    expect(oobDecision.replaySeekOffsetSec).toBe(-10);
   });
 
-  it('enforces 25-30s Global Replay Cooldown after replay ends, allows Red Flag bypass, and disables replay on Lap 10', () => {
+  it('enforces 25-30s Global Replay Cooldown after replay ends, allows Red Flag bypass after 5-10s delay, and disables replay on Lap 10', () => {
     expect(DEFAULT_CAMERA_DIRECTOR_CONFIG.incidentReplayCooldownSec).toBeGreaterThanOrEqual(25);
     expect(DEFAULT_CAMERA_DIRECTOR_CONFIG.incidentReplayCooldownSec).toBeLessThanOrEqual(30);
-    expect(CAMERA_DIRECTOR_TUNING.incidentReplayDurationSec).toBeGreaterThanOrEqual(3.5);
-    expect(CAMERA_DIRECTOR_TUNING.incidentReplayDurationSec).toBeLessThanOrEqual(4.0);
+    expect(CAMERA_DIRECTOR_TUNING.incidentReplayDelayMs).toBeGreaterThanOrEqual(5000);
+    expect(CAMERA_DIRECTOR_TUNING.incidentReplayDelayMs).toBeLessThanOrEqual(10000);
+    expect(CAMERA_DIRECTOR_TUNING.incidentReplayPreRollSec).toBe(10.0);
+    expect(CAMERA_DIRECTOR_TUNING.incidentReplayDurationSec).toBeGreaterThanOrEqual(8.0);
+    expect(CAMERA_DIRECTOR_TUNING.incidentReplayDurationSec).toBeLessThanOrEqual(14.0);
 
     const director = createCameraDirector();
     director.evaluate(makeInput({ nowSec: 20, raceClockSec: 15 }));
 
-    // Trigger first Yellow Flag replay at t=21
-    const first = director.evaluate(
-      makeInput({
-        nowSec: 21,
-        raceClockSec: 16,
-        hasPendingIncident: true,
-        replayAvailable: true,
-        activeIncident: {
-          kind: 'yellow_flag',
-          primaryCode: 'BRA',
-          secondaryCodes: [],
-          position: [1, 2, 3],
-          lap: 3,
-          startedAtSec: 16,
-        },
-      }),
-    );
+    // Trigger first Yellow Flag at t=21, wait 6.6s delay -> triggers at t=27.6
+    const yfInput = makeInput({
+      nowSec: 21,
+      raceClockSec: 16,
+      hasPendingIncident: true,
+      replayAvailable: true,
+      activeIncident: {
+        kind: 'yellow_flag',
+        primaryCode: 'BRA',
+        secondaryCodes: [],
+        position: [1, 2, 3],
+        lap: 3,
+        startedAtSec: 16,
+      },
+    });
+    expect(director.evaluate(yfInput).isReplayPendingDelay).toBe(true);
+    const first = director.evaluate({ ...yfInput, nowSec: 27.6, raceClockSec: 22.6 });
     expect(first.shouldTriggerReplay).toBe(true);
 
-    // Replay plays and ends at t=24.8 -> cooldown starts AFTER replay ends (+28s -> until 52.8)
+    // Replay plays and ends at t=37.0 -> cooldown starts AFTER replay ends (+28s -> until 65.0)
     director.evaluate(
       makeInput({
-        nowSec: 23,
-        raceClockSec: 18,
+        nowSec: 32,
+        raceClockSec: 27,
         isReplayActive: true,
       }),
     );
     director.evaluate(
       makeInput({
-        nowSec: 24.8,
-        raceClockSec: 19.8,
+        nowSec: 37.0,
+        raceClockSec: 32.0,
         isReplayActive: false,
       }),
     );
 
-    // At t=40 (15.2s after replay finished < 28s cooldown) -> second DNF OOB replay is BLOCKED
+    // At t=48 (< 65.0 cooldown) -> second DNF OOB replay is BLOCKED even after 6.5s
     const blocked = director.evaluate(
       makeInput({
-        nowSec: 40,
-        raceClockSec: 35,
+        nowSec: 48,
+        raceClockSec: 43,
         hasPendingIncident: true,
         replayAvailable: true,
         activeIncident: {
@@ -569,25 +594,29 @@ describe('Sprint 11 — AI Broadcast Camera Director', () => {
     expect(blocked.shouldTriggerReplay).toBe(false);
     expect(blocked.pov).not.toBe('incident_replay');
 
-    // Red Flag bypasses active cooldown
-    const redFlagBypass = director.evaluate(
-      makeInput({
-        nowSec: 42,
-        raceClockSec: 37,
-        phase: 'RED_FLAGGED',
-        flagStatus: 'RED',
-        hasPendingIncident: true,
-        replayAvailable: true,
-        activeIncident: {
-          kind: 'red_flag',
-          primaryCode: 'IDN',
-          secondaryCodes: [],
-          position: [2, 3, 4],
-          lap: 5,
-          startedAtSec: 37,
-        },
-      }),
-    );
+    // Red Flag bypasses active cooldown after its 6.5s live delay
+    const rfInput = makeInput({
+      nowSec: 49,
+      raceClockSec: 44,
+      phase: 'RED_FLAGGED',
+      flagStatus: 'RED',
+      hasPendingIncident: true,
+      replayAvailable: true,
+      activeIncident: {
+        kind: 'red_flag',
+        primaryCode: 'IDN',
+        secondaryCodes: [],
+        position: [2, 3, 4],
+        lap: 5,
+        startedAtSec: 44,
+      },
+    });
+    expect(director.evaluate(rfInput).isReplayPendingDelay).toBe(true);
+    const redFlagBypass = director.evaluate({
+      ...rfInput,
+      nowSec: 55.6,
+      raceClockSec: 50.6,
+    });
     expect(redFlagBypass.shouldTriggerReplay).toBe(true);
     expect(redFlagBypass.pov).toBe('incident_replay');
 
@@ -609,7 +638,7 @@ describe('Sprint 11 — AI Broadcast Camera Director', () => {
           secondaryCodes: [],
           position: [1, 2, 3],
           lap: 10,
-          startedAtSec: 90,
+          startedAtSec: 80,
         },
       }),
     );
@@ -618,7 +647,7 @@ describe('Sprint 11 — AI Broadcast Camera Director', () => {
     expect(lap10Blocked.reason).toBe('final_lap_lock');
   });
 
-  it('caps CameraManager incident replay duration to 3.5-4.0s and drops normal collisions', () => {
+  it('delays CameraManager incident replay by 5-10s, seeks -10s pre-incident, and drops normal collisions', () => {
     const track = getTrackForRound(1);
     const sampled = sampleTrackBlueprint(track);
     const camMgr = createCameraManager({
@@ -633,8 +662,8 @@ describe('Sprint 11 — AI Broadcast Camera Director', () => {
     const baseSnap: RaceTelemetrySnapshot = {
       phase: 'RACING_10_LAPS',
       flagStatus: 'GREEN',
-      raceClockSec: 15,
-      phaseClockSec: 15,
+      raceClockSec: 26.5,
+      phaseClockSec: 26.5,
       countdownSec: 0,
       totalLaps: 10,
       leaderCompletedLaps: 2,
@@ -669,9 +698,11 @@ describe('Sprint 11 — AI Broadcast Camera Director', () => {
     };
 
     const pos = sampled.samples[20]!.position;
-    for (let i = 0; i < 120; i += 1) {
+    // Record 25s @ 30Hz (750 frames from 2.0s to 27.0s)
+    for (let i = 0; i < 750; i += 1) {
+      const simTimeSec = 2 + i / 30;
       const frame: ReplayFrame = {
-        simTimeSec: 10 + i * 0.05,
+        simTimeSec,
         marbles: {
           IDN: { position: pos, quaternion: [0, 0, 0, 1], visible: true, speed: 12 },
           JPN: { position: pos, quaternion: [0, 0, 0, 1], visible: true, speed: 12 },
@@ -701,44 +732,337 @@ describe('Sprint 11 — AI Broadcast Camera Director', () => {
       secondaryCodes: ['JPN'],
       position: pos,
       lap: 3,
-      startedAtSec: 15,
+      startedAtSec: 20,
     });
     const afterCollision = camMgr.update({
       dt: 0.1,
       wallNowMs: 1000,
-      snapshot: baseSnap,
+      snapshot: { ...baseSnap, raceClockSec: 20 },
       transforms,
     });
     expect(afterCollision.isReplayActive).toBe(false);
 
-    // DNF OOB starts concise 3.75s replay
+    // DNF OOB at t=20.0 holds live reaction for 5-10s before seeking -10s (to t=10.0s)
     camMgr.notifyIncident({
       kind: 'dnf_oob',
       primaryCode: 'JPN',
       secondaryCodes: [],
       position: pos,
       lap: 3,
-      startedAtSec: 15.5,
+      startedAtSec: 20.0,
     });
+    const waitingLive = camMgr.update({
+      dt: 0.1,
+      wallNowMs: 2000,
+      snapshot: { ...baseSnap, raceClockSec: 20.0 },
+      transforms,
+    });
+    expect(waitingLive.isReplayActive).toBe(false);
+    expect(waitingLive.isReplayPendingDelay).toBe(true);
+
+    // Advance 6.6s -> replay launches starting at -10s before incident (10.0s) with Live PiP
     const replayStart = camMgr.update({
       dt: 0.1,
-      wallNowMs: 1100,
-      snapshot: baseSnap,
+      wallNowMs: 8600,
+      snapshot: { ...baseSnap, raceClockSec: 26.6 },
       transforms,
     });
     expect(replayStart.isReplayActive).toBe(true);
+    expect(replayStart.pipVisible).toBe(true);
+    expect(replayStart.replayStartSimTimeSec).toBeCloseTo(10.0, 1);
 
-    // Advance 3.8s -> replay must have ended within 3.5-4.0s
-    let wallMs = 1100;
-    for (let step = 0; step < 38; step += 1) {
+    // Advance past replay cap -> replay finishes cleanly
+    let wallMs = 8600;
+    for (let step = 0; step < 110; step += 1) {
       wallMs += 100;
       camMgr.update({
         dt: 0.1,
         wallNowMs: wallMs,
-        snapshot: baseSnap,
+        snapshot: { ...baseSnap, raceClockSec: 26.6 + step * 0.1 },
         transforms,
       });
     }
     expect(camMgr.getFocusContext().isReplayActive).toBe(false);
+  });
+
+  it('Sprint 24: triggers 5-second Qualifying Launch Cam PiP on marbles #2, #3, #4+ and resets timer on subsequent launches', () => {
+    expect(QUALIFYING_PIP_DURATION_MS).toBe(5000);
+    const director = createCameraDirector();
+
+    // 1st marble launches solo -> no PiP
+    const q1 = director.evaluate(
+      makeInput({
+        nowSec: 10.0,
+        phase: 'QUALIFYING_SPRINT',
+        raceClockSec: 0,
+        phaseClockSec: 0.5,
+        qualifyingActiveRunnerCodes: ['IDN'],
+        qualifyingLatestLaunchCode: 'IDN',
+        qualifyingLaunchIndex: 0,
+      }),
+    );
+    expect(q1.pov).toBe('follow_leader');
+    expect(q1.targetRacerCode).toBe('IDN');
+    expect(q1.pipActive).toBe(false);
+
+    // 2nd marble JPN launches while IDN is still on track -> 5000ms PiP on JPN, main cam stays on IDN
+    const q2 = director.evaluate(
+      makeInput({
+        nowSec: 14.0,
+        phase: 'QUALIFYING_SPRINT',
+        raceClockSec: 0,
+        phaseClockSec: 4.5,
+        qualifyingActiveRunnerCodes: ['IDN', 'JPN'],
+        qualifyingLatestLaunchCode: 'JPN',
+        qualifyingLaunchIndex: 1,
+      }),
+    );
+    expect(q2.targetRacerCode).toBe('IDN');
+    expect(q2.pipActive).toBe(true);
+    expect(q2.pipMode).toBe('qualifying_launch');
+    expect(q2.pipTargetRacerCode).toBe('JPN');
+    expect(q2.pipRemainingMs).toBe(5000);
+
+    // At +2.5s -> PiP still active on JPN with 2500ms left
+    const q2Mid = director.evaluate(
+      makeInput({
+        nowSec: 16.5,
+        phase: 'QUALIFYING_SPRINT',
+        raceClockSec: 0,
+        phaseClockSec: 7.0,
+        qualifyingActiveRunnerCodes: ['IDN', 'JPN'],
+        qualifyingLatestLaunchCode: 'JPN',
+        qualifyingLaunchIndex: 1,
+      }),
+    );
+    expect(q2Mid.pipActive).toBe(true);
+    expect(q2Mid.pipTargetRacerCode).toBe('JPN');
+    expect(q2Mid.pipRemainingMs).toBe(2500);
+
+    // At +2.5s, 3rd marble BRA launches while JPN PiP is still active -> updates PiP to BRA and resets 5000ms timer!
+    const q3 = director.evaluate(
+      makeInput({
+        nowSec: 17.0,
+        phase: 'QUALIFYING_SPRINT',
+        raceClockSec: 0,
+        phaseClockSec: 7.5,
+        qualifyingActiveRunnerCodes: ['JPN', 'BRA'],
+        qualifyingLatestLaunchCode: 'BRA',
+        qualifyingLaunchIndex: 2,
+      }),
+    );
+    expect(q3.targetRacerCode).toBe('JPN');
+    expect(q3.pipActive).toBe(true);
+    expect(q3.pipTargetRacerCode).toBe('BRA');
+    expect(q3.pipRemainingMs).toBe(5000);
+
+    // At +5.0s after BRA launch (nowSec=22.0) -> PiP smoothly closes
+    const q3Expired = director.evaluate(
+      makeInput({
+        nowSec: 22.0,
+        phase: 'QUALIFYING_SPRINT',
+        raceClockSec: 0,
+        phaseClockSec: 12.5,
+        qualifyingActiveRunnerCodes: ['JPN', 'BRA'],
+        qualifyingLatestLaunchCode: 'BRA',
+        qualifyingLaunchIndex: 2,
+      }),
+    );
+    expect(q3Expired.pipActive).toBe(false);
+    expect(q3Expired.pipMode).toBe('none');
+  });
+
+  it('Sprint 24: positions FINISH_CAM side-on perpendicular (90deg) and runs 0.2x Photo-Finish VAR freeze-frame (< 0.050s)', () => {
+    const track = getTrackForRound(1);
+    const sampled = sampleTrackBlueprint(track);
+    const finishPose = computeSideOnFinishCamPose(sampled);
+    const dfSample = samplePointAtT(sampled, RACE_PACING_TUNING.downhillFinishGateT);
+
+    // Verify perpendicularity: dot((to - from), finishLineTangent) === 0
+    const dx = finishPose.to[0] - finishPose.from[0];
+    const dy = finishPose.to[1] - finishPose.from[1];
+    const dz = finishPose.to[2] - finishPose.from[2];
+    const dotTangent =
+      dx * dfSample.tangent[0] + dy * dfSample.tangent[1] + dz * dfSample.tangent[2];
+    expect(Math.abs(dotTangent)).toBeLessThan(1e-5);
+
+    const camMgr = createCameraManager({
+      blueprint: track,
+      sampled,
+      width: 1280,
+      height: 720,
+      enableAutoDirector: true,
+    });
+
+    const posA = sampled.samples[sampled.samples.length - 4]!.position;
+    for (let i = 0; i < 60; i += 1) {
+      camMgr.recordFrame({
+        simTimeSec: 40 + i / 30,
+        marbles: {
+          IDN: { position: posA, quaternion: [0, 0, 0, 1], visible: true, speed: 15 },
+          JPN: { position: posA, quaternion: [0, 0, 0, 1], visible: true, speed: 14.9 },
+        },
+        emergency: { active: false, position: null, quaternion: null },
+        startGate: { position: [0, 0, 0], quaternion: [0, 0, 0, 1] },
+      });
+    }
+
+    const started = camMgr.triggerPhotoFinishVar?.({
+      triggered: true,
+      winnerCode: 'IDN',
+      runnerUpCode: 'JPN',
+      winnerFinishTimeSec: 41.2,
+      runnerUpFinishTimeSec: 41.208,
+      gapSec: 0.008,
+      gapMs: 8,
+      formattedGap: '+0.008s',
+    });
+    expect(started).toBe(true);
+
+    const finishedSnap: RaceTelemetrySnapshot = {
+      phase: 'FINISHED',
+      flagStatus: 'CHEQUERED',
+      raceClockSec: 41.5,
+      phaseClockSec: 0.5,
+      countdownSec: 0,
+      totalLaps: 10,
+      leaderCompletedLaps: 10,
+      loopLengthM: 180,
+      weatherState: {
+        weather: 'clear',
+        trackFriction: 0.018,
+        windAccelX: 0,
+        windAccelZ: 0,
+        gustIntensity: 0,
+        stormSeverity: 0,
+        extremeStormDurationSec: 0,
+        shouldTriggerRedFlag: false,
+      },
+      conveyorStopped: true,
+      startGateOpen: true,
+      qualifyingGrid: ['IDN', 'JPN'],
+      leaderboard: [makeEntry('IDN', 1, 0), makeEntry('JPN', 2, 0.008)],
+      fastestLapCode: 'IDN',
+      fastestLapMs: 14000,
+      emergencyMarble: {
+        active: false,
+        targetCode: null,
+        position: null,
+        quaternion: null,
+        respawnCount: 0,
+      },
+      redFlagReason: null,
+      activeStuckCodes: [],
+      result: null,
+      calculatedPoints: null,
+    };
+
+    const slowMoCtx = camMgr.update({
+      dt: 0.1,
+      wallNowMs: 5000,
+      snapshot: finishedSnap,
+      transforms: [
+        {
+          code: 'IDN',
+          position: posA,
+          quaternion: [0, 0, 0, 1],
+          velocity: [0, 0, 14],
+          sampleT: 0.96,
+          status: 'finished',
+          isStuck: false,
+        },
+      ],
+    });
+    expect(slowMoCtx.photoFinishVar?.active).toBe(true);
+    expect(slowMoCtx.photoFinishVar?.stage).toBe('slow_mo');
+    expect(slowMoCtx.photoFinishVar?.playbackSpeed).toBe(0.2);
+
+    // Advance 3.0s at 0.2x across 0.6s pre-roll -> reaches freeze_frame at winner crossing
+    let wall = 5000;
+    for (let s = 0; s < 32; s += 1) {
+      wall += 100;
+      camMgr.update({
+        dt: 0.1,
+        wallNowMs: wall,
+        snapshot: { ...finishedSnap, phaseClockSec: 0.5 + s * 0.1 },
+        transforms: [],
+      });
+    }
+    const freezeCtx = camMgr.getFocusContext();
+    expect(freezeCtx.photoFinishVar?.stage).toBe('freeze_frame');
+    expect(freezeCtx.photoFinishVar?.freezeFrame).toBe(true);
+    expect(freezeCtx.photoFinishVar?.laserScreenXPercent).toBeGreaterThanOrEqual(15);
+    expect(freezeCtx.photoFinishVar?.laserScreenXPercent).toBeLessThanOrEqual(85);
+
+    // Advance 2.5s -> winner_confirmed
+    for (let s = 0; s < 25; s += 1) {
+      wall += 100;
+      camMgr.update({
+        dt: 0.1,
+        wallNowMs: wall,
+        snapshot: { ...finishedSnap, phaseClockSec: 3.7 + s * 0.1 },
+        transforms: [],
+      });
+    }
+    expect(camMgr.getFocusContext().photoFinishVar?.stage).toBe('winner_confirmed');
+  });
+
+  it('Sprint 24: enforces 5-7s (6.0s) post-qualifying cool-down buffer before raising GRID_READY transition', async () => {
+    await RAPIER.init();
+    const track = getTrackForRound(1);
+    const ctrl = createRaceSimulationController(RAPIER, {
+      blueprint: track,
+      participantCodes: ['IDN', 'JPN'],
+      deferPhaseTransitions: true,
+      seed: 'sprint24-qual-cooldown',
+    });
+
+    try {
+      ctrl.startQualifying();
+      for (let i = 0; i < 18; i += 1) ctrl.step(PHYSICS_DT);
+
+      const gates = [
+        ctrl.sampled.startFinishGate,
+        ...ctrl.sampled.checkpoints,
+        ctrl.getDownhillFinishGate(),
+      ];
+      for (const code of ctrl.getSnapshot().qualifyingGrid) {
+        for (const gate of gates) {
+          ctrl.forcePositionForTest?.(
+            code,
+            [
+              gate.position[0] - gate.tangent[0] * 0.35,
+              gate.position[1] + 0.25,
+              gate.position[2] - gate.tangent[2] * 0.35,
+            ],
+            [gate.tangent[0] * 18, gate.tangent[1] * 18, gate.tangent[2] * 18],
+          );
+          for (let s = 0; s < 7; s += 1) ctrl.step(PHYSICS_DT);
+        }
+      }
+
+      // Immediately after all runners finish -> QUALIFYING_SPRINT holds in cool-down (no premature transition)
+      const cooldownStartSnap = ctrl.getSnapshot();
+      expect(cooldownStartSnap.phase).toBe('QUALIFYING_SPRINT');
+      expect(cooldownStartSnap.isCooldownActive).toBe(true);
+      expect(cooldownStartSnap.cooldownRemainingSec).toBeGreaterThanOrEqual(5.0);
+      expect(cooldownStartSnap.cooldownRemainingSec).toBeLessThanOrEqual(7.0);
+      expect(ctrl.getPendingPhaseTransition()).toBeNull();
+      expect(cooldownStartSnap.qualifyingResults?.length).toBe(2);
+
+      // Step 3.0s -> still in cool-down
+      for (let i = 0; i < 180; i += 1) ctrl.step(PHYSICS_DT);
+      expect(ctrl.getSnapshot().isCooldownActive).toBe(true);
+      expect(ctrl.getPendingPhaseTransition()).toBeNull();
+
+      // Step past 6.0s -> pendingTransition QUALIFYING_SPRINT -> GRID_READY is raised
+      for (let i = 0; i < 190; i += 1) ctrl.step(PHYSICS_DT);
+      expect(ctrl.getPendingPhaseTransition()).toEqual({
+        from: 'QUALIFYING_SPRINT',
+        to: 'GRID_READY',
+      });
+    } finally {
+      ctrl.dispose();
+    }
   });
 });

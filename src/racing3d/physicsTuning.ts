@@ -175,14 +175,34 @@ export const CAMERA_DIRECTOR_TUNING = Object.freeze({
   cutawayIntervalSec: 14.0,
   /** Hold duration (seconds) for grandstand/drone cutaway shots. */
   cutawayHoldSec: 5.8,
+  /** Duration (milliseconds) for Qualifying Launch Cam PiP on marbles #2..#22. */
+  qualifyingLaunchPipDurationMs: 5000,
+  /** Delay (milliseconds) after an incident before launching replay so viewers see live reaction. */
+  incidentReplayDelayMs: 6500,
+  /** Delay (seconds) after an incident before launching replay (within 5-10s window). */
+  incidentReplayDelaySec: 6.5,
+  /** Pre-incident seek offset (seconds) before incident timestamp when replay starts. */
+  incidentReplayPreRollSec: 10.0,
+  /** Post-incident tail (seconds) after incident timestamp so climax finishes cleanly. */
+  incidentReplayPostRollSec: 1.4,
   /** Cooldown (seconds) between automatic incident replay interruptions (28s strict). */
   incidentReplayCooldownSec: 28.0,
   /** Cooldown (seconds) for direct CameraManager auto-replay fallback (28s strict). */
   autoReplayCooldownSec: 28.0,
-  /** Wall-clock duration (seconds) for concise incident replay clips (3.5-4.0s). */
-  incidentReplayDurationSec: 3.75,
-  /** Playback speed multiplier during Instant Replay. */
+  /** Wall-clock cap (seconds) for -10s pre-incident replay playback. */
+  incidentReplayDurationSec: 10.5,
+  /** Playback speed multiplier during Instant Replay climax. */
   replayPlaybackSpeed: 0.6,
+  /** P1-P2 finish gap threshold (seconds) triggering Photo-Finish VAR (< 0.050s). */
+  photoFinishThresholdSec: 0.05,
+  /** Slow-motion playback speed multiplier during Photo-Finish VAR review. */
+  photoFinishSlowMoSpeed: 0.2,
+  /** Pre-finish sim-time window (seconds) played at 0.2x slow-mo during Photo-Finish VAR. */
+  photoFinishPreRollSec: 0.6,
+  /** Freeze-frame hold duration (seconds) at exact winning finish crossing with laser line. */
+  photoFinishFreezeDurationSec: 2.4,
+  /** Winner confirmation hold duration (seconds) before returning to live cool-down camera. */
+  photoFinishConfirmDurationSec: 2.0,
   /** Minimum dwell time (seconds) on a trackside camera mount before switching. */
   tracksideMinDwellSec: 5.5,
   /** Minimum dwell time (seconds) on a grandstand spectator bay before switching. */
@@ -249,6 +269,10 @@ export const RACE_PACING_TUNING = Object.freeze({
   downhillFinishGateT: 0.96,
   /** Grace window (seconds) after race leader crosses the finish line. */
   finishGraceSec: 20.0,
+  /** Natural post-qualifying cool-down buffer (seconds, within 5-7s) before LogoWipeTransition. */
+  postQualifyingCooldownSec: 6.0,
+  /** Natural post-main-race cool-down buffer (seconds, within 5-7s) before LogoWipeTransition. */
+  postRaceCooldownSec: 6.0,
   /** Distance bucket resolution (meters) for smooth leader timestamp gaps. */
   timeBucketStepM: 2.0,
   /** Distance margin (meters) for immediate leaderboard overtake swap. */
@@ -320,10 +344,40 @@ export function validatePhysicsTuning(): {
     issues.push('CAMERA_DIRECTOR_TUNING.incidentReplayCooldownSec must be >= 25.');
   }
   if (
-    CAMERA_DIRECTOR_TUNING.incidentReplayDurationSec < 3.5 ||
-    CAMERA_DIRECTOR_TUNING.incidentReplayDurationSec > 4.0
+    CAMERA_DIRECTOR_TUNING.incidentReplayDurationSec < 8.0 ||
+    CAMERA_DIRECTOR_TUNING.incidentReplayDurationSec > 14.0
   ) {
-    issues.push('CAMERA_DIRECTOR_TUNING.incidentReplayDurationSec must be within 3.5..4.0 seconds.');
+    issues.push('CAMERA_DIRECTOR_TUNING.incidentReplayDurationSec must be within 8.0..14.0 seconds.');
+  }
+  if (CAMERA_DIRECTOR_TUNING.qualifyingLaunchPipDurationMs !== 5000) {
+    issues.push('CAMERA_DIRECTOR_TUNING.qualifyingLaunchPipDurationMs must be 5000 ms.');
+  }
+  if (
+    CAMERA_DIRECTOR_TUNING.incidentReplayDelayMs < 5000 ||
+    CAMERA_DIRECTOR_TUNING.incidentReplayDelayMs > 10000
+  ) {
+    issues.push('CAMERA_DIRECTOR_TUNING.incidentReplayDelayMs must be within 5000..10000 ms.');
+  }
+  if (CAMERA_DIRECTOR_TUNING.incidentReplayPreRollSec !== 10.0) {
+    issues.push('CAMERA_DIRECTOR_TUNING.incidentReplayPreRollSec must be 10.0 seconds.');
+  }
+  if (CAMERA_DIRECTOR_TUNING.photoFinishThresholdSec !== 0.05) {
+    issues.push('CAMERA_DIRECTOR_TUNING.photoFinishThresholdSec must be 0.05 seconds.');
+  }
+  if (CAMERA_DIRECTOR_TUNING.photoFinishSlowMoSpeed !== 0.2) {
+    issues.push('CAMERA_DIRECTOR_TUNING.photoFinishSlowMoSpeed must be 0.2x.');
+  }
+  if (
+    RACE_PACING_TUNING.postQualifyingCooldownSec < 5.0 ||
+    RACE_PACING_TUNING.postQualifyingCooldownSec > 7.0
+  ) {
+    issues.push('RACE_PACING_TUNING.postQualifyingCooldownSec must be within 5.0..7.0 seconds.');
+  }
+  if (
+    RACE_PACING_TUNING.postRaceCooldownSec < 5.0 ||
+    RACE_PACING_TUNING.postRaceCooldownSec > 7.0
+  ) {
+    issues.push('RACE_PACING_TUNING.postRaceCooldownSec must be within 5.0..7.0 seconds.');
   }
   if (!(VISUAL_FX_TUNING.sparkPoolSize > 0)) {
     issues.push('VISUAL_FX_TUNING.sparkPoolSize must be positive.');

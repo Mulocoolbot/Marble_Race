@@ -17,6 +17,7 @@ import type {
   RedFlagReason,
 } from '../types/tournament';
 import {
+  CAMERA_DIRECTOR_TUNING,
   computeEmergencySpawnImpulse,
   EMERGENCY_MARBLE_TUNING,
   RACE_PACING_TUNING,
@@ -106,11 +107,58 @@ export interface QualifyingEntrySnapshot {
   readonly gapToPoleMs: number | null;
 }
 
+export const PHOTO_FINISH_VAR_THRESHOLD_SEC = CAMERA_DIRECTOR_TUNING.photoFinishThresholdSec;
+
+export interface PhotoFinishSnapshot {
+  readonly triggered: boolean;
+  readonly winnerCode: CountryCode;
+  readonly runnerUpCode: CountryCode;
+  readonly winnerFinishTimeSec: number;
+  readonly runnerUpFinishTimeSec: number;
+  readonly gapSec: number;
+  readonly gapMs: number;
+  readonly formattedGap: string;
+}
+
+export interface PhotoFinishCandidate {
+  readonly code: CountryCode;
+  readonly status: MarbleRaceStatus;
+  readonly finishTimeSec: number | null;
+}
+
+export function computePhotoFinishSnapshot(
+  p1: PhotoFinishCandidate | null | undefined,
+  p2: PhotoFinishCandidate | null | undefined,
+  thresholdSec = PHOTO_FINISH_VAR_THRESHOLD_SEC,
+): PhotoFinishSnapshot | null {
+  if (!p1 || !p2) return null;
+  if (p1.status !== 'finished' || p2.status !== 'finished') return null;
+  if (p1.finishTimeSec === null || p2.finishTimeSec === null) return null;
+  const rawGapSec = Math.max(0, p2.finishTimeSec - p1.finishTimeSec);
+  const gapMs = Math.round(rawGapSec * 1000);
+  const thresholdMs = Math.round(thresholdSec * 1000);
+  if (gapMs >= thresholdMs) return null;
+  const gapSec = Number((gapMs / 1000).toFixed(3));
+  return {
+    triggered: true,
+    winnerCode: p1.code,
+    runnerUpCode: p2.code,
+    winnerFinishTimeSec: p1.finishTimeSec,
+    runnerUpFinishTimeSec: p2.finishTimeSec,
+    gapSec,
+    gapMs,
+    formattedGap: `+${(gapMs / 1000).toFixed(3)}s`,
+  };
+}
+
 export interface QualifyingSessionSnapshot {
   readonly mode: 'solo';
   readonly currentRunnerCode: CountryCode | null;
   readonly currentRunnerIndex: number;
   readonly activeRunnerCodes?: readonly CountryCode[];
+  readonly latestLaunchedCode?: CountryCode | null;
+  readonly latestLaunchIndex?: number;
+  readonly latestLaunchedAtSec?: number | null;
   readonly totalRunners: number;
   readonly completedCount: number;
   readonly currentRunElapsedMs: number;
@@ -136,6 +184,7 @@ export interface MarbleLeaderboardEntry {
   readonly lapsDown: number;
   readonly bestLapMs: number | null;
   readonly lastLapMs: number | null;
+  readonly finishTimeSec?: number | null;
   readonly qualifyingTimeMs?: number | null;
   readonly status: MarbleRaceStatus;
   readonly isStuck: boolean;
@@ -157,6 +206,10 @@ export interface RaceTelemetrySnapshot {
   readonly startGateOpen: boolean;
   readonly qualifyingGrid: readonly CountryCode[];
   readonly qualifyingState?: QualifyingSessionSnapshot | null;
+  readonly qualifyingResults?: readonly QualifyingEntrySnapshot[];
+  readonly isCooldownActive?: boolean;
+  readonly cooldownRemainingSec?: number;
+  readonly photoFinish?: PhotoFinishSnapshot | null;
   readonly leaderboard: readonly MarbleLeaderboardEntry[];
   readonly fastestLapCode: CountryCode | null;
   readonly fastestLapMs: number | null;
@@ -181,6 +234,8 @@ export interface RaceControllerConfig {
   readonly soloQualifyingTimeoutSec?: number;
   readonly soloQualifyingTransitionSec?: number;
   readonly deferPhaseTransitions?: boolean;
+  readonly postQualifyingCooldownSec?: number;
+  readonly holdGridReady?: boolean;
   readonly finishGraceSec?: number;
   readonly stuckSpeedThreshold?: number;
   readonly stuckConfirmSec?: number;
@@ -199,6 +254,8 @@ export interface RaceSimulationController {
   skipCountdown(): void;
   getPendingPhaseTransition(): PendingPhaseTransition | null;
   confirmPendingPhaseTransition(): void;
+  setGridHold?(held: boolean): void;
+  isGridHeld?(): boolean;
   getDownhillFinishGate(): CheckpointGateSpec;
   step(dt: number): ConveyorVisualSyncState | null;
   getPhase(): RacePhase;
@@ -543,6 +600,9 @@ export function createRaceSimulationController(
   const scenario: RaceScenario = config.scenario ?? 'normal';
   const gridCountdownSec = config.gridCountdownSec ?? RACE_PACING_TUNING.gridCountdownSec;
   const deferPhaseTransitions = config.deferPhaseTransitions ?? false;
+  const postQualifyingCooldownSec =
+    config.postQualifyingCooldownSec ??
+    (deferPhaseTransitions ? RACE_PACING_TUNING.postQualifyingCooldownSec : 0);
   const finishGraceSec = config.finishGraceSec ?? RACE_PACING_TUNING.finishGraceSec;
   const stuckSpeedThreshold = config.stuckSpeedThreshold ?? YELLOW_FLAG_TUNING.stuckSpeedThreshold;
   const stuckConfirmSec = config.stuckConfirmSec ?? YELLOW_FLAG_TUNING.stuckConfirmSec;
@@ -598,6 +658,12 @@ export function createRaceSimulationController(
   let gateHoldRunnerCode: CountryCode | null = null;
   let pendingQualifyingLaunches = 0;
   let focusedQualifyingRunnerCode: CountryCode | null = null;
+  let latestQualifyingLaunchedCode: CountryCode | null = null;
+  let latestQualifyingLaunchIndex = -1;
+  let latestQualifyingLaunchedAtSec: number | null = null;
+  let qualifyingCooldownStartSec: number | null = null;
+  let finalizedQualifyingResults: readonly QualifyingEntrySnapshot[] = [];
+  let gridHeld = config.holdGridReady ?? false;
 
   // Emergency Marble state (100% pure Rapier3D physics)
   let emergencyBody: RAPIER_NS.RigidBody | null = null;
@@ -993,6 +1059,9 @@ export function createRaceSimulationController(
       currentRunnerCode,
       currentRunnerIndex,
       activeRunnerCodes: runningRts.map((r) => r.code),
+      latestLaunchedCode: latestQualifyingLaunchedCode,
+      latestLaunchIndex: latestQualifyingLaunchIndex,
+      latestLaunchedAtSec: latestQualifyingLaunchedAtSec,
       totalRunners: qualifyingOrder.length,
       completedCount: finishedList.length + orderedRuntimes.filter((r) => r.soloState === 'dnf').length,
       currentRunElapsedMs,
@@ -1002,7 +1071,7 @@ export function createRaceSimulationController(
     };
   };
 
-  const enterGridReadyFromQualifying = (): void => {
+  const buildFinalizedQualifyingResults = (): readonly QualifyingEntrySnapshot[] => {
     const orderIdx = new Map<CountryCode, number>();
     qualifyingOrder.forEach((code, idx) => orderIdx.set(code, idx));
 
@@ -1021,7 +1090,31 @@ export function createRaceSimulationController(
       return (orderIdx.get(a.code) ?? 0) - (orderIdx.get(b.code) ?? 0);
     });
 
-    qualifyingGrid = all.map((r) => r.code);
+    const poleMs =
+      all.find((r) => !r.qualifyingDnf && r.qualifyingTimeMs !== null)?.qualifyingTimeMs ?? null;
+    let rankCounter = 0;
+    return all.map((rt) => {
+      const isFinished = !rt.qualifyingDnf && rt.qualifyingTimeMs !== null;
+      const rank = isFinished ? ++rankCounter : null;
+      const qMs = rt.qualifyingTimeMs;
+      const gapToPoleMs =
+        qMs !== null && poleMs !== null ? Math.max(0, qMs - poleMs) : null;
+      return {
+        code: rt.code,
+        rank,
+        status: rt.soloState,
+        startTimeMs: rt.qualifyingStartTimeMs,
+        qualifyingTimeMs: qMs,
+        gapToPoleMs,
+      };
+    });
+  };
+
+  const enterGridReadyFromQualifying = (): void => {
+    const finalized = buildFinalizedQualifyingResults();
+    finalizedQualifyingResults = finalized;
+    qualifyingGrid = finalized.map((r) => r.code);
+    qualifyingCooldownStartSec = null;
     phase = 'GRID_READY';
     phaseClockSec = 0;
     countdownSec = gridCountdownSec;
@@ -1363,6 +1456,9 @@ export function createRaceSimulationController(
     rt.lastSampleT = Math.max(0.004, sampled.startFinishGate.t - 0.01);
 
     gateHoldRunnerCode = code;
+    latestQualifyingLaunchedCode = code;
+    latestQualifyingLaunchIndex = index;
+    latestQualifyingLaunchedAtSec = phaseClockSec;
     startGate.resetClosed();
     return true;
   };
@@ -1378,6 +1474,9 @@ export function createRaceSimulationController(
     gateHoldRunnerCode = null;
     pendingQualifyingLaunches = 0;
     focusedQualifyingRunnerCode = null;
+    if (finalizedQualifyingResults.length === 0) {
+      finalizedQualifyingResults = buildFinalizedQualifyingResults();
+    }
     if (deferPhaseTransitions) {
       pendingTransition = { from: 'QUALIFYING_SPRINT', to: 'GRID_READY' };
     } else {
@@ -1391,7 +1490,17 @@ export function createRaceSimulationController(
     qualMs: number | null,
     dnfReason: DnfReason | null,
   ): void => {
-    if (rt.body) {
+    const isFinalDispatchedRunner =
+      nextQualifyingSpawnIndex >= qualifyingOrder.length &&
+      qualifyingOrder.every((code) => {
+        if (code === rt.code) return true;
+        const state = runtimes.get(code)?.soloState;
+        return state === 'finished' || state === 'dnf';
+      });
+    const keepBodyForCooldown =
+      outcome === 'finished' && postQualifyingCooldownSec > 0 && isFinalDispatchedRunner;
+
+    if (rt.body && !keepBodyForCooldown) {
       world.removeRigidBody(rt.body);
       rt.body = null;
     }
@@ -1424,8 +1533,9 @@ export function createRaceSimulationController(
 
   const stepQualifying = (dt: number): ConveyorVisualSyncState => {
     if (pendingTransition?.from === 'QUALIFYING_SPRINT') {
-      trackPhysics.setConveyorStopped(false);
-      const syncState = trackPhysics.step(dt, []);
+      const bodies = getActiveMarbleBodies();
+      trackPhysics.setConveyorStopped(qualifyingCooldownStartSec !== null);
+      const syncState = trackPhysics.step(dt, bodies);
       world.step();
       return syncState;
     }
@@ -1456,7 +1566,7 @@ export function createRaceSimulationController(
     }
 
     const bodies = getActiveMarbleBodies();
-    trackPhysics.setConveyorStopped(false);
+    trackPhysics.setConveyorStopped(qualifyingCooldownStartSec !== null);
     const syncState = trackPhysics.step(dt, bodies);
     weatherController.applyStep(dt, phaseClockSec, bodies, trackPhysics, sampled);
     world.step();
@@ -1575,7 +1685,20 @@ export function createRaceSimulationController(
     refreshQualifyingDisplayOrder();
 
     if (allDone) {
-      completeQualifyingPhase();
+      if (finalizedQualifyingResults.length === 0) {
+        finalizedQualifyingResults = buildFinalizedQualifyingResults();
+      }
+      if (postQualifyingCooldownSec > 0) {
+        if (qualifyingCooldownStartSec === null) {
+          qualifyingCooldownStartSec = phaseClockSec;
+          trackPhysics.setConveyorStopped(true);
+        }
+        if (phaseClockSec - qualifyingCooldownStartSec >= postQualifyingCooldownSec) {
+          completeQualifyingPhase();
+        }
+      } else {
+        completeQualifyingPhase();
+      }
     }
 
     return syncState;
@@ -1591,7 +1714,7 @@ export function createRaceSimulationController(
     }
 
     const bodies = getActiveMarbleBodies();
-    trackPhysics.setConveyorStopped(false);
+    trackPhysics.setConveyorStopped(qualifyingCooldownStartSec !== null);
     const syncState = trackPhysics.step(dt, bodies);
     world.step();
 
@@ -1601,6 +1724,12 @@ export function createRaceSimulationController(
       rt.body.setTranslation({ x: p[0], y: p[1], z: p[2] }, true);
       rt.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
       rt.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    }
+
+    if (gridHeld) {
+      phaseClockSec = 0;
+      countdownSec = gridCountdownSec;
+      return syncState;
     }
 
     countdownSec = Math.max(0, gridCountdownSec - phaseClockSec);
@@ -1892,6 +2021,18 @@ export function createRaceSimulationController(
     if (config.initialQualifyingGrid && config.initialQualifyingGrid.length === participantCodes.length) {
       qualifyingGrid = [...config.initialQualifyingGrid];
       qualifyingOrder = [...qualifyingGrid];
+      finalizedQualifyingResults = qualifyingGrid.map((code, idx) => ({
+        code,
+        rank: idx + 1,
+        status: 'finished',
+        startTimeMs: 0,
+        qualifyingTimeMs: null,
+        gapToPoleMs: idx === 0 ? 0 : null,
+      }));
+      qualifyingCooldownStartSec = null;
+      latestQualifyingLaunchedCode = null;
+      latestQualifyingLaunchIndex = -1;
+      latestQualifyingLaunchedAtSec = null;
       phase = 'GRID_READY';
       phaseClockSec = 0;
       countdownSec = gridCountdownSec;
@@ -1914,6 +2055,11 @@ export function createRaceSimulationController(
     gateHoldRunnerCode = null;
     pendingQualifyingLaunches = 0;
     focusedQualifyingRunnerCode = null;
+    latestQualifyingLaunchedCode = null;
+    latestQualifyingLaunchIndex = -1;
+    latestQualifyingLaunchedAtSec = null;
+    qualifyingCooldownStartSec = null;
+    finalizedQualifyingResults = [];
     finalLapConveyorStopped = false;
     pendingTransition = null;
 
@@ -1983,10 +2129,23 @@ export function createRaceSimulationController(
 
     skipCountdown() {
       if (phase === 'GRID_READY') {
+        gridHeld = false;
         countdownSec = 0;
         pendingTransition = null;
         enterMainRace();
       }
+    },
+
+    setGridHold(held) {
+      gridHeld = held;
+      if (!held && phase === 'GRID_READY') {
+        phaseClockSec = 0;
+        countdownSec = gridCountdownSec;
+      }
+    },
+
+    isGridHeld() {
+      return gridHeld;
     },
 
     getPendingPhaseTransition() {
@@ -2102,6 +2261,7 @@ export function createRaceSimulationController(
             lapsDown: gap.lapsDown,
             bestLapMs: rt.bestLapMs,
             lastLapMs: rt.lastLapMs,
+            finishTimeSec: rt.finishTimeSec,
             qualifyingTimeMs: rt.qualifyingTimeMs,
             status: rt.status,
             isStuck: rt.isStuck,
@@ -2118,6 +2278,28 @@ export function createRaceSimulationController(
         .filter((r) => r.status === 'racing' && r.isStuck)
         .map((r) => r.code);
 
+      const finishedSorted = Array.from(runtimes.values())
+        .filter((r) => r.status === 'finished' && r.finishTimeSec !== null)
+        .sort((a, b) => (a.finishTimeSec ?? 0) - (b.finishTimeSec ?? 0));
+      const photoFinish =
+        (phase === 'RACING_10_LAPS' || phase === 'FINISHED') && flagStatus !== 'RED'
+          ? computePhotoFinishSnapshot(finishedSorted[0], finishedSorted[1])
+          : null;
+
+      let isCooldownActive = false;
+      let cooldownRemainingSec = 0;
+      if (phase === 'QUALIFYING_SPRINT' && qualifyingCooldownStartSec !== null) {
+        isCooldownActive = true;
+        cooldownRemainingSec = Math.max(
+          0,
+          Number((postQualifyingCooldownSec - (phaseClockSec - qualifyingCooldownStartSec)).toFixed(2)),
+        );
+      } else if (phase === 'FINISHED' || phase === 'RED_FLAGGED') {
+        const remaining = RACE_PACING_TUNING.postRaceCooldownSec - phaseClockSec;
+        isCooldownActive = remaining > 0;
+        cooldownRemainingSec = Math.max(0, Number(remaining.toFixed(2)));
+      }
+
       return {
         phase,
         flagStatus,
@@ -2132,6 +2314,10 @@ export function createRaceSimulationController(
         startGateOpen: startGate.isOpen(),
         qualifyingGrid: [...qualifyingGrid],
         qualifyingState,
+        qualifyingResults: finalizedQualifyingResults,
+        isCooldownActive,
+        cooldownRemainingSec,
+        photoFinish,
         leaderboard,
         fastestLapCode,
         fastestLapMs,

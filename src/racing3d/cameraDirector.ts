@@ -5,6 +5,8 @@ import type { MarbleLeaderboardEntry, RaceFlagStatus, RacePhase } from './raceCo
 
 export const MIN_CAMERA_DWELL_MS = CAMERA_DIRECTOR_TUNING.minDwellMs;
 export const MIN_CAMERA_DWELL_SEC = MIN_CAMERA_DWELL_MS / 1000;
+export const QUALIFYING_PIP_DURATION_MS = CAMERA_DIRECTOR_TUNING.qualifyingLaunchPipDurationMs;
+export const INCIDENT_REPLAY_DELAY_MS = CAMERA_DIRECTOR_TUNING.incidentReplayDelayMs;
 
 export type DirectorShotReason =
   | 'track_intro_flyover'
@@ -24,6 +26,8 @@ export type DirectorShotReason =
   | 'follow_leader_base'
   | 'finish_celebration';
 
+export type DirectorPipMode = 'none' | 'live_during_replay' | 'qualifying_launch';
+
 export interface CameraDirectorConfig {
   readonly minDwellMs: number;
   readonly minCutCooldownSec: number;
@@ -33,6 +37,9 @@ export interface CameraDirectorConfig {
   readonly duelGapThresholdSec: number;
   readonly cutawayIntervalSec: number;
   readonly cutawayHoldSec: number;
+  readonly qualifyingPipDurationSec: number;
+  readonly incidentReplayDelaySec: number;
+  readonly incidentReplayPreRollSec: number;
   readonly incidentReplayCooldownSec: number;
 }
 
@@ -45,6 +52,9 @@ export const DEFAULT_CAMERA_DIRECTOR_CONFIG: CameraDirectorConfig = {
   duelGapThresholdSec: CAMERA_DIRECTOR_TUNING.duelGapThresholdSec,
   cutawayIntervalSec: CAMERA_DIRECTOR_TUNING.cutawayIntervalSec,
   cutawayHoldSec: CAMERA_DIRECTOR_TUNING.cutawayHoldSec,
+  qualifyingPipDurationSec: QUALIFYING_PIP_DURATION_MS / 1000,
+  incidentReplayDelaySec: CAMERA_DIRECTOR_TUNING.incidentReplayDelaySec,
+  incidentReplayPreRollSec: CAMERA_DIRECTOR_TUNING.incidentReplayPreRollSec,
   incidentReplayCooldownSec: CAMERA_DIRECTOR_TUNING.incidentReplayCooldownSec,
 };
 
@@ -70,6 +80,10 @@ export interface CameraDirectorInput {
   readonly replayAvailable: boolean;
   readonly hasPendingIncident: boolean;
   readonly activeIncident: ActiveIncidentInfo | null;
+  readonly qualifyingActiveRunnerCodes?: readonly CountryCode[];
+  readonly qualifyingLatestLaunchCode?: CountryCode | null;
+  readonly qualifyingLaunchIndex?: number;
+  readonly isQualifyingCooldown?: boolean;
 }
 
 export interface CameraDirectorDecision {
@@ -79,6 +93,13 @@ export interface CameraDirectorDecision {
   readonly reason: DirectorShotReason;
   readonly shouldTriggerReplay: boolean;
   readonly incident: ActiveIncidentInfo | null;
+  readonly pipActive?: boolean;
+  readonly pipMode?: DirectorPipMode;
+  readonly pipTargetRacerCode?: CountryCode | null;
+  readonly pipRemainingMs?: number;
+  readonly isReplayPendingDelay?: boolean;
+  readonly replayDelayRemainingMs?: number;
+  readonly replaySeekOffsetSec?: number;
 }
 
 export interface CameraDirector {
@@ -162,6 +183,10 @@ export function createCameraDirector(
   let incidentCooldownUntilSec = -999;
   let wasReplayActive = false;
   let finishCamLocked = false;
+  let seenQualifyingRunners = new Set<CountryCode>();
+  let qualifyingPipTargetCode: CountryCode | null = null;
+  let qualifyingPipExpiresAtSec = -999;
+  let queuedIncident: { readonly incident: ActiveIncidentInfo; readonly queuedAtNowSec: number } | null = null;
 
   const commitShot = (
     nowSec: number,
@@ -170,6 +195,7 @@ export function createCameraDirector(
     targetRacerCode: CountryCode | null,
     shouldTriggerReplay = false,
     incident: ActiveIncidentInfo | null = null,
+    extras: Partial<CameraDirectorDecision> = {},
   ): CameraDirectorDecision => {
     const shotChanged =
       pov !== currentPov ||
@@ -190,17 +216,99 @@ export function createCameraDirector(
       reason: currentReason,
       shouldTriggerReplay,
       incident,
+      pipActive: extras.pipActive ?? false,
+      pipMode: extras.pipMode ?? 'none',
+      pipTargetRacerCode: extras.pipTargetRacerCode ?? null,
+      pipRemainingMs: extras.pipRemainingMs ?? 0,
+      isReplayPendingDelay: extras.isReplayPendingDelay ?? false,
+      replayDelayRemainingMs: extras.replayDelayRemainingMs ?? 0,
+      replaySeekOffsetSec: extras.replaySeekOffsetSec,
     };
   };
 
-  const holdCurrentShot = (): CameraDirectorDecision => ({
+  const holdCurrentShot = (extras: Partial<CameraDirectorDecision> = {}): CameraDirectorDecision => ({
     pov: currentPov,
     broadcastBadge: getBroadcastPovBadge(currentPov, currentPov === 'incident_replay'),
     targetRacerCode: currentTargetCode,
     reason: currentReason,
     shouldTriggerReplay: false,
     incident: null,
+    pipActive: extras.pipActive ?? false,
+    pipMode: extras.pipMode ?? 'none',
+    pipTargetRacerCode: extras.pipTargetRacerCode ?? null,
+    pipRemainingMs: extras.pipRemainingMs ?? 0,
+    isReplayPendingDelay: extras.isReplayPendingDelay ?? false,
+    replayDelayRemainingMs: extras.replayDelayRemainingMs ?? 0,
+    replaySeekOffsetSec: extras.replaySeekOffsetSec,
   });
+
+  const evaluateDelayedIncident = (
+    input: CameraDirectorInput,
+    leaderCode: CountryCode | null,
+    allowCooldownBypass: boolean,
+  ):
+    | { readonly kind: 'trigger'; readonly decision: CameraDirectorDecision }
+    | { readonly kind: 'pending'; readonly remainingMs: number }
+    | { readonly kind: 'none' } => {
+    const inc = input.activeIncident;
+    if (!input.hasPendingIncident || !inc || !isReplayEligibleIncident(inc.kind)) {
+      queuedIncident = null;
+      return { kind: 'none' };
+    }
+    if (!allowCooldownBypass && input.nowSec < incidentCooldownUntilSec && inc.kind !== 'red_flag') {
+      return { kind: 'none' };
+    }
+
+    if (
+      !queuedIncident ||
+      queuedIncident.incident.startedAtSec !== inc.startedAtSec ||
+      queuedIncident.incident.primaryCode !== inc.primaryCode ||
+      (inc.kind === 'red_flag' && queuedIncident.incident.kind !== 'red_flag')
+    ) {
+      queuedIncident = { incident: inc, queuedAtNowSec: input.nowSec };
+    }
+
+    const elapsedFromQueue = Math.max(0, input.nowSec - queuedIncident.queuedAtNowSec);
+    const elapsedFromClock =
+      input.raceClockSec >= queuedIncident.incident.startedAtSec
+        ? input.raceClockSec - queuedIncident.incident.startedAtSec
+        : 0;
+    const delayElapsed = Math.max(elapsedFromQueue, elapsedFromClock);
+
+    if (delayElapsed < config.incidentReplayDelaySec) {
+      const remainingMs = Math.max(
+        0,
+        Math.round((config.incidentReplayDelaySec - delayElapsed) * 1000),
+      );
+      return { kind: 'pending', remainingMs };
+    }
+
+    if (!input.replayAvailable) {
+      return { kind: 'none' };
+    }
+
+    const readyIncident = queuedIncident.incident;
+    queuedIncident = null;
+    incidentCooldownUntilSec = input.nowSec + config.incidentReplayCooldownSec;
+    wasReplayActive = true;
+    return {
+      kind: 'trigger',
+      decision: commitShot(
+        input.nowSec,
+        'incident_replay',
+        'incident_replay',
+        readyIncident.primaryCode ?? leaderCode,
+        true,
+        readyIncident,
+        {
+          pipActive: true,
+          pipMode: 'live_during_replay',
+          pipTargetRacerCode: leaderCode,
+          replaySeekOffsetSec: -config.incidentReplayPreRollSec,
+        },
+      ),
+    };
+  };
 
   return {
     reset() {
@@ -215,6 +323,10 @@ export function createCameraDirector(
       incidentCooldownUntilSec = -999;
       wasReplayActive = false;
       finishCamLocked = false;
+      seenQualifyingRunners = new Set<CountryCode>();
+      qualifyingPipTargetCode = null;
+      qualifyingPipExpiresAtSec = -999;
+      queuedIncident = null;
     },
 
     evaluate(input) {
@@ -227,11 +339,18 @@ export function createCameraDirector(
 
       if (phaseChanged) {
         shotStartedAtSec = nowSec;
+        if (lastPhase === 'QUALIFYING_SPRINT') {
+          seenQualifyingRunners.clear();
+          qualifyingPipTargetCode = null;
+          qualifyingPipExpiresAtSec = -999;
+        }
         if (phase === 'RACING_10_LAPS') {
           lastCutawayAtSec = nowSec;
           finishCamLocked = false;
-        } else if (phase !== 'FINISHED') {
+          queuedIncident = null;
+        } else if (phase !== 'FINISHED' && phase !== 'RED_FLAGGED') {
           finishCamLocked = false;
+          queuedIncident = null;
         }
       }
       lastPhase = phase;
@@ -240,6 +359,7 @@ export function createCameraDirector(
       if (phase === 'IDLE' || phase === 'TRACK_INTRO') {
         wasReplayActive = false;
         finishCamLocked = false;
+        queuedIncident = null;
         return commitShot(nowSec, 'drone', 'track_intro_flyover', null);
       }
 
@@ -253,7 +373,7 @@ export function createCameraDirector(
           Boolean(input.leaderFinished) ||
           input.flagStatus === 'CHEQUERED');
 
-      // 2. Red Flag Critical Preemption (always allowed to interrupt dwell time & cooldown)
+      // 2. Red Flag Critical Preemption (delayed 5-10s before -10s replay)
       if (phase === 'RED_FLAGGED' || input.flagStatus === 'RED') {
         if (input.isReplayActive && !isFinalLap) {
           wasReplayActive = true;
@@ -264,23 +384,30 @@ export function createCameraDirector(
             input.activeIncident?.primaryCode ?? leaderCode,
             false,
             input.activeIncident,
+            {
+              pipActive: true,
+              pipMode: 'live_during_replay',
+              pipTargetRacerCode: leaderCode,
+              replaySeekOffsetSec: -config.incidentReplayPreRollSec,
+            },
           );
         }
-        if (
-          input.hasPendingIncident &&
-          input.activeIncident?.kind === 'red_flag' &&
-          input.replayAvailable &&
-          !isFinalLap
-        ) {
-          wasReplayActive = true;
-          incidentCooldownUntilSec = nowSec + config.incidentReplayCooldownSec;
+        if (!isFinalLap) {
+          const redEval = evaluateDelayedIncident(input, leaderCode, true);
+          if (redEval.kind === 'trigger') {
+            return redEval.decision;
+          }
+          wasReplayActive = false;
           return commitShot(
             nowSec,
-            'incident_replay',
-            'incident_replay',
-            input.activeIncident.primaryCode ?? leaderCode,
-            true,
-            input.activeIncident,
+            input.phaseClockSec < 3.5 ? 'trackside' : 'drone',
+            'finish_celebration',
+            leaderCode,
+            false,
+            null,
+            redEval.kind === 'pending'
+              ? { isReplayPendingDelay: true, replayDelayRemainingMs: redEval.remainingMs }
+              : {},
           );
         }
         wasReplayActive = false;
@@ -296,23 +423,26 @@ export function createCameraDirector(
       if (phase === 'RACING_10_LAPS' && (finishCamLocked || nearFinishApproach)) {
         finishCamLocked = true;
         wasReplayActive = false;
+        queuedIncident = null;
         return commitShot(nowSec, 'finish_cam', 'finish_cam_lock', leaderCode);
       }
 
       if (phase === 'FINISHED' && finishCamLocked && input.phaseClockSec < 4.5) {
         wasReplayActive = false;
+        queuedIncident = null;
         return commitShot(nowSec, 'finish_cam', 'finish_cam_lock', leaderCode);
       }
 
       // 2c. Disable Incident Replay 100% on Lap 10 (Final Lap)
       if (phase === 'RACING_10_LAPS' && isFinalLap) {
+        queuedIncident = null;
         if (wasReplayActive || input.isReplayActive) {
           wasReplayActive = false;
           return commitShot(nowSec, 'follow_leader', 'final_lap_lock', leaderCode);
         }
       }
 
-      // 3. Active Instant Replay or Urgent Incident (Critical Preemption)
+      // 3. Active Instant Replay or Delayed Pre-Incident Replay (5-10s delay -> -10s pre-incident seek)
       if (input.isReplayActive) {
         wasReplayActive = true;
         return commitShot(
@@ -322,6 +452,12 @@ export function createCameraDirector(
           input.activeIncident?.primaryCode ?? leaderCode,
           false,
           input.activeIncident,
+          {
+            pipActive: true,
+            pipMode: 'live_during_replay',
+            pipTargetRacerCode: leaderCode,
+            replaySeekOffsetSec: -config.incidentReplayPreRollSec,
+          },
         );
       }
 
@@ -337,26 +473,17 @@ export function createCameraDirector(
         }
       }
 
-      if (
-        phase === 'RACING_10_LAPS' &&
-        !isFinalLap &&
-        input.hasPendingIncident &&
-        input.activeIncident &&
-        isReplayEligibleIncident(input.activeIncident.kind) &&
-        (nowSec >= incidentCooldownUntilSec || input.activeIncident.kind === 'red_flag')
-      ) {
-        const inc = input.activeIncident;
-        if (input.replayAvailable) {
-          incidentCooldownUntilSec = nowSec + config.incidentReplayCooldownSec;
-          wasReplayActive = true;
-          return commitShot(
-            nowSec,
-            'incident_replay',
-            'incident_replay',
-            inc.primaryCode ?? leaderCode,
-            true,
-            inc,
-          );
+      let pendingDelayExtras: Partial<CameraDirectorDecision> = {};
+      if (phase === 'RACING_10_LAPS' && !isFinalLap) {
+        const incEval = evaluateDelayedIncident(input, leaderCode, false);
+        if (incEval.kind === 'trigger') {
+          return incEval.decision;
+        }
+        if (incEval.kind === 'pending') {
+          pendingDelayExtras = {
+            isReplayPendingDelay: true,
+            replayDelayRemainingMs: incEval.remainingMs,
+          };
         }
       }
 
@@ -376,11 +503,65 @@ export function createCameraDirector(
         return commitShot(nowSec, 'trackside', 'qualifying_grid', leaderCode);
       }
 
-      // 6. Solo Qualifying -> Steady Follow Cam on active runner
+      // 6. Staggered Sector-2 Qualifying -> Steady Follow Cam on lead runner + 5s Launch PiP on marbles #2..#N
       if (phase === 'QUALIFYING_SPRINT') {
-        const activeQualCode =
-          input.leaderboard.find((e) => e.status === 'qualifying')?.code ?? leaderCode;
-        return commitShot(nowSec, 'follow_leader', 'qualifying_follow', activeQualCode);
+        if (input.isQualifyingCooldown) {
+          qualifyingPipTargetCode = null;
+          qualifyingPipExpiresAtSec = -999;
+          return commitShot(nowSec, 'drone', 'finish_celebration', leaderCode);
+        }
+
+        const activeRunners =
+          input.qualifyingActiveRunnerCodes ??
+          input.leaderboard.filter((e) => e.status === 'qualifying').map((e) => e.code);
+        const leadQualCode =
+          activeRunners[0] ??
+          input.leaderboard.find((e) => e.status === 'qualifying')?.code ??
+          leaderCode;
+
+        if (input.qualifyingLatestLaunchCode) {
+          const launched = input.qualifyingLatestLaunchCode;
+          if (!seenQualifyingRunners.has(launched)) {
+            seenQualifyingRunners.add(launched);
+            const launchIdx = input.qualifyingLaunchIndex ?? seenQualifyingRunners.size - 1;
+            const hasEarlierRunnerOnTrack =
+              activeRunners.length >= 2 || (leadQualCode !== null && launched !== leadQualCode);
+            if (launchIdx >= 1 && hasEarlierRunnerOnTrack) {
+              qualifyingPipTargetCode = launched;
+              qualifyingPipExpiresAtSec = nowSec + config.qualifyingPipDurationSec;
+            }
+          }
+        } else {
+          for (const code of activeRunners) {
+            if (!seenQualifyingRunners.has(code)) {
+              const isSubsequentRunner = seenQualifyingRunners.size >= 1;
+              seenQualifyingRunners.add(code);
+              if (isSubsequentRunner && activeRunners.length >= 2) {
+                qualifyingPipTargetCode = code;
+                qualifyingPipExpiresAtSec = nowSec + config.qualifyingPipDurationSec;
+              }
+            }
+          }
+        }
+
+        const pipStillOnTrack =
+          qualifyingPipTargetCode !== null &&
+          (activeRunners.length === 0 || activeRunners.includes(qualifyingPipTargetCode));
+        if (!pipStillOnTrack || nowSec >= qualifyingPipExpiresAtSec) {
+          qualifyingPipTargetCode = null;
+        }
+
+        const pipActive = qualifyingPipTargetCode !== null && nowSec < qualifyingPipExpiresAtSec;
+        const pipRemainingMs = pipActive
+          ? Math.max(0, Math.round((qualifyingPipExpiresAtSec - nowSec) * 1000))
+          : 0;
+
+        return commitShot(nowSec, 'follow_leader', 'qualifying_follow', leadQualCode, false, null, {
+          pipActive,
+          pipMode: pipActive ? 'qualifying_launch' : 'none',
+          pipTargetRacerCode: pipActive ? qualifyingPipTargetCode : null,
+          pipRemainingMs,
+        });
       }
 
       // 7. Main Race — Final Lap steady lock & normal dwell-protected switches
@@ -392,29 +573,29 @@ export function createCameraDirector(
           !phaseChanged &&
           shotElapsed < effectiveMinDwellSec
         ) {
-          return holdCurrentShot();
+          return holdCurrentShot(pendingDelayExtras);
         }
-        return commitShot(nowSec, 'follow_leader', 'final_lap_lock', leaderCode);
+        return commitShot(nowSec, 'follow_leader', 'final_lap_lock', leaderCode, false, null, pendingDelayExtras);
       }
 
       // 8. Main Race — Start & Early Lap 1 (enforce strict dwell time before leaving start grid)
       if (input.leaderCompletedLaps === 0 && input.raceClockSec < 9.5) {
         if (input.raceClockSec < 4.5) {
-          return commitShot(nowSec, 'trackside', 'race_start_grid', leaderCode);
+          return commitShot(nowSec, 'trackside', 'race_start_grid', leaderCode, false, null, pendingDelayExtras);
         }
         if (
           currentReason === 'race_start_grid' &&
           !phaseChanged &&
           shotElapsed < effectiveMinDwellSec
         ) {
-          return holdCurrentShot();
+          return holdCurrentShot(pendingDelayExtras);
         }
-        return commitShot(nowSec, 'follow_leader', 'lap1_pack', leaderCode);
+        return commitShot(nowSec, 'follow_leader', 'lap1_pack', leaderCode, false, null, pendingDelayExtras);
       }
 
       // 9. Main Race — Strict Minimum Dwell Time Guard (MIN_CAMERA_DWELL_MS = 5500ms)
       if (shotElapsed < effectiveMinDwellSec && !phaseChanged) {
-        return holdCurrentShot();
+        return holdCurrentShot(pendingDelayExtras);
       }
 
       const tightDuel = findTop5TightDuel(input.leaderboard, config.duelGapThresholdSec);
@@ -426,9 +607,9 @@ export function createCameraDirector(
           shotElapsed < config.duelHoldMinSec ||
           (tightDuel !== null && shotElapsed < config.duelHoldMaxSec);
         if (shouldHoldDuel) {
-          return holdCurrentShot();
+          return holdCurrentShot(pendingDelayExtras);
         }
-        return commitShot(nowSec, 'follow_leader', 'follow_leader_base', leaderCode);
+        return commitShot(nowSec, 'follow_leader', 'follow_leader_base', leaderCode, false, null, pendingDelayExtras);
       }
 
       // Trigger Tight Top-5 Duel Cut (gap < 0.4s)
@@ -441,9 +622,20 @@ export function createCameraDirector(
             'racer_3rd_person',
             'tight_duel_onboard',
             tightDuel.behindCode,
+            false,
+            null,
+            pendingDelayExtras,
           );
         }
-        return commitShot(nowSec, 'trackside', 'tight_duel_trackside', tightDuel.aheadCode);
+        return commitShot(
+          nowSec,
+          'trackside',
+          'tight_duel_trackside',
+          tightDuel.aheadCode,
+          false,
+          null,
+          pendingDelayExtras,
+        );
       }
 
       // Return from Grandstand / Drone cutaway back to Follow Leader
@@ -451,7 +643,7 @@ export function createCameraDirector(
         (currentPov === 'spectator' || currentPov === 'drone') &&
         shotElapsed >= config.cutawayHoldSec
       ) {
-        return commitShot(nowSec, 'follow_leader', 'follow_leader_base', leaderCode);
+        return commitShot(nowSec, 'follow_leader', 'follow_leader_base', leaderCode, false, null, pendingDelayExtras);
       }
 
       // Periodic Grandstand & Drone cutaways
@@ -464,6 +656,9 @@ export function createCameraDirector(
           cutaway,
           cutaway === 'spectator' ? 'grandstand_cutaway' : 'drone_cutaway',
           leaderCode,
+          false,
+          null,
+          pendingDelayExtras,
         );
       }
 
@@ -472,10 +667,10 @@ export function createCameraDirector(
         (currentPov === 'trackside' || currentPov === 'racer_3rd_person') &&
         shotElapsed >= config.maxShotHoldSec
       ) {
-        return commitShot(nowSec, 'follow_leader', 'follow_leader_base', leaderCode);
+        return commitShot(nowSec, 'follow_leader', 'follow_leader_base', leaderCode, false, null, pendingDelayExtras);
       }
 
-      return commitShot(nowSec, 'follow_leader', 'follow_leader_base', leaderCode);
+      return commitShot(nowSec, 'follow_leader', 'follow_leader_base', leaderCode, false, null, pendingDelayExtras);
     },
   };
 }

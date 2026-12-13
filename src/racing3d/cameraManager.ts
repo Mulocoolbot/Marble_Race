@@ -5,10 +5,16 @@ import {
   getBroadcastPovBadge,
   isReplayEligibleIncident,
   type CameraDirector,
+  type DirectorPipMode,
   type DirectorShotReason,
 } from './cameraDirector';
-import { CAMERA_DIRECTOR_TUNING, RACE_PACING_TUNING } from './physicsTuning';
-import type { MarbleTransformSnapshot, RaceTelemetrySnapshot } from './raceController';
+import { computeSideOnFinishCamPose } from './cameraSightlines';
+import { CAMERA_DIRECTOR_TUNING } from './physicsTuning';
+import type {
+  MarbleTransformSnapshot,
+  PhotoFinishSnapshot,
+  RaceTelemetrySnapshot,
+} from './raceController';
 import {
   createReplayBuffer,
   DEFAULT_REPLAY_BUFFER_CAPACITY,
@@ -53,14 +59,40 @@ export interface ActiveIncidentInfo {
   readonly startedAtSec: number;
 }
 
+export type PhotoFinishVarStage =
+  | 'idle'
+  | 'slow_mo'
+  | 'freeze_frame'
+  | 'winner_confirmed'
+  | 'completed';
+
+export interface PhotoFinishVarState {
+  readonly active: boolean;
+  readonly stage: PhotoFinishVarStage;
+  readonly winnerCode: CountryCode;
+  readonly runnerUpCode: CountryCode;
+  readonly gapSec: number;
+  readonly gapMs: number;
+  readonly formattedGap: string;
+  readonly playbackSpeed: number;
+  readonly freezeFrame: boolean;
+  readonly laserScreenXPercent: number;
+}
+
 export interface CameraFocusContext {
   readonly activePov: CameraPovMode;
   readonly broadcastBadge: string;
   readonly directorReason?: DirectorShotReason;
   readonly isReplayActive: boolean;
+  readonly isReplayPendingDelay?: boolean;
   readonly replayProgress: number;
+  readonly replayStartSimTimeSec?: number | null;
+  readonly replayCursorSimTimeSec?: number | null;
   readonly pipVisible: boolean;
   readonly pipCorner: PipCorner;
+  readonly pipMode?: DirectorPipMode;
+  readonly pipTargetRacerCode?: CountryCode | null;
+  readonly pipRemainingMs?: number;
   readonly focusedRacerCode: CountryCode | null;
   readonly visibleRacerCodes: readonly CountryCode[];
   readonly closestVisibleBattle: {
@@ -75,6 +107,7 @@ export interface CameraFocusContext {
     readonly mountRole: CameraMountRole | null;
   };
   readonly activeIncident: ActiveIncidentInfo | null;
+  readonly photoFinishVar?: PhotoFinishVarState | null;
 }
 
 export interface PipRectNormalized {
@@ -115,7 +148,42 @@ export interface CameraManager {
   setPipCorner(corner: PipCorner): void;
   triggerManualReplay(): boolean;
   dismissReplay(): void;
+  triggerPhotoFinishVar?(photoFinish: PhotoFinishSnapshot): boolean;
   recordFrame(frame: ReplayFrame): void;
+  beginReplayCapture?(
+    simTimeSec: number,
+    gatePx: number,
+    gatePy: number,
+    gatePz: number,
+    gateQx: number,
+    gateQy: number,
+    gateQz: number,
+    gateQw: number,
+    emActive: boolean,
+    emPx: number,
+    emPy: number,
+    emPz: number,
+    emQx: number,
+    emQy: number,
+    emQz: number,
+    emQw: number,
+    hasEmPos: boolean,
+    hasEmQuat: boolean,
+  ): void;
+  writeReplayMarble?(
+    code: CountryCode,
+    visible: boolean,
+    px: number,
+    py: number,
+    pz: number,
+    qx: number,
+    qy: number,
+    qz: number,
+    qw: number,
+    speed: number,
+  ): void;
+  endReplayCapture?(): void;
+  getReplayBufferBackingByteLength?(): number;
   notifyIncident(incident: ActiveIncidentInfo): void;
   resize(width: number, height: number): void;
   update(input: CameraManagerUpdateInput): CameraFocusContext;
@@ -146,8 +214,17 @@ interface SectorMount {
 }
 
 const REPLAY_PLAYBACK_SPEED = CAMERA_DIRECTOR_TUNING.replayPlaybackSpeed;
+const REPLAY_PRE_ROLL_SPEED = 1.25;
+const REPLAY_PRE_INCIDENT_SEC = CAMERA_DIRECTOR_TUNING.incidentReplayPreRollSec;
+const REPLAY_POST_INCIDENT_SEC = CAMERA_DIRECTOR_TUNING.incidentReplayPostRollSec;
 const REPLAY_MAX_DURATION_SEC = CAMERA_DIRECTOR_TUNING.incidentReplayDurationSec;
 const AUTO_REPLAY_COOLDOWN_SEC = CAMERA_DIRECTOR_TUNING.autoReplayCooldownSec;
+const PHOTO_FINISH_SLOW_MO_SPEED = CAMERA_DIRECTOR_TUNING.photoFinishSlowMoSpeed;
+const PHOTO_FINISH_PRE_ROLL_SEC = CAMERA_DIRECTOR_TUNING.photoFinishPreRollSec;
+const PHOTO_FINISH_FREEZE_SEC = CAMERA_DIRECTOR_TUNING.photoFinishFreezeDurationSec;
+const PHOTO_FINISH_CONFIRM_SEC = CAMERA_DIRECTOR_TUNING.photoFinishConfirmDurationSec;
+const PHOTO_FINISH_MAX_SLOW_MO_WALL_SEC =
+  PHOTO_FINISH_PRE_ROLL_SEC / PHOTO_FINISH_SLOW_MO_SPEED + 0.5;
 const TRACKSIDE_MIN_DWELL_SEC = CAMERA_DIRECTOR_TUNING.tracksideMinDwellSec;
 const SPECTATOR_MIN_DWELL_SEC = CAMERA_DIRECTOR_TUNING.spectatorMinDwellSec;
 const FRUSTUM_CHECK_INTERVAL_MS = 200;
@@ -276,39 +353,12 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
     (sampled.bounds.min[2] + sampled.bounds.max[2]) * 0.5,
   );
 
-  // Precompute steady Finish Line Camera overlooking the downhill finish gate facing oncoming marbles
-  const finishGateSample = samplePointAtT(sampled, RACE_PACING_TUNING.downhillFinishGateT);
-  const finishApproachSample = samplePointAtT(
-    sampled,
-    Math.max(0.5, RACE_PACING_TUNING.downhillFinishGateT - 0.08),
-  );
-  const finishSideOffset = finishGateSample.width * 0.42 + 1.5;
-  const finishCamPos = new THREE.Vector3(
-    finishGateSample.position[0] +
-      finishGateSample.tangent[0] * 5.2 +
-      finishGateSample.right[0] * finishSideOffset +
-      finishGateSample.up[0] * 2.5,
-    finishGateSample.position[1] +
-      finishGateSample.tangent[1] * 5.2 +
-      finishGateSample.right[1] * finishSideOffset +
-      finishGateSample.up[1] * 2.5,
-    finishGateSample.position[2] +
-      finishGateSample.tangent[2] * 5.2 +
-      finishGateSample.right[2] * finishSideOffset +
-      finishGateSample.up[2] * 2.5,
-  );
-  const finishCamLookAt = new THREE.Vector3(
-    finishGateSample.position[0] - finishGateSample.tangent[0] * 3.4 + finishGateSample.up[0] * 0.35,
-    finishGateSample.position[1] - finishGateSample.tangent[1] * 3.4 + finishGateSample.up[1] * 0.35,
-    finishGateSample.position[2] - finishGateSample.tangent[2] * 3.4 + finishGateSample.up[2] * 0.35,
-  ).lerp(
-    new THREE.Vector3(
-      finishApproachSample.position[0],
-      finishApproachSample.position[1] + 0.3,
-      finishApproachSample.position[2],
-    ),
-    0.25,
-  );
+  // Side-on perpendicular Finish Line Camera (tangent offset = 0) for MotoGP/F1 photo-finish clarity
+  const sideOnFinishPose = computeSideOnFinishCamPose(sampled);
+  const finishCamPos = new THREE.Vector3(...sideOnFinishPose.from);
+  const finishCamLookAt = new THREE.Vector3(...sideOnFinishPose.to);
+  const finishGateWorldPos = new THREE.Vector3(...sideOnFinishPose.gatePosition);
+  const FINISH_CAM_FOV = sideOnFinishPose.fov;
 
   let mode: CameraPovMode = options.enableAutoDirector ? 'drone' : 'follow_leader';
   let previousMode: CameraPovMode = mode;
@@ -320,18 +370,36 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
   let directorReason: DirectorShotReason | undefined;
   let directorStartMs: number | null = null;
   let pendingIncident: ActiveIncidentInfo | null = null;
+  let isReplayPendingDelay = false;
 
   // Replay playback state
   let replayActive = false;
-  let replayFrames: readonly ReplayFrame[] = [];
+  let replayJustStarted = false;
   let replayCursorSec = 0;
   let replayStartTimeSec = 0;
   let replayEndTimeSec = 0;
+  let replayAnchorTimeSec = 0;
   let replayWallElapsedSec = 0;
   let replayCooldownUntilSec = -999;
   let activeIncident: ActiveIncidentInfo | null = null;
   let latestIncident: ActiveIncidentInfo | null = null;
   let sampledReplayFrame: ReplayFrame | null = null;
+
+  // Qualifying 5-second Launch Cam PiP state
+  let qualifyingPipActive = false;
+  let qualifyingPipCode: CountryCode | null = null;
+  let qualifyingPipRemainingMs = 0;
+  let prevQualifyingPipCode: CountryCode | null = null;
+
+  // Photo-Finish VAR state (< 0.050s)
+  let pinnedFinishCount = 0;
+  let varActive = false;
+  let varStage: PhotoFinishVarStage = 'idle';
+  let varInfo: PhotoFinishSnapshot | null = null;
+  let varStageElapsedSec = 0;
+  let varCursorSimSec = 0;
+  let varSampledFrame: ReplayFrame | null = null;
+  let varLaserScreenXPercent = 50;
 
   // Smoothing vectors
   const smoothMainPos = new THREE.Vector3(0, sampled.bounds.max[1] + 8, -10);
@@ -421,33 +489,49 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
     return 53;
   };
 
+  const clearQualifyingPipState = (): void => {
+    qualifyingPipActive = false;
+    qualifyingPipCode = null;
+    qualifyingPipRemainingMs = 0;
+    prevQualifyingPipCode = null;
+  };
+
   const startReplaySession = (incident: ActiveIncidentInfo | null): boolean => {
-    const ordered = replayBuffer.getOrderedFrames();
-    if (ordered.length < 4) {
+    const oldest = replayBuffer.getOldestTimeSec();
+    const latest = replayBuffer.getLatestTimeSec();
+    if (replayBuffer.size() < 4 || oldest === null || latest === null) {
       return false;
     }
-    replayFrames = ordered;
-    replayEndTimeSec = ordered[ordered.length - 1]!.simTimeSec;
-    const targetSimSpan = REPLAY_MAX_DURATION_SEC * REPLAY_PLAYBACK_SPEED;
-    replayStartTimeSec = Math.max(ordered[0]!.simTimeSec, replayEndTimeSec - targetSimSpan);
+    clearQualifyingPipState();
+    const resolvedIncident = incident ?? latestIncident;
+    const anchorTime = resolvedIncident?.startedAtSec ?? latest;
+    replayAnchorTimeSec = anchorTime;
+    replayStartTimeSec =
+      replayBuffer.getPreIncidentStartTime(anchorTime, REPLAY_PRE_INCIDENT_SEC) ??
+      Math.max(oldest, anchorTime - REPLAY_PRE_INCIDENT_SEC);
+    replayEndTimeSec = Math.min(
+      latest,
+      Math.max(replayStartTimeSec + 0.5, anchorTime + REPLAY_POST_INCIDENT_SEC),
+    );
     replayCursorSec = replayStartTimeSec;
     replayWallElapsedSec = 0;
-    activeIncident = incident ?? latestIncident;
+    activeIncident = resolvedIncident;
     if (mode !== 'incident_replay') {
       previousMode = mode;
     }
     mode = 'incident_replay';
     replayActive = true;
-    sampledReplayFrame = replayBuffer.sampleAtTime(replayCursorSec) ?? ordered[0]!;
+    replayJustStarted = true;
+    sampledReplayFrame = replayBuffer.sampleAtTimeScratch(replayCursorSec);
     return true;
   };
 
   const endReplaySession = (): void => {
     if (!replayActive) return;
     replayActive = false;
+    replayJustStarted = false;
     replayWallElapsedSec = 0;
     sampledReplayFrame = null;
-    replayFrames = [];
     if (!director) {
       const nowSec = latestSnapshot?.raceClockSec ?? 0;
       replayCooldownUntilSec = Math.max(
@@ -458,6 +542,44 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
     if (mode === 'incident_replay') {
       mode = previousMode === 'incident_replay' ? 'follow_leader' : previousMode;
     }
+  };
+
+  const samplePinnedOrBufferFrame = (simTimeSec: number): ReplayFrame | null => {
+    if (pinnedFinishCount >= 2) {
+      return replayBuffer.samplePinnedScratch(simTimeSec);
+    }
+    return replayBuffer.sampleAtTimeScratch(simTimeSec);
+  };
+
+  const computeFinishLaserScreenXPercent = (): number => {
+    setCameraFovIfChanged(mainCamera, FINISH_CAM_FOV);
+    mainCamera.position.copy(finishCamPos);
+    mainCamera.lookAt(finishCamLookAt);
+    mainCamera.updateMatrixWorld(true);
+    tmpVec.copy(finishGateWorldPos).project(mainCamera);
+    if (!Number.isFinite(tmpVec.x)) return 50;
+    return Number(clamp((tmpVec.x * 0.5 + 0.5) * 100, 15, 85).toFixed(2));
+  };
+
+  const startPhotoFinishVarSession = (photoFinish: PhotoFinishSnapshot): boolean => {
+    if (!photoFinish.triggered || varStage !== 'idle') return false;
+    clearQualifyingPipState();
+    if (pinnedFinishCount < 2 && replayBuffer.size() >= 2) {
+      const minT = photoFinish.winnerFinishTimeSec - 0.85;
+      const maxT = photoFinish.runnerUpFinishTimeSec + 0.6;
+      pinnedFinishCount = replayBuffer.pinTimeWindow(minT, maxT);
+    }
+    endReplaySession();
+    isReplayPendingDelay = false;
+    pendingIncident = null;
+    varInfo = photoFinish;
+    varActive = true;
+    varStage = 'slow_mo';
+    varStageElapsedSec = 0;
+    varCursorSimSec = Math.max(0, photoFinish.winnerFinishTimeSec - PHOTO_FINISH_PRE_ROLL_SEC);
+    varLaserScreenXPercent = computeFinishLaserScreenXPercent();
+    varSampledFrame = samplePinnedOrBufferFrame(varCursorSimSec);
+    return true;
   };
 
   const chooseTracksideMount = (
@@ -572,7 +694,8 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
     computePipPixelRectForViewport(viewWidth, viewHeight, pipCorner);
 
   const getPipRectNormalized = (): PipRectNormalized => {
-    if (!replayActive || !pipVisible) {
+    const isPipShown = (replayActive || qualifyingPipActive) && pipVisible && !varActive;
+    if (!isPipShown) {
       return { left: 0, top: 0, width: 0, height: 0, visible: false };
     }
     const { x, y, w, h } = computePipPixelRect();
@@ -591,7 +714,7 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
     const snapshot = latestSnapshot;
     const leader = snapshot ? getLeaderTransform(snapshot, latestTransforms) : undefined;
     const effectivePov: CameraPovMode =
-      snapshot?.phase === 'TRACK_INTRO' ? 'drone' : mode;
+      varActive ? 'finish_cam' : snapshot?.phase === 'TRACK_INTRO' ? 'drone' : mode;
     const targetTr =
       selectedRacerCode &&
       (effectivePov === 'racer_3rd_person' || effectivePov === 'trackside')
@@ -612,15 +735,36 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
     const replayProgress = replayActive
       ? clamp((replayCursorSec - replayStartTimeSec) / totalReplaySpan, 0, 1)
       : 0;
+    const activePipMode: DirectorPipMode = varActive
+      ? 'none'
+      : replayActive
+        ? 'live_during_replay'
+        : qualifyingPipActive
+          ? 'qualifying_launch'
+          : 'none';
+    const pipShown = activePipMode !== 'none' && pipVisible;
 
     return {
       activePov: effectivePov,
-      broadcastBadge: getBroadcastPovBadge(effectivePov, replayActive),
+      broadcastBadge: varActive
+        ? 'PHOTO FINISH VAR'
+        : getBroadcastPovBadge(effectivePov, replayActive),
       directorReason,
       isReplayActive: replayActive,
+      isReplayPendingDelay,
       replayProgress,
-      pipVisible: replayActive && pipVisible,
+      replayStartSimTimeSec: replayActive ? replayStartTimeSec : null,
+      replayCursorSimTimeSec: replayActive ? replayCursorSec : null,
+      pipVisible: pipShown,
       pipCorner,
+      pipMode: activePipMode,
+      pipTargetRacerCode:
+        activePipMode === 'qualifying_launch'
+          ? qualifyingPipCode
+          : activePipMode === 'live_during_replay'
+            ? (leader?.code ?? null)
+            : null,
+      pipRemainingMs: activePipMode === 'qualifying_launch' ? qualifyingPipRemainingMs : 0,
       focusedRacerCode: focusedCode,
       visibleRacerCodes,
       closestVisibleBattle: snapshot ? computeClosestVisibleBattle(snapshot) : null,
@@ -631,6 +775,22 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
         mountRole: effectivePov === 'trackside' ? (activeMount?.role ?? null) : null,
       },
       activeIncident: replayActive ? activeIncident : latestIncident,
+      photoFinishVar:
+        varInfo && (varActive || varStage === 'completed')
+          ? {
+              active: varActive,
+              stage: varStage,
+              winnerCode: varInfo.winnerCode,
+              runnerUpCode: varInfo.runnerUpCode,
+              gapSec: varInfo.gapSec,
+              gapMs: varInfo.gapMs,
+              formattedGap: varInfo.formattedGap,
+              playbackSpeed: varActive && varStage === 'slow_mo' ? PHOTO_FINISH_SLOW_MO_SPEED : 0,
+              freezeFrame:
+                varActive && (varStage === 'freeze_frame' || varStage === 'winner_confirmed'),
+              laserScreenXPercent: varLaserScreenXPercent,
+            }
+          : null,
     };
   };
 
@@ -699,8 +859,66 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
       endReplaySession();
     },
 
+    triggerPhotoFinishVar(photoFinish) {
+      return startPhotoFinishVarSession(photoFinish);
+    },
+
     recordFrame(frame) {
       replayBuffer.push(frame);
+    },
+
+    beginReplayCapture(
+      simTimeSec,
+      gatePx,
+      gatePy,
+      gatePz,
+      gateQx,
+      gateQy,
+      gateQz,
+      gateQw,
+      emActive,
+      emPx,
+      emPy,
+      emPz,
+      emQx,
+      emQy,
+      emQz,
+      emQw,
+      hasEmPos,
+      hasEmQuat,
+    ) {
+      replayBuffer.beginCaptureFrame(
+        simTimeSec,
+        gatePx,
+        gatePy,
+        gatePz,
+        gateQx,
+        gateQy,
+        gateQz,
+        gateQw,
+        emActive,
+        emPx,
+        emPy,
+        emPz,
+        emQx,
+        emQy,
+        emQz,
+        emQw,
+        hasEmPos,
+        hasEmQuat,
+      );
+    },
+
+    writeReplayMarble(code, visible, px, py, pz, qx, qy, qz, qw, speed) {
+      replayBuffer.writeCaptureMarble(code, visible, px, py, pz, qx, qy, qz, qw, speed);
+    },
+
+    endReplayCapture() {
+      replayBuffer.endCaptureFrame();
+    },
+
+    getReplayBufferBackingByteLength() {
+      return replayBuffer.getBackingByteLength();
     },
 
     notifyIncident(incident) {
@@ -759,16 +977,82 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
       const leader = getLeaderTransform(snapshot, transforms);
       const leaderPos = leader?.position ?? sampled.startFinishGate.position;
 
-      if (replayActive && replayFrames.length > 0) {
+      if (snapshot.phase !== 'QUALIFYING_SPRINT' || snapshot.isCooldownActive) {
+        clearQualifyingPipState();
+      }
+
+      if (snapshot.phase === 'FINISHED') {
+        pendingIncident = null;
+        isReplayPendingDelay = false;
+        if (replayActive) {
+          endReplaySession();
+        }
+      }
+
+      if (snapshot.photoFinish?.triggered && pinnedFinishCount === 0 && replayBuffer.size() >= 2) {
+        const pf = snapshot.photoFinish;
+        pinnedFinishCount = replayBuffer.pinTimeWindow(
+          pf.winnerFinishTimeSec - 0.85,
+          pf.runnerUpFinishTimeSec + 0.6,
+        );
+      }
+
+      if (snapshot.phase === 'FINISHED' && snapshot.photoFinish?.triggered && varStage === 'idle') {
+        if (snapshot.phaseClockSec >= 1.4) {
+          startPhotoFinishVarSession(snapshot.photoFinish);
+        }
+      }
+
+      if (varActive && varInfo) {
+        varStageElapsedSec += dt;
+        if (varStage === 'slow_mo') {
+          varCursorSimSec += dt * PHOTO_FINISH_SLOW_MO_SPEED;
+          if (
+            varCursorSimSec >= varInfo.winnerFinishTimeSec ||
+            varStageElapsedSec >= PHOTO_FINISH_MAX_SLOW_MO_WALL_SEC
+          ) {
+            varCursorSimSec = varInfo.winnerFinishTimeSec;
+            varStage = 'freeze_frame';
+            varStageElapsedSec = 0;
+          }
+          varSampledFrame = samplePinnedOrBufferFrame(varCursorSimSec);
+        } else if (varStage === 'freeze_frame') {
+          varSampledFrame = samplePinnedOrBufferFrame(varInfo.winnerFinishTimeSec);
+          if (varStageElapsedSec >= PHOTO_FINISH_FREEZE_SEC) {
+            varStage = 'winner_confirmed';
+            varStageElapsedSec = 0;
+          }
+        } else if (varStage === 'winner_confirmed') {
+          varSampledFrame = samplePinnedOrBufferFrame(varInfo.winnerFinishTimeSec);
+          if (varStageElapsedSec >= PHOTO_FINISH_CONFIRM_SEC) {
+            varStage = 'completed';
+            varActive = false;
+            varSampledFrame = null;
+          }
+        }
+        setCameraFovIfChanged(mainCamera, FINISH_CAM_FOV);
+        mainCamera.position.copy(finishCamPos);
+        mainCamera.lookAt(finishCamLookAt);
+        smoothMainPos.copy(finishCamPos);
+        smoothMainLook.copy(finishCamLookAt);
+        updateVisibleMarbles(wallNowMs, transforms);
+        return buildFocusContext();
+      }
+
+      if (replayActive) {
         replayWallElapsedSec += dt;
-        replayCursorSec += dt * REPLAY_PLAYBACK_SPEED;
+        const speedMultiplier =
+          replayCursorSec < replayAnchorTimeSec - 2.0
+            ? REPLAY_PRE_ROLL_SPEED
+            : REPLAY_PLAYBACK_SPEED;
+        replayCursorSec += dt * speedMultiplier;
         if (
           replayCursorSec >= replayEndTimeSec ||
           replayWallElapsedSec >= REPLAY_MAX_DURATION_SEC
         ) {
           endReplaySession();
         } else {
-          sampledReplayFrame = replayBuffer.sampleAtTime(replayCursorSec);
+          sampledReplayFrame = replayBuffer.sampleAtTimeScratch(replayCursorSec);
         }
       }
 
@@ -792,19 +1076,64 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
           replayAvailable: replayBuffer.getDurationSec() >= 1.2,
           hasPendingIncident: pendingIncident !== null,
           activeIncident: pendingIncident ?? activeIncident ?? latestIncident,
+          qualifyingActiveRunnerCodes: snapshot.qualifyingState?.activeRunnerCodes,
+          qualifyingLatestLaunchCode: snapshot.qualifyingState?.latestLaunchedCode,
+          qualifyingLaunchIndex: snapshot.qualifyingState?.latestLaunchIndex,
+          isQualifyingCooldown:
+            snapshot.phase === 'QUALIFYING_SPRINT' && Boolean(snapshot.isCooldownActive),
         });
         directorReason = decision.reason;
+        isReplayPendingDelay = Boolean(decision.isReplayPendingDelay);
+
+        if (
+          snapshot.phase === 'QUALIFYING_SPRINT' &&
+          decision.pipMode === 'qualifying_launch' &&
+          decision.pipActive &&
+          decision.pipTargetRacerCode
+        ) {
+          qualifyingPipActive = true;
+          qualifyingPipCode = decision.pipTargetRacerCode;
+          qualifyingPipRemainingMs = decision.pipRemainingMs ?? 0;
+          const pipTarget = transforms.find((t) => t.code === qualifyingPipCode);
+          if (pipTarget) {
+            const pipFov = computeDesiredFollowPose(
+              pipTarget,
+              smoothPipDir,
+              dt,
+              tmpPipDesiredPos,
+              tmpPipDesiredLook,
+            );
+            if (qualifyingPipCode !== prevQualifyingPipCode) {
+              smoothPipPos.copy(tmpPipDesiredPos);
+              smoothPipLook.copy(tmpPipDesiredLook);
+            } else {
+              smoothPipPos.lerp(tmpPipDesiredPos, dampAlpha(7.5, dt));
+              smoothPipLook.lerp(tmpPipDesiredLook, dampAlpha(10.0, dt));
+            }
+            setCameraFovIfChanged(pipCamera, pipFov);
+            pipCamera.position.copy(smoothPipPos);
+            pipCamera.lookAt(smoothPipLook);
+          }
+          prevQualifyingPipCode = qualifyingPipCode;
+        } else {
+          qualifyingPipActive = false;
+          qualifyingPipCode = null;
+          qualifyingPipRemainingMs = 0;
+          prevQualifyingPipCode = null;
+        }
 
         if (decision.pov === 'finish_cam') {
           if (replayActive) {
             endReplaySession();
           }
           pendingIncident = null;
+          isReplayPendingDelay = false;
           mode = 'finish_cam';
           previousMode = 'finish_cam';
           selectedRacerCode = decision.targetRacerCode;
         } else if (decision.shouldTriggerReplay && autoReplayEnabled && !replayActive) {
           pipVisible = true;
+          isReplayPendingDelay = false;
           const started = startReplaySession(decision.incident ?? pendingIncident);
           pendingIncident = null;
           if (!started && decision.targetRacerCode) {
@@ -819,6 +1148,7 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
             if (
               pendingIncident &&
               !decision.shouldTriggerReplay &&
+              !decision.isReplayPendingDelay &&
               (snapshot.phase === 'RACING_10_LAPS' || snapshot.phase === 'RED_FLAGGED')
             ) {
               pendingIncident = null;
@@ -909,7 +1239,7 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
         mainCamera.position.copy(smoothMainPos);
         mainCamera.lookAt(smoothMainLook);
 
-        // PiP always tracks live race leader
+        // PiP always tracks live race leader (snap on first replay frame so Qualifying PiP never bleeds over)
         if (leader) {
           const pipFov = computeDesiredFollowPose(
             leader,
@@ -918,11 +1248,19 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
             tmpPipDesiredPos,
             tmpPipDesiredLook,
           );
-          smoothPipPos.lerp(tmpPipDesiredPos, dampAlpha(6.5, dt));
-          smoothPipLook.lerp(tmpPipDesiredLook, dampAlpha(9.0, dt));
+          if (replayJustStarted) {
+            smoothPipPos.copy(tmpPipDesiredPos);
+            smoothPipLook.copy(tmpPipDesiredLook);
+            replayJustStarted = false;
+          } else {
+            smoothPipPos.lerp(tmpPipDesiredPos, dampAlpha(6.5, dt));
+            smoothPipLook.lerp(tmpPipDesiredLook, dampAlpha(9.0, dt));
+          }
           setCameraFovIfChanged(pipCamera, pipFov);
           pipCamera.position.copy(smoothPipPos);
           pipCamera.lookAt(smoothPipLook);
+        } else {
+          replayJustStarted = false;
         }
       } else if (mode === 'spectator') {
         spectatorElapsedSec += dt;
@@ -986,7 +1324,7 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
       } else if (mode === 'finish_cam') {
         smoothMainPos.copy(finishCamPos);
         smoothMainLook.copy(finishCamLookAt);
-        setCameraFovIfChanged(mainCamera, 44);
+        setCameraFovIfChanged(mainCamera, FINISH_CAM_FOV);
         mainCamera.position.copy(finishCamPos);
         mainCamera.lookAt(finishCamLookAt);
       } else if (mode === 'trackside') {
@@ -1066,6 +1404,32 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
     },
 
     render(renderer, scene, applyReplayFrame, restoreLiveFrame) {
+      if (varActive) {
+        let appliedVar = false;
+        let restoredVar = false;
+        try {
+          if (varSampledFrame) {
+            applyReplayFrame(varSampledFrame);
+            appliedVar = true;
+          }
+          renderer.setScissorTest(false);
+          renderer.setViewport(0, 0, viewWidth, viewHeight);
+          renderer.render(scene, mainCamera);
+          if (appliedVar) {
+            restoreLiveFrame();
+            restoredVar = true;
+          }
+        } finally {
+          if (appliedVar && !restoredVar) {
+            restoreLiveFrame();
+          }
+          renderer.setScissorTest(false);
+          renderer.setScissor(0, 0, viewWidth, viewHeight);
+          renderer.setViewport(0, 0, viewWidth, viewHeight);
+        }
+        return;
+      }
+
       if (replayActive && sampledReplayFrame) {
         const prevAutoClear = renderer.autoClear;
         renderer.autoClear = false;
@@ -1112,10 +1476,47 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
         return;
       }
 
-      renderer.setScissorTest(false);
-      renderer.setScissor(0, 0, viewWidth, viewHeight);
-      renderer.setViewport(0, 0, viewWidth, viewHeight);
-      renderer.render(scene, mainCamera);
+      if (qualifyingPipActive && pipVisible) {
+        const prevAutoClear = renderer.autoClear;
+        renderer.autoClear = false;
+        try {
+          // Pass 1: Main Qualifying Follow Viewport
+          renderer.setScissorTest(false);
+          renderer.setViewport(0, 0, viewWidth, viewHeight);
+          renderer.clear(true, true, true);
+          renderer.render(scene, mainCamera);
+
+          // Pass 2: Qualifying Launch Cam PiP Viewport (bottom-right)
+          const rect = computePipPixelRect();
+          const pipAspect = rect.w / rect.h;
+          if (Math.abs(pipCamera.aspect - pipAspect) > 1e-4) {
+            pipCamera.aspect = pipAspect;
+            pipCamera.updateProjectionMatrix();
+          }
+          renderer.setScissorTest(true);
+          renderer.setViewport(rect.x, rect.y, rect.w, rect.h);
+          renderer.setScissor(rect.x, rect.y, rect.w, rect.h);
+          renderer.clear(true, true, true);
+          renderer.render(scene, pipCamera);
+        } finally {
+          renderer.setScissorTest(false);
+          renderer.setScissor(0, 0, viewWidth, viewHeight);
+          renderer.setViewport(0, 0, viewWidth, viewHeight);
+          renderer.autoClear = prevAutoClear;
+        }
+        return;
+      }
+
+      try {
+        renderer.setScissorTest(false);
+        renderer.setScissor(0, 0, viewWidth, viewHeight);
+        renderer.setViewport(0, 0, viewWidth, viewHeight);
+        renderer.render(scene, mainCamera);
+      } finally {
+        renderer.setScissorTest(false);
+        renderer.setScissor(0, 0, viewWidth, viewHeight);
+        renderer.setViewport(0, 0, viewWidth, viewHeight);
+      }
     },
 
     getFocusContext: buildFocusContext,
@@ -1124,7 +1525,7 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
       const rect = computePipPixelRect();
       return {
         ...rect,
-        visible: replayActive && pipVisible,
+        visible: (replayActive || qualifyingPipActive) && pipVisible && !varActive,
       };
     },
 
@@ -1132,12 +1533,19 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
       replayBuffer.clear();
       endReplaySession();
       replayWallElapsedSec = 0;
-      replayFrames = [];
       visibleRacerCodes = [];
       replayCooldownUntilSec = -999;
       latestIncident = null;
       activeIncident = null;
       pendingIncident = null;
+      isReplayPendingDelay = false;
+      clearQualifyingPipState();
+      pinnedFinishCount = 0;
+      varActive = false;
+      varStage = 'idle';
+      varInfo = null;
+      varStageElapsedSec = 0;
+      varSampledFrame = null;
       director?.reset();
       directorStartMs = null;
     },

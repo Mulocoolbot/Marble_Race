@@ -12,6 +12,7 @@ import {
   Wind,
 } from 'lucide-react';
 import type { NeuralTtsLoadProgress } from '../../audio/neuralTtsEngine';
+import { COUNTRY_BY_CODE } from '../../data/countries';
 import { REGION_BY_ID } from '../../data/regions';
 import { getBroadcastPovBadge } from '../../racing3d/cameraDirector';
 import type { CameraPovMode } from '../../racing3d/cameraManager';
@@ -27,6 +28,7 @@ import { RecordingControls } from '../RecordingControls';
 import { BroadcastBannerOverlay } from './BroadcastBannerOverlay';
 import { BroadcastLeaderboard } from './BroadcastLeaderboard';
 import { LiveSubtitleBar } from './LiveSubtitleBar';
+import { PhotoFinishVarOverlay } from './PhotoFinishVarOverlay';
 import { QualifyingLeaderboardOverlay } from './QualifyingLeaderboardOverlay';
 
 export interface BroadcastHudProps {
@@ -300,29 +302,49 @@ export function BroadcastHud({
         )
       )}
 
-      {focus?.isReplayActive && pipRect?.visible && (
-        <div
-          data-testid="live-pip-frame"
-          style={{
-            left: `${(pipRect.left * 100).toFixed(2)}%`,
-            top: `${(pipRect.top * 100).toFixed(2)}%`,
-            width: `${(pipRect.width * 100).toFixed(2)}%`,
-            height: `${(pipRect.height * 100).toFixed(2)}%`,
-          }}
-          className="pointer-events-none absolute z-20 rounded-lg border-2 border-[#F4F6FA]/90 shadow-lg"
-        >
-          <div className="flex items-center justify-between px-1.5 py-1">
-            <span className="rounded bg-[#E10600] px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white">
-              Live Race
-            </span>
-          </div>
-        </div>
+      {focus?.photoFinishVar?.active && (
+        <PhotoFinishVarOverlay varState={focus.photoFinishVar} racerRoster={racerRoster} />
       )}
+
+      {(focus?.isReplayActive || focus?.pipMode === 'qualifying_launch' || focus?.pipVisible) &&
+        pipRect?.visible && (
+          <div
+            data-testid="live-pip-frame"
+            style={{
+              left: `${(pipRect.left * 100).toFixed(2)}%`,
+              top: `${(pipRect.top * 100).toFixed(2)}%`,
+              width: `${(pipRect.width * 100).toFixed(2)}%`,
+              height: `${(pipRect.height * 100).toFixed(2)}%`,
+            }}
+            className="pointer-events-none absolute z-20 rounded-lg border-2 border-[#F4F6FA]/90 shadow-lg transition-opacity duration-300"
+          >
+            <div className="flex items-center justify-between px-1.5 py-1">
+              {focus.pipMode === 'qualifying_launch' && focus.pipTargetRacerCode ? (
+                <span
+                  data-testid="qualifying-pip-launch-cam"
+                  className="truncate rounded bg-[#E10600] px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white"
+                >
+                  LAUNCH CAM •{' '}
+                  {racerRoster?.[focus.pipTargetRacerCode] ??
+                    COUNTRY_BY_CODE[focus.pipTargetRacerCode]?.name ??
+                    focus.pipTargetRacerCode}
+                </span>
+              ) : (
+                <span className="rounded bg-[#E10600] px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white">
+                  Live Race
+                </span>
+              )}
+            </div>
+          </div>
+        )}
 
       <div
         data-testid="hud-subtitle-safe-zone"
         className={`pointer-events-none absolute inset-x-2.5 bottom-2.5 z-20 flex flex-col items-center gap-2 sm:inset-x-4 sm:bottom-3.5 md:pl-[268px] lg:pl-[284px] lg:pr-[340px] ${
-          focus?.isReplayActive && pipRect?.visible ? 'md:pr-[248px]' : 'md:pr-4'
+          (focus?.isReplayActive || focus?.pipMode === 'qualifying_launch' || focus?.pipVisible) &&
+          pipRect?.visible
+            ? 'md:pr-[248px]'
+            : 'md:pr-4'
         }`}
       >
         {snapshot?.phase === 'TRACK_INTRO' && track && (
