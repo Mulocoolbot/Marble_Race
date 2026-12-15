@@ -6,7 +6,13 @@ export const OPENING_TOTAL_BEATS = 24;
 export const OPENING_BEAT_MS = 60_000 / OPENING_SEQUENCE_BPM;
 export const DEFAULT_ANTHEM_VOLUME = 0.55;
 
-export type AnthemMode = 'idle' | 'menu' | 'opening' | 'fading_out';
+export type AnthemMode =
+  | 'idle'
+  | 'menu'
+  | 'opening'
+  | 'highlights'
+  | 'podium_fanfare'
+  | 'fading_out';
 
 export type OpeningSceneId =
   | 'logo_reveal'
@@ -62,6 +68,10 @@ export interface AnthemEngine {
   stop(): void;
   playOpeningSequence(callbacks?: OpeningSequenceCallbacks): OpeningSequenceHandle;
   stopOpeningSequence(): void;
+  startHighlightMusic(fadeInSec?: number): void;
+  stopHighlightMusic(fadeOutSec?: number): void;
+  playPodiumFanfare(durationSec?: number): void;
+  stopPodiumFanfare(): void;
   setMuted(muted: boolean): void;
   toggleMute(): void;
   setVolume(volume: number): void;
@@ -154,9 +164,12 @@ export function createAnthemEngine(): AnthemEngine {
   let nextStepTime = 0;
   let stepIndex = 0;
 
-  // Opening sequence state
+  // Opening sequence & podium fanfare state
   let openingTimers: ReturnType<typeof setTimeout>[] = [];
   let openingRunToken = 0;
+  let fanfareTimers: ReturnType<typeof setTimeout>[] = [];
+  let fanfareRunToken = 0;
+  let modeGainMultiplier = 1.0;
 
   // Track every live Web Audio voice so stop() / fadeOut() / dispose() can silence them immediately
   const activeVoices = new Map<AudioScheduledSourceNode, readonly AudioNode[]>();
@@ -224,10 +237,17 @@ export function createAnthemEngine(): AnthemEngine {
     openingTimers = [];
   };
 
+  const clearFanfareTimers = (): void => {
+    for (const timer of fanfareTimers) {
+      clearTimeout(timer);
+    }
+    fanfareTimers = [];
+  };
+
   const applyVolumeGain = (): void => {
     if (!ctx || !volumeGain) return;
     const now = ctx.currentTime;
-    const target = muted ? 0 : volume;
+    const target = muted ? 0 : volume * modeGainMultiplier;
     if (typeof volumeGain.gain.setTargetAtTime === 'function') {
       volumeGain.gain.setTargetAtTime(target, now, 0.03);
     } else {
@@ -488,7 +508,7 @@ export function createAnthemEngine(): AnthemEngine {
   };
 
   const runMenuSchedulerTick = (): void => {
-    if (!ctx || ctx.state !== 'running' || mode !== 'menu') return;
+    if (!ctx || ctx.state !== 'running' || (mode !== 'menu' && mode !== 'highlights')) return;
     const stepDurSec = 60 / MENU_ANTHEM_BPM / 4;
     const horizon = ctx.currentTime + 0.16;
     if (nextStepTime < ctx.currentTime - 0.1) {
@@ -583,9 +603,10 @@ export function createAnthemEngine(): AnthemEngine {
     clearFadeOutTimer();
     clearMenuScheduler();
     stopActiveVoices();
-    if (mode === 'menu' || mode === 'fading_out') {
+    if (mode === 'menu' || mode === 'highlights' || mode === 'fading_out') {
       mode = 'idle';
       playing = false;
+      modeGainMultiplier = 1.0;
       notify();
     }
   };
@@ -600,6 +621,22 @@ export function createAnthemEngine(): AnthemEngine {
     if (mode === 'opening') {
       mode = 'idle';
       playing = false;
+      modeGainMultiplier = 1.0;
+      notify();
+    }
+  };
+
+  const stopPodiumFanfareImpl = (): void => {
+    fanfareRunToken += 1;
+    clearFanfareTimers();
+    stopActiveVoices();
+    if (ctx) {
+      rampFadeGain(0.0001, 0.03);
+    }
+    if (mode === 'podium_fanfare') {
+      mode = 'idle';
+      playing = false;
+      modeGainMultiplier = 1.0;
       notify();
     }
   };
@@ -607,10 +644,12 @@ export function createAnthemEngine(): AnthemEngine {
   const startMenuAnthemImpl = (fadeInSec = 0.9): void => {
     if (disposed) return;
     stopOpeningImpl();
+    stopPodiumFanfareImpl();
     clearFadeOutTimer();
     ensureGraph();
 
     const wasAlreadyMenu = mode === 'menu' && playing;
+    modeGainMultiplier = 1.0;
     mode = 'menu';
     playing = true;
 
@@ -626,6 +665,82 @@ export function createAnthemEngine(): AnthemEngine {
     if (!wasAlreadyMenu) {
       notify();
     }
+  };
+
+  const startHighlightMusicImpl = (fadeInSec = 0.6): void => {
+    if (disposed) return;
+    stopOpeningImpl();
+    stopPodiumFanfareImpl();
+    clearFadeOutTimer();
+    ensureGraph();
+
+    const wasAlreadyHighlights = mode === 'highlights' && playing;
+    modeGainMultiplier = 0.55;
+    mode = 'highlights';
+    playing = true;
+
+    if (ctx) {
+      applyVolumeGain();
+      rampFadeGain(1.0, fadeInSec);
+      if (!menuTimerId) {
+        nextStepTime = ctx.currentTime + 0.04;
+        menuTimerId = setInterval(runMenuSchedulerTick, 50);
+      }
+    }
+
+    if (!wasAlreadyHighlights) {
+      notify();
+    }
+  };
+
+  const playPodiumFanfareImpl = (durationSec = 5.2): void => {
+    if (disposed) return;
+    stopOpeningImpl();
+    stopMenuLoop();
+    stopPodiumFanfareImpl();
+    ensureGraph();
+
+    const token = ++fanfareRunToken;
+    const clampedDuration = Math.max(1.5, durationSec);
+    modeGainMultiplier = 0.9;
+    mode = 'podium_fanfare';
+    playing = true;
+    if (ctx) {
+      applyVolumeGain();
+      rampFadeGain(1.0, 0.08);
+      if (ctx.state === 'running' && !muted) {
+        const base = ctx.currentTime + 0.04;
+        const hits: readonly { readonly at: number; readonly lead: number; readonly chord: readonly [number, number, number]; readonly dur: number }[] = [
+          { at: 0.0, lead: 523.25, chord: [261.63, 329.63, 392.0], dur: 0.55 },
+          { at: 0.52, lead: 659.25, chord: [261.63, 329.63, 392.0], dur: 0.45 },
+          { at: 0.96, lead: 783.99, chord: [293.66, 369.99, 440.0], dur: 0.65 },
+          { at: 1.65, lead: 1046.5, chord: [392.0, 493.88, 587.33], dur: 1.45 },
+          { at: 3.15, lead: 1174.66, chord: [293.66, 369.99, 440.0], dur: Math.max(1.2, clampedDuration - 3.25) },
+        ];
+        for (const hit of hits) {
+          if (hit.at >= clampedDuration - 0.3) continue;
+          const when = base + hit.at;
+          triggerKick(when, 0.44);
+          triggerSnare(when, 0.14, 0.24);
+          triggerLeadNote(when, hit.lead, hit.dur * 0.9, 0.115);
+          triggerStringPad(when, hit.chord, hit.dur, 0.09);
+          triggerBassPulse(when, hit.chord[0] * 0.25, Math.min(0.85, hit.dur), 0.18);
+        }
+      }
+    }
+    notify();
+
+    const endTimer = setTimeout(() => {
+      if (disposed || token !== fanfareRunToken) return;
+      fanfareTimers = [];
+      if (mode === 'podium_fanfare') {
+        mode = 'idle';
+        playing = false;
+        modeGainMultiplier = 1.0;
+        notify();
+      }
+    }, Math.round(clampedDuration * 1000));
+    fanfareTimers.push(endTimer);
   };
 
   return {
@@ -644,6 +759,8 @@ export function createAnthemEngine(): AnthemEngine {
       clearMenuScheduler();
       openingRunToken += 1;
       clearOpeningTimers();
+      fanfareRunToken += 1;
+      clearFanfareTimers();
       mode = 'fading_out';
       if (ctx) {
         rampFadeGain(0.0001, durationSec);
@@ -658,12 +775,14 @@ export function createAnthemEngine(): AnthemEngine {
         stopActiveVoices();
         mode = 'idle';
         playing = false;
+        modeGainMultiplier = 1.0;
         notify();
       }, waitMs);
     },
 
     stop() {
       stopOpeningImpl();
+      stopPodiumFanfareImpl();
       stopMenuLoop();
       if (ctx) {
         rampFadeGain(0.0001, 0.02);
@@ -726,6 +845,18 @@ export function createAnthemEngine(): AnthemEngine {
 
     stopOpeningSequence: stopOpeningImpl,
 
+    startHighlightMusic: startHighlightMusicImpl,
+
+    stopHighlightMusic(fadeOutSec = 0.45) {
+      if (mode === 'highlights') {
+        this.fadeOut(fadeOutSec);
+      }
+    },
+
+    playPodiumFanfare: playPodiumFanfareImpl,
+
+    stopPodiumFanfare: stopPodiumFanfareImpl,
+
     setMuted(nextMuted) {
       muted = nextMuted;
       if (!nextMuted && (unlocked || masterBus.getState().unlocked)) {
@@ -758,9 +889,11 @@ export function createAnthemEngine(): AnthemEngine {
       if (disposed) return;
       disposed = true;
       openingRunToken += 1;
+      fanfareRunToken += 1;
       clearFadeOutTimer();
       clearMenuScheduler();
       clearOpeningTimers();
+      clearFanfareTimers();
       stopActiveVoices();
       listeners.clear();
       playing = false;

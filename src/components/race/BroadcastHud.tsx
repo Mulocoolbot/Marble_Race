@@ -30,6 +30,7 @@ import { BroadcastLeaderboard } from './BroadcastLeaderboard';
 import { LiveSubtitleBar } from './LiveSubtitleBar';
 import { PhotoFinishVarOverlay } from './PhotoFinishVarOverlay';
 import { QualifyingLeaderboardOverlay } from './QualifyingLeaderboardOverlay';
+import { RaceHighlightsOverlay } from './RaceHighlightsOverlay';
 
 export interface BroadcastHudProps {
   readonly viewportRef: RefObject<HTMLDivElement | null>;
@@ -98,6 +99,7 @@ export function BroadcastHud({
   const snapshot = hud?.telemetry ?? null;
   const focus = hud?.cameraFocus ?? null;
   const pipRect = hud?.pipRect ?? null;
+  const highlightsActive = Boolean(hud?.highlights?.active);
   const activePov: CameraPovMode = focus?.activePov ?? 'follow_leader';
   const povBadge =
     focus?.broadcastBadge ?? getBroadcastPovBadge(activePov, focus?.isReplayActive ?? false);
@@ -284,7 +286,8 @@ export function BroadcastHud({
         </div>
       ) : (
         snapshot &&
-        snapshot.phase !== 'TRACK_INTRO' && (
+        snapshot.phase !== 'TRACK_INTRO' &&
+        !highlightsActive && (
           <div
             data-testid="hud-left-tower-safe-zone"
             className="pointer-events-auto absolute left-2.5 top-[108px] z-20 w-[196px] max-w-[264px] sm:left-4 sm:top-[68px] sm:w-[248px] lg:w-[264px]"
@@ -302,7 +305,15 @@ export function BroadcastHud({
         )
       )}
 
-      {focus?.photoFinishVar?.active && (
+      {highlightsActive && hud?.highlights && (
+        <RaceHighlightsOverlay
+          highlights={hud.highlights}
+          racerRoster={racerRoster}
+          trackName={track?.name}
+        />
+      )}
+
+      {focus?.photoFinishVar?.active && !highlightsActive && (
         <PhotoFinishVarOverlay varState={focus.photoFinishVar} racerRoster={racerRoster} />
       )}
 

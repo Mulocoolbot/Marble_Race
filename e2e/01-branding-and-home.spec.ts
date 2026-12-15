@@ -40,14 +40,23 @@ test.describe('Phase 5 & 6 — Ultra-Clean Title Screen, Main Menu, Settings Per
     expect(themeColors.bg).toBe('rgb(10, 12, 16)');
     expect(themeColors.btnBg).toBe('rgb(225, 6, 0)');
 
-    // 1b. Open Settings Modal, toggle preferences, verify localStorage persistence across reload, then reset
+    // 1b. Open Settings Modal, verify preload cache status + Local AI toggle, persist across reload, then reset
     await page.getByTestId('menu-settings-button').click();
     const settingsDialog = page.getByRole('dialog', { name: /Broadcast & Audio Settings/i });
     await expect(settingsDialog).toBeVisible();
     await assertNoSparklesIcon(page);
 
+    const cacheStatusBadge = settingsDialog.getByTestId('settings-broadcast-assets-status');
+    await expect(cacheStatusBadge).toBeVisible();
+    await expect(cacheStatusBadge).not.toBeEmpty();
+
+    const localAiToggle = settingsDialog.getByTestId('settings-local-ai-toggle');
+    await expect(localAiToggle).toBeVisible();
+    await expect(localAiToggle).toHaveAttribute('aria-pressed', 'true');
+
     await settingsDialog.getByTestId('settings-master-mute').click();
     await settingsDialog.getByTestId('settings-commentator-toggle').click();
+    await localAiToggle.click();
 
     const storedAfterToggle = await page.evaluate((key: string) => {
       const raw = window.localStorage.getItem(key);
@@ -56,6 +65,7 @@ test.describe('Phase 5 & 6 — Ultra-Clean Title Screen, Main Menu, Settings Per
     expect(storedAfterToggle).toMatchObject({
       masterMuted: true,
       commentatorEnabled: false,
+      localAiCommentaryEnabled: false,
     });
 
     await settingsDialog.getByRole('button', { name: /^Done$/i }).click();
@@ -73,6 +83,10 @@ test.describe('Phase 5 & 6 — Ultra-Clean Title Screen, Main Menu, Settings Per
       'aria-pressed',
       'false',
     );
+    await expect(reloadedDialog.getByTestId('settings-local-ai-toggle')).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
 
     await reloadedDialog.getByRole('button', { name: /Reset Defaults/i }).click();
     await reloadedDialog.getByRole('button', { name: /^Done$/i }).click();
@@ -83,6 +97,7 @@ test.describe('Phase 5 & 6 — Ultra-Clean Title Screen, Main Menu, Settings Per
     expect(storedAfterReset).toMatchObject({
       masterMuted: false,
       commentatorEnabled: true,
+      localAiCommentaryEnabled: true,
     });
 
     // 2. Click START -> MainMenuPage (without 3D Track Sandbox, with top-right Back & Settings)

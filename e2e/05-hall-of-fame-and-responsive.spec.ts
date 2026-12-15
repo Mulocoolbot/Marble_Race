@@ -188,8 +188,65 @@ test.describe('Phase 5 — Hall of Fame Tabs, 70-Track Search/Filter & Responsiv
     errors.assertZeroErrors();
   });
 
+  test('enforces Mobile Landscape Lock in mobile portrait (390x844), hides on landscape (844x390), and never blocks narrow desktop windows', async ({
+    browser,
+    page,
+  }) => {
+    const desktopErrors = attachErrorWatchers(page);
+
+    // 0. Narrow Desktop Browser (420x844, pointer: fine, non-touch) -> Guard MUST NOT activate
+    await page.setViewportSize({ width: 420, height: 844 });
+    await page.goto('/');
+    await expect(page.getByRole('region', { name: 'Marble GP Title Screen' })).toBeVisible();
+    await expect(page.getByTestId('mobile-landscape-guard')).toHaveCount(0);
+    desktopErrors.assertZeroErrors();
+
+    // 1. Mobile Touch Context in Portrait (390x844) -> Rotate-to-Landscape Guard Overlay MUST appear
+    const mobileContext = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const mobilePage = await mobileContext.newPage();
+    const mobileErrors = attachErrorWatchers(mobilePage);
+    await seedAuthenticatedE2eUser(mobilePage);
+    await seedHallOfFameData(mobilePage);
+
+    try {
+      await mobilePage.goto('/');
+
+      const landscapeGuard = mobilePage.getByTestId('mobile-landscape-guard');
+      await expect(landscapeGuard).toBeVisible();
+      await expect(landscapeGuard.locator('svg').first()).toBeVisible();
+      await expect(landscapeGuard).toContainText(
+        /Rotate your device to landscape to watch Marble GP/i,
+      );
+      await assertNoHorizontalOverflow(mobilePage, 'Mobile Portrait Landscape Guard (390x844)');
+
+      // 2. Rotate Mobile Touch Context to Landscape (844x390) -> Guard disappears smoothly and full UI works with 0 horizontal overflow
+      await mobilePage.setViewportSize({ width: 844, height: 390 });
+      await expect(landscapeGuard).toHaveCount(0);
+      await expect(
+        mobilePage.getByRole('region', { name: 'Marble GP Title Screen' }),
+      ).toBeVisible();
+      await assertNoHorizontalOverflow(mobilePage, 'HomePage (mobile landscape 844x390)');
+
+      await mobilePage.getByRole('button', { name: /^START$/i }).click();
+      await expect(mobilePage.getByRole('region', { name: 'Main Menu' })).toBeVisible();
+      await assertNoHorizontalOverflow(mobilePage, 'MainMenuPage (mobile landscape 844x390)');
+
+      await mobilePage.getByRole('button', { name: /Hall of Fame/i }).click();
+      await expect(mobilePage.getByRole('region', { name: 'Hall of Fame' })).toBeVisible();
+      await assertNoHorizontalOverflow(mobilePage, 'HallOfFamePage (mobile landscape 844x390)');
+
+      mobileErrors.assertZeroErrors();
+    } finally {
+      await mobileContext.close();
+    }
+  });
+
   for (const viewport of [
-    { label: 'mobile 390x844', width: 390, height: 844 },
+    { label: 'mobile landscape 844x390', width: 844, height: 390 },
     { label: 'tablet 768x1024', width: 768, height: 1024 },
   ] as const) {
     test(`renders HomePage, MainMenuPage, HallOfFamePage, SlotSelectPage, and ChampionshipHubPage without horizontal overflow on ${viewport.label}`, async ({

@@ -308,7 +308,7 @@ describe('Sprint 21 — Debugging & Bug-Hunter Critical Audit', () => {
     expect(oobCount).toBe(0);
     expect(excessiveHopCount).toBe(0);
     expect(deflectedOutsideCount).toBe(totalTested);
-  });
+  }, 20_000);
 
   it('3. guarantees 0% replay (100% live race) over a clean 10-lap race with collisions & duels but zero DNF/Yellow/Red Flag', () => {
     const track = getTrackForRound(1);

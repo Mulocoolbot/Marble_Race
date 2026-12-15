@@ -127,6 +127,11 @@
   .mgp-draw-flash-gold {
     animation: mgp-draw-flash-gold 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
   }
+
+  .mgp-rotate-landscape {
+    transform-origin: center;
+    animation: mgp-rotate-landscape 2.2s ease-in-out infinite;
+  }
 }
 
 @keyframes mgp-orbit {
@@ -233,6 +238,21 @@
   }
 }
 
+@keyframes mgp-rotate-landscape {
+  0%,
+  15% {
+    transform: rotate(0deg);
+  }
+  45%,
+  75% {
+    transform: rotate(-90deg);
+  }
+  95%,
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mgp-orbit-ring,
   .mgp-logo-pulse,
@@ -242,7 +262,8 @@
   .mgp-wipe-out,
   .mgp-rec-dot,
   .mgp-draw-flash-red,
-  .mgp-draw-flash-gold {
+  .mgp-draw-flash-gold,
+  .mgp-rotate-landscape {
     animation: none;
   }
 }

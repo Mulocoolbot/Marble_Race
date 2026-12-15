@@ -69,12 +69,14 @@ test.describe('Sprint 19–22 — Fullscreen Live Race, Clean HUD Safe Zones, Se
       await expect(arena.getByRole('button', { name: pattern })).toHaveCount(0);
     }
 
-    // 3c. Mid-race Settings Modal opens, saves to localStorage, and closes cleanly
+    // 3c. Mid-race Settings Modal opens, shows preload cache + Local AI toggle, saves to localStorage, and closes cleanly
     const hudSettingsBtn = arena.getByTestId('hud-settings-button');
     await expect(hudSettingsBtn).toBeVisible();
     await hudSettingsBtn.click();
     const settingsDialog = page.getByRole('dialog', { name: /Broadcast & Audio Settings/i });
     await expect(settingsDialog).toBeVisible();
+    await expect(settingsDialog.getByTestId('settings-broadcast-assets-status')).toBeVisible();
+    await expect(settingsDialog.getByTestId('settings-local-ai-toggle')).toBeVisible();
     await settingsDialog.getByTestId('settings-master-mute').click();
     const savedMidRace = await page.evaluate((key: string) => {
       const raw = window.localStorage.getItem(key);
@@ -131,6 +133,58 @@ test.describe('Sprint 19–22 — Fullscreen Live Race, Clean HUD Safe Zones, Se
     // 6. Clean exit back to hub
     await arena.getByRole('button', { name: /Exit Arena/i }).click();
     await expect(page.getByRole('region', { name: 'Championship Hub' })).toBeVisible();
+
+    errors.assertZeroErrors();
+  });
+
+  test('verifies StartingGridLineupView, PhotoFinishVarOverlay, RaceHighlightsOverlay, and RacePodiumCeremonyView without console errors', async ({
+    page,
+  }) => {
+    const errors = attachErrorWatchers(page);
+
+    // 1. StartingGridLineupView
+    await page.goto('/?e2ePreview=starting-grid');
+    const gridView = page.getByTestId('starting-grid-lineup-view');
+    await expect(gridView).toBeVisible();
+    await expect(gridView.getByTestId('pole-position-spotlight')).toContainText('Raka Putra');
+    await expect(gridView.getByTestId('starting-grid-slot-p2')).toContainText('+0.142s');
+    await assertNoSparklesIcon(page);
+
+    // 2. PhotoFinishVarOverlay
+    await page.goto('/?e2ePreview=photo-finish-var');
+    const varOverlay = page.getByTestId('photo-finish-var-overlay');
+    await expect(varOverlay).toBeVisible();
+    await expect(varOverlay.getByTestId('photo-finish-var-banner')).toContainText(
+      'OFFICIAL WINNER CONFIRMED',
+    );
+    await expect(varOverlay.getByTestId('photo-finish-laser-line')).toBeVisible();
+    await expect(varOverlay.getByTestId('photo-finish-comparison-card')).toContainText('+0.012s');
+    await assertNoSparklesIcon(page);
+
+    // 3. RaceHighlightsOverlay
+    await page.goto('/?e2ePreview=race-highlights');
+    const highlightsOverlay = page.getByTestId('race-highlights-overlay');
+    await expect(highlightsOverlay).toBeVisible();
+    await expect(highlightsOverlay).toContainText('RACE HIGHLIGHTS');
+    await expect(highlightsOverlay.getByTestId('highlights-segment-label')).toContainText(
+      'BATTLE FOR THE LEAD',
+    );
+    await expect(highlightsOverlay.getByTestId('highlights-clip-counter')).toContainText(
+      'Clip 2 / 5',
+    );
+    await assertNoSparklesIcon(page);
+
+    // 4. RacePodiumCeremonyView (3D WebGL podium + lower-third)
+    await page.goto('/?e2ePreview=race-podium');
+    const podiumView = page.getByTestId('race-podium-ceremony-view');
+    await expect(podiumView).toBeVisible();
+    await expect(podiumView.getByTestId('race-podium-3d-viewport').locator('canvas')).toBeVisible();
+    await expect(podiumView.getByTestId('podium-lower-third')).toContainText('Raka Putra');
+    await expect(podiumView.getByTestId('podium-lower-third')).toContainText('02:04.318');
+    await expect(
+      podiumView.getByRole('button', { name: /Continue to Official Results/i }),
+    ).toBeVisible();
+    await assertNoSparklesIcon(page);
 
     errors.assertZeroErrors();
   });

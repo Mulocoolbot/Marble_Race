@@ -196,6 +196,7 @@ export interface CameraManager {
   getFocusContext(): CameraFocusContext;
   getPipRectNormalized(): PipRectNormalized;
   getPipPixelRect(): { readonly x: number; readonly y: number; readonly w: number; readonly h: number; readonly visible: boolean };
+  getReplayBuffer?(): ReplayBuffer;
   clearReplayBuffer(): void;
 }
 
@@ -1527,6 +1528,10 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
         ...rect,
         visible: (replayActive || qualifyingPipActive) && pipVisible && !varActive,
       };
+    },
+
+    getReplayBuffer() {
+      return replayBuffer;
     },
 
     clearReplayBuffer() {

@@ -19,6 +19,7 @@ export interface StartingGridLineupViewProps {
   readonly isLoading?: boolean;
   readonly errorMessage?: string | null;
   readonly autoAdvanceMs?: number | null;
+  readonly onBeforeAutoAdvance?: () => Promise<void>;
   readonly onContinueToMainRace: () => void;
   readonly onRetryLoad?: () => void;
 }
@@ -33,6 +34,7 @@ export function StartingGridLineupView({
   isLoading = false,
   errorMessage = null,
   autoAdvanceMs = 7500,
+  onBeforeAutoAdvance,
   onContinueToMainRace,
   onRetryLoad,
 }: StartingGridLineupViewProps) {
@@ -46,18 +48,27 @@ export function StartingGridLineupView({
     if (!autoAdvanceMs || autoAdvanceMs <= 0 || isLoading || errorMessage || slots.length === 0) {
       return undefined;
     }
+    let cancelled = false;
     const deadline = Date.now() + autoAdvanceMs;
     const tick = window.setInterval(() => {
       setRemainingSec(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
     }, 250);
     const done = window.setTimeout(() => {
-      onContinueToMainRace();
+      const guard = onBeforeAutoAdvance ? onBeforeAutoAdvance() : Promise.resolve();
+      void guard
+        .catch(() => undefined)
+        .then(() => {
+          if (!cancelled) {
+            onContinueToMainRace();
+          }
+        });
     }, autoAdvanceMs);
     return () => {
+      cancelled = true;
       window.clearInterval(tick);
       window.clearTimeout(done);
     };
-  }, [autoAdvanceMs, errorMessage, isLoading, onContinueToMainRace, slots.length]);
+  }, [autoAdvanceMs, errorMessage, isLoading, onBeforeAutoAdvance, onContinueToMainRace, slots.length]);
 
   return (
     <section

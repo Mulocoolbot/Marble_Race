@@ -6,8 +6,16 @@ import { AuthModal } from './components/AuthModal';
 import { LogoLoadingScreen } from './components/brand/LogoLoadingScreen';
 import { LogoWipeTransition } from './components/brand/LogoWipeTransition';
 import { ChampionshipOpeningModal } from './components/cinematic/ChampionshipOpeningModal';
+import { MobileOrientationGuard } from './components/MobileOrientationGuard';
+import { tryLockLandscapeOrientation } from './components/mobileOrientationHelpers';
+import { E2eBroadcastPreview } from './components/race/E2eBroadcastPreview';
+import { resolveE2eBroadcastPreviewMode } from './components/race/e2eBroadcastPreviewHelper';
 import { PostRaceResultFlow } from './components/race/PostRaceResultFlow';
 import { PreRoundStandingsView } from './components/race/PreRoundStandingsView';
+import {
+  RacePodiumCeremonyView,
+  type PodiumFinishTiming,
+} from './components/race/RacePodiumCeremonyView';
 import { SettingsModal } from './components/SettingsModal';
 import {
   captureRankMap,
@@ -72,6 +80,17 @@ type BroadcastRoundFlowState =
       readonly scenario: RaceScenario;
     }
   | {
+      readonly kind: 'race_podium';
+      readonly race: RaceRecord;
+      readonly updatedStanding: GroupStanding;
+      readonly preRoundRanks: Readonly<Record<CountryCode, number>>;
+      readonly quota: StandingQuotaConfig;
+      readonly previousStage: StageId;
+      readonly nextStage: StageId;
+      readonly trackRecordBreak?: TrackRecordBreakResult | null;
+      readonly finishTimings?: Readonly<Record<CountryCode, PodiumFinishTiming>>;
+    }
+  | {
       readonly kind: 'post_race';
       readonly race: RaceRecord;
       readonly updatedStanding: GroupStanding;
@@ -94,6 +113,13 @@ export function App() {
   const anthemEngine = useMemo(() => getAnthemEngine(), []);
   const [anthemState, setAnthemState] = useState(() => anthemEngine.getState());
   const timerRef = useRef<number | null>(null);
+  const podiumTimingsRef = useRef<Readonly<Record<CountryCode, PodiumFinishTiming>> | undefined>(
+    undefined,
+  );
+  const broadcastKindRef = useRef<BroadcastRoundFlowState['kind']>('idle');
+  useEffect(() => {
+    broadcastKindRef.current = broadcastFlow.kind;
+  }, [broadcastFlow.kind]);
 
   const auth = useAuthSlice();
   const ui = useUiSlice();
@@ -129,14 +155,15 @@ export function App() {
     ui.currentView === 'countries' ||
     ui.currentView === 'hall_of_fame';
 
-  const shouldPlayMenuAnthem = isMenuView && pendingOpening === null;
+  const shouldPlayMenuAnthem =
+    isMenuView && pendingOpening === null && broadcastFlow.kind !== 'race_podium';
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
 
     return installGlobalAudioUnlock(() => {
       const storeState = useGameStore.getState();
-      if (storeState.currentView === 'live_race') {
+      if (storeState.currentView === 'live_race' || broadcastKindRef.current === 'race_podium') {
         return;
       }
       anthemEngine.unlock();
@@ -145,7 +172,8 @@ export function App() {
         !prefs.masterMuted &&
         prefs.anthemEnabled &&
         !anthemEngine.getState().playing &&
-        anthemEngine.getState().mode !== 'opening'
+        anthemEngine.getState().mode !== 'opening' &&
+        anthemEngine.getState().mode !== 'podium_fanfare'
       ) {
         anthemEngine.startMenuAnthem(0.9);
       }
@@ -196,7 +224,7 @@ export function App() {
       anthemEngine.setMuted(effectiveMuted);
     }
 
-    if (pendingOpening !== null) {
+    if (pendingOpening !== null || broadcastFlow.kind === 'race_podium') {
       return;
     }
     if (ui.currentView === 'live_race') {
@@ -215,6 +243,7 @@ export function App() {
     audioSettings.anthemVolume,
     audioSettings.masterMuted,
     audioSettings.masterVolume,
+    broadcastFlow.kind,
     pendingOpening,
     shouldPlayMenuAnthem,
     ui.currentView,
@@ -355,6 +384,7 @@ export function App() {
   }, [navigateTo]);
 
   const handleGoMainMenu = useCallback(() => {
+    void tryLockLandscapeOrientation();
     navigateTo('main_menu');
   }, [navigateTo]);
 
@@ -442,12 +472,15 @@ export function App() {
       : preRoundRanks;
 
     anthemEngine.fadeOut(0.3);
+    podiumTimingsRef.current = undefined;
     setBroadcastFlow({ kind: 'idle' });
     await season.launchLiveRace({ weather, scenario });
 
     const latestState = useGameStore.getState();
     const summary = latestState.lastRaceSummary;
     const updatedSeason = latestState.activeSeason;
+    const capturedTimings = podiumTimingsRef.current;
+    podiumTimingsRef.current = undefined;
     if (
       summary &&
       summary.race.id === race.id &&
@@ -457,7 +490,7 @@ export function App() {
       const updatedStanding = findStandingForRace(updatedSeason, summary.race);
       if (updatedStanding) {
         setBroadcastFlow({
-          kind: 'post_race',
+          kind: 'race_podium',
           race: summary.race,
           updatedStanding,
           preRoundRanks: exactPreRoundRanks,
@@ -465,6 +498,7 @@ export function App() {
           previousStage: summary.previousStage,
           nextStage: summary.nextStage,
           trackRecordBreak: summary.trackRecordBreak ?? null,
+          finishTimings: capturedTimings,
         });
       }
     }
@@ -474,27 +508,42 @@ export function App() {
   const globalTransitionKey =
     ui.currentView === 'championship_hub' && broadcastFlow.kind === 'pre_round'
       ? `pre_round:${broadcastFlow.race.id}`
-      : ui.currentView === 'championship_hub' && broadcastFlow.kind === 'post_race'
-        ? `post_race:${broadcastFlow.race.id}`
-        : ui.currentView === 'championship_hub' && season.activeSeason && activeStage
-          ? `championship_hub:${season.activeSeason.seasonId}:${activeStage}`
-          : ui.currentView;
+      : ui.currentView === 'championship_hub' && broadcastFlow.kind === 'race_podium'
+        ? `race_podium:${broadcastFlow.race.id}`
+        : ui.currentView === 'championship_hub' && broadcastFlow.kind === 'post_race'
+          ? `post_race:${broadcastFlow.race.id}`
+          : ui.currentView === 'championship_hub' && season.activeSeason && activeStage
+            ? `championship_hub:${season.activeSeason.seasonId}:${activeStage}`
+            : ui.currentView;
   const globalTransitionLabel =
     ui.currentView === 'championship_hub' && broadcastFlow.kind === 'pre_round'
       ? 'PRE-ROUND OVERALL STANDINGS'
-      : ui.currentView === 'championship_hub' && broadcastFlow.kind === 'post_race'
-        ? 'OFFICIAL RACE RESULT'
-        : ui.currentView === 'championship_hub' && activeStage
-          ? STAGE_LABELS[activeStage].toUpperCase()
-          : VIEW_TRANSITION_LABELS[ui.currentView];
+      : ui.currentView === 'championship_hub' && broadcastFlow.kind === 'race_podium'
+        ? 'PODIUM CEREMONY'
+        : ui.currentView === 'championship_hub' && broadcastFlow.kind === 'post_race'
+          ? 'OFFICIAL RACE RESULT'
+          : ui.currentView === 'championship_hub' && activeStage
+            ? STAGE_LABELS[activeStage].toUpperCase()
+            : VIEW_TRANSITION_LABELS[ui.currentView];
 
   const isFullscreenScreen =
     ui.currentView === 'home' ||
     ui.currentView === 'main_menu' ||
     ui.currentView === 'live_race';
 
+  const e2ePreviewMode = resolveE2eBroadcastPreviewMode();
+  if (e2ePreviewMode) {
+    return (
+      <div className="mgp-carbon-canvas flex min-h-screen flex-col overflow-x-hidden bg-[#0A0C10] text-[#F4F6FA]">
+        <MobileOrientationGuard />
+        <E2eBroadcastPreview mode={e2ePreviewMode} />
+      </div>
+    );
+  }
+
   return (
     <div className="mgp-carbon-canvas flex min-h-screen flex-col overflow-x-hidden bg-[#0A0C10] text-[#F4F6FA]">
+      <MobileOrientationGuard />
       <LogoWipeTransition
         triggerKey={globalTransitionKey}
         label={globalTransitionLabel}
@@ -575,6 +624,29 @@ export function App() {
               onProceedToRace={() => void handleProceedFromPreRound()}
               onBackToHub={() => setBroadcastFlow({ kind: 'idle' })}
             />
+          ) : broadcastFlow.kind === 'race_podium' ? (
+            <RacePodiumCeremonyView
+              key={`podium-${broadcastFlow.race.id}`}
+              race={broadcastFlow.race}
+              racerRoster={season.activeSeason.racerRoster}
+              finishTimings={broadcastFlow.finishTimings}
+              onContinue={() =>
+                setBroadcastFlow((prev) =>
+                  prev.kind === 'race_podium'
+                    ? {
+                        kind: 'post_race',
+                        race: prev.race,
+                        updatedStanding: prev.updatedStanding,
+                        preRoundRanks: prev.preRoundRanks,
+                        quota: prev.quota,
+                        previousStage: prev.previousStage,
+                        nextStage: prev.nextStage,
+                        trackRecordBreak: prev.trackRecordBreak ?? null,
+                      }
+                    : prev,
+                )
+              }
+            />
           ) : broadcastFlow.kind === 'post_race' ? (
             <PostRaceResultFlow
               key={broadcastFlow.race.id}
@@ -633,6 +705,9 @@ export function App() {
                 }
                 isSaving={season.saveSyncStatus === 'saving'}
                 onOpenSettings={audioSettingsSlice.openSettingsModal}
+                onCaptureFinishTimings={(timings) => {
+                  podiumTimingsRef.current = timings;
+                }}
                 onSubmitResult={season.submitLiveRaceResult}
                 onCancel={season.cancelLiveRace}
               />

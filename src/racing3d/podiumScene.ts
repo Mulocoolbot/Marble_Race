@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import type { Country, CountryCode, FlagColors } from '../types/tournament';
-import { createMarbleMesh, type BuiltMarbleMesh } from './marbleFactory';
+import {
+  createMarbleMesh,
+  preloadCountryFlagTextures,
+  type BuiltMarbleMesh,
+} from './marbleFactory';
+
+export type PodiumCameraMode = 'orbit' | 'cinematic_ceremony';
 
 export interface PodiumWinnerEntry {
   readonly rank: 1 | 2 | 3;
@@ -11,11 +17,18 @@ export interface PodiumWinnerEntry {
   readonly flagColors: FlagColors;
   readonly marblePattern: Country['marblePattern'];
   readonly points: number;
+  readonly finishTimeLabel?: string;
+}
+
+export interface PodiumStageOptions {
+  readonly enableSpotlights?: boolean;
 }
 
 export interface PodiumSceneOptions {
   readonly container: HTMLElement;
   readonly winners: readonly PodiumWinnerEntry[];
+  readonly cameraMode?: PodiumCameraMode;
+  readonly enableSpotlights?: boolean;
   readonly onError?: (message: string) => void;
   readonly rendererFactory?: (width: number, height: number) => THREE.WebGLRenderer;
 }
@@ -145,11 +158,85 @@ function createRankPlaqueTexture(
   return tex;
 }
 
+export interface PodiumCameraPose {
+  readonly position: readonly [number, number, number];
+  readonly lookAt: readonly [number, number, number];
+  readonly phase: 'dolly_in' | 'low_angle_sweep' | 'orbit_showcase';
+}
+
+export function evaluatePodiumCameraPose(
+  tSec: number,
+  mode: PodiumCameraMode = 'cinematic_ceremony',
+  reducedMotion = false,
+): PodiumCameraPose {
+  if (reducedMotion) {
+    const orbitAngle = 0.22;
+    const radius = 8.4;
+    return {
+      position: [Math.sin(orbitAngle) * radius, 3.45, Math.cos(orbitAngle) * radius],
+      lookAt: [0, 1.9, 0],
+      phase: 'orbit_showcase',
+    };
+  }
+
+  if (mode === 'orbit') {
+    const orbitAngle = Math.sin(tSec * 0.28) * 0.68;
+    const radius = 8.4;
+    const camY = 3.45 + Math.sin(tSec * 0.42) * 0.32;
+    return {
+      position: [Math.sin(orbitAngle) * radius, camY, Math.cos(orbitAngle) * radius],
+      lookAt: [0, 1.85, 0],
+      phase: 'orbit_showcase',
+    };
+  }
+
+  const t = Math.max(0, tSec);
+  if (t < 3.5) {
+    const u = Math.min(1, t / 3.5);
+    const ease = 1 - Math.pow(1 - u, 3);
+    return {
+      position: [0, 5.2 + (2.9 - 5.2) * ease, 13.5 + (7.6 - 13.5) * ease],
+      lookAt: [0, 2.15, 0],
+      phase: 'dolly_in',
+    };
+  }
+
+  if (t < 7.5) {
+    const u = (t - 3.5) / 4.0;
+    const smooth = u * u * (3 - 2 * u);
+    const x = -4.2 + 8.4 * smooth;
+    const y = 1.55 + 0.65 * Math.sin(smooth * Math.PI * 0.7);
+    const z = 6.3 + 0.55 * Math.sin(smooth * Math.PI);
+    return {
+      position: [x, y, z],
+      lookAt: [0, 2.25, 0],
+      phase: 'low_angle_sweep',
+    };
+  }
+
+  const orbitT = t - 7.5;
+  const startAngle = Math.atan2(4.2, 6.3);
+  const angle = startAngle + Math.sin(orbitT * 0.35) * 0.85 + orbitT * 0.14;
+  const radius = 8.1;
+  const camY = 3.15 + Math.sin(orbitT * 0.48) * 0.35;
+  return {
+    position: [Math.sin(angle) * radius, camY, Math.cos(angle) * radius],
+    lookAt: [0, 1.95, 0],
+    phase: 'orbit_showcase',
+  };
+}
+
 export function buildPodiumStageGroup(
   winners: readonly PodiumWinnerEntry[],
+  stageOptions: PodiumStageOptions = {},
 ): BuiltPodiumStage {
   const group = new THREE.Group();
   group.name = 'world-champion-podium-stage';
+
+  void preloadCountryFlagTextures(
+    winners.map((w) => w.countryCode),
+    800,
+  );
 
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
@@ -248,6 +335,53 @@ export function buildPodiumStageGroup(
   );
   headerBar.position.set(0, 4.5, -1.75);
   group.add(leftPillar, rightPillar, headerBar);
+
+  // Rotating stadium spotlight beams mounted on gantry corners
+  const beamGeo = regGeo(new THREE.ConeGeometry(1.55, 8.8, 24, 1, true));
+  beamGeo.translate(0, -4.4, 0);
+  const leftBeamMat = regMat(
+    new THREE.MeshBasicMaterial({
+      color: '#FEF3C7',
+      transparent: true,
+      opacity: 0.13,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  const rightBeamMat = regMat(
+    new THREE.MeshBasicMaterial({
+      color: '#FCA5A5',
+      transparent: true,
+      opacity: 0.11,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  const leftBeam = new THREE.Mesh(beamGeo, leftBeamMat);
+  leftBeam.name = 'podium-spotlight-beam-left';
+  leftBeam.position.set(-3.6, 4.7, -1.55);
+  leftBeam.rotation.set(0.38, 0, 0.34);
+
+  const rightBeam = new THREE.Mesh(beamGeo, rightBeamMat);
+  rightBeam.name = 'podium-spotlight-beam-right';
+  rightBeam.position.set(3.6, 4.7, -1.55);
+  rightBeam.rotation.set(0.38, 0, -0.34);
+  group.add(leftBeam, rightBeam);
+
+  let leftSpot: THREE.SpotLight | null = null;
+  let rightSpot: THREE.SpotLight | null = null;
+  if (stageOptions.enableSpotlights) {
+    leftSpot = new THREE.SpotLight('#FEF3C7', 22, 22, Math.PI / 5, 0.55, 1.2);
+    leftSpot.position.set(-4.0, 6.2, 2.2);
+    leftSpot.target.position.set(0, 1.8, 0);
+    rightSpot = new THREE.SpotLight('#FCA5A5', 18, 22, Math.PI / 5, 0.55, 1.2);
+    rightSpot.position.set(4.0, 6.2, 2.2);
+    rightSpot.target.position.set(0, 1.8, 0);
+    lights.push(leftSpot, rightSpot);
+    group.add(leftSpot, leftSpot.target, rightSpot, rightSpot.target);
+  }
 
   // 3. Stepped podium blocks + 3 Winner Marbles
   const bodyMat = regMat(
@@ -480,6 +614,16 @@ export function buildPodiumStageGroup(
       }
     }
 
+    // Sweep stadium spotlights across the podium
+    leftBeam.rotation.z = 0.34 + Math.sin(elapsedSec * 1.1) * 0.24;
+    leftBeam.rotation.x = 0.38 + Math.cos(elapsedSec * 0.8) * 0.12;
+    rightBeam.rotation.z = -0.34 - Math.sin(elapsedSec * 1.1 + 0.9) * 0.24;
+    rightBeam.rotation.x = 0.38 + Math.cos(elapsedSec * 0.8 + 0.6) * 0.12;
+    if (leftSpot && rightSpot) {
+      leftSpot.target.position.set(Math.sin(elapsedSec * 0.9) * 1.8, 1.8, 0);
+      rightSpot.target.position.set(-Math.sin(elapsedSec * 0.9 + 0.8) * 1.8, 1.8, 0);
+    }
+
     for (let i = 0; i < FIREWORK_COUNT; i += 1) {
       let age = fwAges[i]! + safeDt;
       const life = fwLifetimes[i]!;
@@ -563,7 +707,14 @@ export function createPodiumScene(
     return null;
   }
 
-  const { container, winners, onError, rendererFactory } = options;
+  const {
+    container,
+    winners,
+    cameraMode = 'cinematic_ceremony',
+    enableSpotlights = true,
+    onError,
+    rendererFactory,
+  } = options;
   const initWidth = Math.max(240, container.clientWidth || 640);
   const initHeight = Math.max(180, container.clientHeight || 340);
 
@@ -589,15 +740,9 @@ export function createPodiumScene(
   let resizeObserver: ResizeObserver | null = null;
 
   const updateCamera = (tSec: number, reducedMotion: boolean): void => {
-    const orbitAngle = reducedMotion ? 0.22 : Math.sin(tSec * 0.28) * 0.68;
-    const radius = 8.4;
-    const camY = 3.45 + (reducedMotion ? 0 : Math.sin(tSec * 0.42) * 0.32);
-    camera.position.set(
-      Math.sin(orbitAngle) * radius,
-      camY,
-      Math.cos(orbitAngle) * radius,
-    );
-    camera.lookAt(0, 1.85, 0);
+    const pose = evaluatePodiumCameraPose(tSec, cameraMode, reducedMotion);
+    camera.position.set(pose.position[0], pose.position[1], pose.position[2]);
+    camera.lookAt(pose.lookAt[0], pose.lookAt[1], pose.lookAt[2]);
   };
 
   const handleContextLost = (event: Event): void => {
@@ -623,7 +768,7 @@ export function createPodiumScene(
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
-    stage = buildPodiumStageGroup(winners);
+    stage = buildPodiumStageGroup(winners, { enableSpotlights });
     scene.add(stage.group);
 
     const reducedMotion =

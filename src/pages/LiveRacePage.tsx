@@ -24,6 +24,11 @@ import { useAudioSettingsSlice, useGameStore } from '../store/useGameStore';
 import type { SaveSlotId } from '../types/saveSlot';
 import type { CountryCode, RaceResultInput, SeasonStandings, StandingRow } from '../types/tournament';
 
+export interface PodiumFinishTimingSnapshot {
+  readonly finishTimeSec: number | null;
+  readonly gapToLeaderSec: number | null;
+}
+
 export interface LiveRacePageProps {
   readonly slotId: SaveSlotId;
   readonly request: RaceExecutionRequest;
@@ -33,6 +38,9 @@ export interface LiveRacePageProps {
   readonly postRaceCooldownMs?: number;
   readonly startingGridHoldMs?: number;
   readonly onOpenSettings?: () => void;
+  readonly onCaptureFinishTimings?: (
+    timings: Readonly<Record<CountryCode, PodiumFinishTimingSnapshot>>,
+  ) => void;
   readonly onSubmitResult: (result: RaceResultInput) => void;
   readonly onCancel: () => void;
 }
@@ -84,6 +92,7 @@ export default function LiveRacePage({
   postRaceCooldownMs = RACE_PACING_TUNING.postRaceCooldownSec * 1000,
   startingGridHoldMs = 7500,
   onOpenSettings,
+  onCaptureFinishTimings,
   onSubmitResult,
   onCancel,
 }: LiveRacePageProps) {
@@ -94,11 +103,16 @@ export default function LiveRacePage({
   const sequencePollRef = useRef<number | null>(null);
   const startingGridOpenRef = useRef(false);
   const onSubmitResultRef = useRef(onSubmitResult);
+  const onCaptureFinishTimingsRef = useRef(onCaptureFinishTimings);
   const { audioSettings, openSettingsModal } = useAudioSettingsSlice();
 
   useEffect(() => {
     onSubmitResultRef.current = onSubmitResult;
   }, [onSubmitResult]);
+
+  useEffect(() => {
+    onCaptureFinishTimingsRef.current = onCaptureFinishTimings;
+  }, [onCaptureFinishTimings]);
 
   const track = useMemo(() => getTrackForRace(request.race), [request.race]);
   const liveWeather = useMemo(
@@ -172,7 +186,7 @@ export default function LiveRacePage({
           resolve();
           return;
         }
-        const deadline = Date.now() + 12_000;
+        const deadline = Date.now() + 24_000;
         sequencePollRef.current = window.setInterval(() => {
           if (
             abortController.signal.aborted ||
@@ -238,12 +252,32 @@ export default function LiveRacePage({
               : (engine?.waitForCurrentSpeechToFinish(6000) ?? Promise.resolve());
             void guard
               .catch(() => undefined)
-              .then(() => {
+              .then(async () => {
                 if (abortController.signal.aborted) return;
+                const timings = engine?.getPodiumFinishTimings?.();
+                if (timings) {
+                  onCaptureFinishTimingsRef.current?.(timings);
+                }
+
+                if (engine?.hasHighlightClips?.() && engine.playHighlightsReel) {
+                  setPageWipe({
+                    key: `highlights-${request.race.id}`,
+                    label: 'RACE HIGHLIGHTS',
+                  });
+                  await engine.playHighlightsReel().catch(() => undefined);
+                  if (abortController.signal.aborted) return;
+
+                  const closingSpeechGuard = engine.waitForSpeechFinishWithBuffer
+                    ? engine.waitForSpeechFinishWithBuffer(800, 4500)
+                    : engine.waitForCurrentSpeechToFinish(4500);
+                  await closingSpeechGuard.catch(() => undefined);
+                  if (abortController.signal.aborted) return;
+                }
+
                 void getVideoRecorder().handleRaceCompleted();
                 setPageWipe({
                   key: `post-race-finish-${request.race.id}`,
-                  label: 'OFFICIAL RACE CLASSIFICATION',
+                  label: 'PODIUM CEREMONY',
                 });
                 submitTimerRef.current = window.setTimeout(() => {
                   if (!abortController.signal.aborted) {
@@ -386,6 +420,9 @@ export default function LiveRacePage({
           commentary={hud?.commentary ?? null}
           muted={hud?.audio.muted ?? false}
           autoAdvanceMs={startingGridHoldMs}
+          onBeforeAutoAdvance={() =>
+            engineRef.current?.waitForSpeechFinishWithBuffer?.(800, 4500) ?? Promise.resolve()
+          }
           onContinueToMainRace={handleContinueFromStartingGrid}
         />
       )}

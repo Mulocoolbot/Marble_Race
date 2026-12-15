@@ -373,4 +373,118 @@ describe('Sprint 24 — Qualifying PiP, Starting Grid Line-Up, Cool-Down Buffer 
     });
     expect(onSubmitResult).toHaveBeenCalledTimes(1);
   });
+
+  it('waits for closing highlight speech buffer after playHighlightsReel() before advancing to Podium Ceremony', async () => {
+    vi.useFakeTimers();
+    let capturedOpts: LiveRaceEngineOptions | null = null;
+    let resolveHighlights!: () => void;
+    let resolveClosingSpeech!: () => void;
+    const waitSpeechMock = vi
+      .fn<() => Promise<void>>()
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveClosingSpeech = resolve;
+          }),
+      );
+    const onSubmitResult = vi.fn();
+
+    createLiveRaceEngineMock.mockImplementationOnce(async (opts: LiveRaceEngineOptions) => {
+      capturedOpts = opts;
+      return {
+        unlockAudio: vi.fn(),
+        setMuted: vi.fn(),
+        setAudioVolumes: vi.fn(),
+        resetAudioVolumes: vi.fn(),
+        setTtsEnabled: vi.fn(),
+        hasHighlightClips: () => true,
+        playHighlightsReel: () =>
+          new Promise<void>((resolve) => {
+            resolveHighlights = resolve;
+          }),
+        getPodiumFinishTimings: () => ({ IDN: { finishTimeSec: 120.5, gapToLeaderSec: 0 } }),
+        isPostRaceSequenceActive: () => false,
+        waitForCurrentSpeechToFinish: vi.fn(async () => {}),
+        waitForSpeechFinishWithBuffer: waitSpeechMock,
+        getMasterAudioStream: vi.fn(() => null),
+        resize: vi.fn(),
+        getSnapshot: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const track = getTrackForRound(1);
+    const request: RaceExecutionRequest = {
+      seasonId: 'season-s25-speech',
+      race: {
+        id: 'race-s25-speech',
+        globalRound: 1,
+        stage: 'group_stage',
+        groupId: 'asia-a',
+        regionId: 'asia',
+        stageRound: 1,
+        gridSize: 2,
+        participantCodes: ['IDN', 'JPN'],
+        trackId: track.id,
+        weather: 'clear',
+        qualifyingGrid: ['IDN', 'JPN'],
+      },
+      totalLaps: 10,
+      weather: 'clear',
+      racerRoster: { IDN: 'Raka Putra', JPN: 'Haruto Sato' },
+    };
+
+    render(
+      <LiveRacePage
+        slotId="slot_1"
+        request={request}
+        isSaving={false}
+        postRaceCooldownMs={100}
+        onSubmitResult={onSubmitResult}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    act(() => {
+      capturedOpts!.onRaceComplete?.({
+        finishOrder: ['IDN', 'JPN'],
+        dnfCodes: [],
+        fastestLapCode: 'IDN',
+        lapsCompleted: 10,
+        totalLaps: 10,
+        redFlagged: false,
+        trackId: track.id,
+        weather: 'clear',
+        qualifyingGrid: ['IDN', 'JPN'],
+      });
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+      await Promise.resolve();
+    });
+    expect(waitSpeechMock).toHaveBeenCalledTimes(1);
+
+    // Finish highlights reel -> must wait for closing commentator speech guard before podium wipe
+    await act(async () => {
+      resolveHighlights();
+      await Promise.resolve();
+    });
+    expect(waitSpeechMock).toHaveBeenCalledTimes(2);
+    expect(onSubmitResult).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveClosingSpeech();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(onSubmitResult).toHaveBeenCalledTimes(1);
+  });
 });

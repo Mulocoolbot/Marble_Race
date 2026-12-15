@@ -1,5 +1,6 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
+import { getAnthemEngine } from '../audio/anthemEngine';
 import { getAudioMasterBus } from '../audio/audioMasterBus';
 import {
   createCommentatorEngine,
@@ -41,6 +42,12 @@ import {
   type RaceTelemetrySnapshot,
 } from './raceController';
 import { resolveCircuitBiome } from './biomeCatalog';
+import { computeSideOnFinishCamPose } from './cameraSightlines';
+import {
+  createHighlightRecorder,
+  type HighlightPlaybackState,
+  type HighlightRecorder,
+} from './highlightRecorder';
 import {
   REPLAY_CAPTURE_INTERVAL_SEC,
   type ReplayFrame,
@@ -84,6 +91,7 @@ export interface LiveHudSnapshot {
   readonly banner: BroadcastBanner | null;
   readonly commentary: CommentatorState;
   readonly audio: RaceAudioState;
+  readonly highlights?: HighlightPlaybackState | null;
 }
 
 export interface LiveRaceEngineOptions {
@@ -129,6 +137,15 @@ export interface LiveRaceEngine {
   setLocalAiEnabled?(enabled: boolean): void;
   proceedFromStartingGrid?(): void;
   isPostRaceSequenceActive?(): boolean;
+  hasHighlightClips?(): boolean;
+  playHighlightsReel?(options?: { readonly maxDurationSec?: number }): Promise<void>;
+  getHighlightRecorderBackingBytes?(): number;
+  getPodiumFinishTimings?(): Readonly<
+    Record<
+      CountryCode,
+      { readonly finishTimeSec: number | null; readonly gapToLeaderSec: number | null }
+    >
+  >;
   waitForCurrentSpeechToFinish(maxWaitMs?: number): Promise<void>;
   waitForSpeechFinishWithBuffer?(minPauseMs?: number, maxWaitMs?: number): Promise<void>;
   getMasterAudioStream(): MediaStream | null;
@@ -249,8 +266,8 @@ export async function createLiveRaceEngine(
   });
 
   const { container, blueprint, onTelemetry, onHudUpdate, onRaceComplete, onError } = options;
-  const width = Math.max(320, container.clientWidth || 960);
-  const height = Math.max(240, container.clientHeight || 540);
+  let viewportWidth = Math.max(320, container.clientWidth || 960);
+  let viewportHeight = Math.max(240, container.clientHeight || 540);
 
   let renderer: THREE.WebGLRenderer;
   try {
@@ -264,7 +281,7 @@ export async function createLiveRaceEngine(
   }
 
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-  renderer.setSize(width, height);
+  renderer.setSize(viewportWidth, viewportHeight);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -288,8 +305,8 @@ export async function createLiveRaceEngine(
   const cameraManager = createCameraManager({
     blueprint,
     sampled: controller.sampled,
-    width,
-    height,
+    width: viewportWidth,
+    height: viewportHeight,
     autoReplayOnIncident: true,
     enableAutoDirector: true,
   });
@@ -404,6 +421,31 @@ export async function createLiveRaceEngine(
   let rafId = 0;
   let commentator: ReturnType<typeof createCommentatorEngine> | null = null;
   let awaitingTransitionKey: string | null = null;
+  const highlightRecorder: HighlightRecorder = createHighlightRecorder({
+    racerRoster: options.racerRoster,
+  });
+  let highlightsPlaying = false;
+  let highlightsElapsedSec = 0;
+  let highlightsMaxDurationSec: number | null = null;
+  let activeHighlightsState: HighlightPlaybackState | null = null;
+  let highlightsClosingCommentTriggered = false;
+  let resolveHighlightsReel: (() => void) | null = null;
+  const finishHighlightCamPose = computeSideOnFinishCamPose(controller.sampled);
+  const highlightCamPos = new THREE.Vector3();
+  const highlightCamLook = new THREE.Vector3();
+
+  const finishHighlightsSession = (): void => {
+    const resolver = resolveHighlightsReel;
+    resolveHighlightsReel = null;
+    if (highlightsPlaying) {
+      highlightsPlaying = false;
+      activeHighlightsState = null;
+      getAnthemEngine().stopHighlightMusic(0.35);
+      hudDirty = true;
+    }
+    highlightRecorder.clear();
+    resolver?.();
+  };
 
   const cleanupAllResources = (): void => {
     if (rafId !== 0) {
@@ -412,6 +454,7 @@ export async function createLiveRaceEngine(
     }
 
     awaitingTransitionKey = null;
+    finishHighlightsSession();
     commentator?.dispose();
     commentator = null;
     neuralTts.dispose();
@@ -825,6 +868,7 @@ export async function createLiveRaceEngine(
     if (prevPhase === 'GRID_READY' && snapshot.phase === 'RACING_10_LAPS') {
       visualEffects.reset();
       cameraManager.clearReplayBuffer();
+      highlightRecorder.clear();
       prevDnfCodes.clear();
       prevYellow = false;
       prevFastestMs = null;
@@ -1059,7 +1103,74 @@ export async function createLiveRaceEngine(
             ttsBackend: 'none',
           },
       audio: audioEngine.getState(),
+      highlights: activeHighlightsState,
     });
+  };
+
+  const positionHighlightCamera = (
+    frame: ReplayFrame,
+    state: HighlightPlaybackState,
+    dt: number,
+  ): void => {
+    const cam = cameraManager.mainCamera;
+    if (state.cameraStyle === 'finish_cam') {
+      cam.position.set(
+        finishHighlightCamPose.from[0],
+        finishHighlightCamPose.from[1],
+        finishHighlightCamPose.from[2],
+      );
+      cam.lookAt(
+        finishHighlightCamPose.to[0],
+        finishHighlightCamPose.to[1],
+        finishHighlightCamPose.to[2],
+      );
+      const nextFov = Math.max(33, finishHighlightCamPose.fov - state.clipProgress01 * 5.0);
+      if (Math.abs(cam.fov - nextFov) > 1e-3) {
+        cam.fov = nextFov;
+        cam.updateProjectionMatrix();
+      }
+      return;
+    }
+
+    const primaryPose = state.primaryCode ? frame.marbles[state.primaryCode] : undefined;
+    const secondaryPose = state.secondaryCode ? frame.marbles[state.secondaryCode] : undefined;
+    let targetX = finishHighlightCamPose.gatePosition[0];
+    let targetY = finishHighlightCamPose.gatePosition[1];
+    let targetZ = finishHighlightCamPose.gatePosition[2];
+    if (primaryPose?.visible && secondaryPose?.visible) {
+      targetX = (primaryPose.position[0] + secondaryPose.position[0]) * 0.5;
+      targetY = (primaryPose.position[1] + secondaryPose.position[1]) * 0.5;
+      targetZ = (primaryPose.position[2] + secondaryPose.position[2]) * 0.5;
+    } else if (primaryPose?.visible) {
+      targetX = primaryPose.position[0];
+      targetY = primaryPose.position[1];
+      targetZ = primaryPose.position[2];
+    }
+
+    const angle =
+      state.cameraStyle === 'incident_orbit'
+        ? 0.55 + state.clipProgress01 * 1.9
+        : -0.65 + state.clipProgress01 * 1.1;
+    const radius = state.cameraStyle === 'incident_orbit' ? 4.6 : 5.4;
+    const height = state.cameraStyle === 'incident_orbit' ? 2.75 : 2.95;
+
+    highlightCamPos.set(
+      targetX + Math.cos(angle) * radius,
+      targetY + height,
+      targetZ + Math.sin(angle) * radius,
+    );
+    highlightCamLook.set(targetX, targetY, targetZ);
+    const alpha = Math.min(1, dt * 8.5);
+    if (cam.position.lengthSq() < 1e-4) {
+      cam.position.copy(highlightCamPos);
+    } else {
+      cam.position.lerp(highlightCamPos, alpha);
+    }
+    cam.lookAt(highlightCamLook);
+    if (Math.abs(cam.fov - 46) > 1e-3) {
+      cam.fov = 46;
+      cam.updateProjectionMatrix();
+    }
   };
 
   const tick = (now: number): void => {
@@ -1069,6 +1180,55 @@ export async function createLiveRaceEngine(
     const dt = Math.min(rawDt, MAX_FRAME_DT);
     lastTime = now;
     elapsedSec += dt;
+
+    if (highlightsPlaying) {
+      highlightsElapsedSec += dt;
+      const reachedCap =
+        highlightsMaxDurationSec !== null && highlightsElapsedSec >= highlightsMaxDurationSec;
+      const sampled = highlightRecorder.samplePlayback(highlightsElapsedSec);
+
+      if (!sampled || sampled.done || reachedCap) {
+        const snapshot = controller.getSnapshot();
+        finishHighlightsSession();
+        emitHudNow(snapshot, latestFocus, now);
+      } else {
+        activeHighlightsState = sampled.state;
+        applyFrameToScene(sampled.frame);
+        positionHighlightCamera(sampled.frame, sampled.state, dt);
+        renderer.setScissorTest(false);
+        renderer.setViewport(0, 0, viewportWidth, viewportHeight);
+        renderer.render(scene, cameraManager.mainCamera);
+
+        if (
+          !highlightsClosingCommentTriggered &&
+          sampled.state.clipIndex >= Math.max(0, sampled.state.totalClips - 1)
+        ) {
+          highlightsClosingCommentTriggered = true;
+          const winnerCode = controller.getSnapshot().result?.finishOrder[0] ?? null;
+          commentator?.enqueue({
+            text: `What a race! ${resolveRacerDisplay(winnerCode)} sealed victory after surviving every duel on ${blueprint.name} — podium ceremony coming up next!`,
+            priority: 1,
+            kind: 'race_highlights',
+            pov: 'finish_cam',
+            focusedRacerCode: winnerCode,
+            speaker: 'elena',
+            emotion: 'excited',
+            ttlMs: 8000,
+            dedupeKey: 'race:highlights_closing',
+          });
+        }
+
+        commentator?.tick(now);
+        if (hudDirty || now - lastHudEmitTime >= HUD_THROTTLE_MS) {
+          emitHudNow(controller.getSnapshot(), latestFocus, now);
+        }
+      }
+
+      if (!disposed) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+      return;
+    }
 
     if (controller.getPhase() === 'TRACK_INTRO') {
       const introDt = Math.min(rawDt, 1.0);
@@ -1126,6 +1286,10 @@ export async function createLiveRaceEngine(
 
     const snapshot = controller.getSnapshot();
     const transforms = controller.getMarbleTransforms();
+    const replayBuf = cameraManager.getReplayBuffer?.();
+    if (replayBuf) {
+      highlightRecorder.observeTelemetry(snapshot, replayBuf);
+    }
 
     weatherVisuals.update(dt, snapshot.weatherState);
     terrain.update(elapsedSec);
@@ -1287,11 +1451,75 @@ export async function createLiveRaceEngine(
         Boolean(snapNow.photoFinish?.triggered) &&
         varStageNow !== 'completed';
       return Boolean(
-        latestFocus.photoFinishVar?.active ||
+        highlightsPlaying ||
+          latestFocus.photoFinishVar?.active ||
           waitingVar ||
           latestFocus.isReplayActive ||
           latestFocus.isReplayPendingDelay,
       );
+    },
+    hasHighlightClips() {
+      return highlightRecorder.hasClips();
+    },
+    playHighlightsReel(reelOpts) {
+      if (disposed) {
+        highlightRecorder.clear();
+        return Promise.resolve();
+      }
+      if (highlightsPlaying) {
+        finishHighlightsSession();
+      }
+      const clips = highlightRecorder.compileReel();
+      if (clips.length === 0) {
+        highlightRecorder.clear();
+        return Promise.resolve();
+      }
+
+      highlightsPlaying = true;
+      highlightsElapsedSec = 0;
+      highlightsMaxDurationSec = reelOpts?.maxDurationSec ?? null;
+      highlightsClosingCommentTriggered = false;
+      const firstSample = highlightRecorder.samplePlayback(0);
+      activeHighlightsState = firstSample?.state ?? null;
+      hudDirty = true;
+
+      if (!audioEngine.getState().muted) {
+        getAnthemEngine().startHighlightMusic(0.55);
+      }
+
+      const winnerCode = controller.getSnapshot().result?.finishOrder[0] ?? null;
+      commentator?.enqueue({
+        text: `Welcome to the official Race Highlights from ${blueprint.name}, featuring the decisive battles and moments from today's Grand Prix!`,
+        priority: 1,
+        kind: 'race_highlights',
+        pov: 'drone',
+        focusedRacerCode: winnerCode,
+        speaker: 'alex',
+        emotion: 'excited',
+        ttlMs: 8000,
+        dedupeKey: 'race:highlights_intro',
+      });
+
+      return new Promise<void>((resolve) => {
+        resolveHighlightsReel = resolve;
+      });
+    },
+    getHighlightRecorderBackingBytes() {
+      return highlightRecorder.getBackingByteLength();
+    },
+    getPodiumFinishTimings() {
+      const snapNow = controller.getSnapshot();
+      const map: Record<
+        CountryCode,
+        { readonly finishTimeSec: number | null; readonly gapToLeaderSec: number | null }
+      > = {};
+      for (const entry of snapNow.leaderboard) {
+        map[entry.code] = {
+          finishTimeSec: entry.finishTimeSec ?? null,
+          gapToLeaderSec: entry.gapToLeaderSec ?? null,
+        };
+      }
+      return map;
     },
     waitForCurrentSpeechToFinish(maxWaitMs = 6000) {
       return commentator ? commentator.waitForCurrentSpeechToFinish(maxWaitMs) : Promise.resolve();
@@ -1307,6 +1535,8 @@ export async function createLiveRaceEngine(
     resize(nextW, nextH) {
       const w = Math.max(320, nextW);
       const h = Math.max(240, nextH);
+      viewportWidth = w;
+      viewportHeight = h;
       cameraManager.resize(w, h);
       renderer.setSize(w, h);
     },
