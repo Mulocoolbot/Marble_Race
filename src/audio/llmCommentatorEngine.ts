@@ -5,6 +5,11 @@ import {
   type LlmWorkerInboundMessage,
   type LlmWorkerOutboundMessage,
 } from './llmCommentatorWorker';
+import {
+  getSharedWasmWorkQueue,
+  resetSharedWasmWorkQueueForTest,
+  type WasmWorkQueue,
+} from './wasmWorkQueue';
 
 export const DEFAULT_LLM_GENERATION_TIMEOUT_MS = 4_000;
 export const DEFAULT_LLM_LOAD_TIMEOUT_MS = 35_000;
@@ -39,6 +44,7 @@ export interface LlmCommentatorEngineOptions {
   readonly loadTimeoutMs?: number;
   readonly generationTimeoutMs?: number;
   readonly enabled?: boolean;
+  readonly wasmQueue?: WasmWorkQueue;
   readonly onProgress?: (progress: LlmCommentatorProgress) => void;
 }
 
@@ -99,6 +105,7 @@ export function resetLlmCommentatorCacheForTest(): void {
   sharedWorkerInitPromise = null;
   sharedDefaultEngine = null;
   workerRequestSeq = 0;
+  resetSharedWasmWorkQueueForTest();
 }
 
 function normalizeProgressPercent(info: Record<string, unknown>): number | null {
@@ -139,6 +146,7 @@ export function createLlmCommentatorEngine(
     250,
     options.generationTimeoutMs ?? DEFAULT_LLM_GENERATION_TIMEOUT_MS,
   );
+  const wasmQueue = options.wasmQueue ?? getSharedWasmWorkQueue();
   const hasCustomWorker = typeof options.workerFactory === 'function';
   const useSharedSingleton = options.useSharedSingleton ?? !hasCustomWorker;
   const canUseWorker = hasCustomWorker || typeof Worker === 'function';
@@ -480,80 +488,127 @@ export function createLlmCommentatorEngine(
     cancelPendingImpl();
 
     const timeoutMs = Math.max(250, genOptions?.timeoutMs ?? defaultGenTimeoutMs);
-    const reqId = ++workerRequestSeq;
-    activeGenReqId = reqId;
 
     return new Promise<LlmGenerationResult | null>((resolve) => {
-      let timerId: ReturnType<typeof setTimeout> | null = null;
-      let settled = false;
+      let outerSettled = false;
+      let requestCancelled = false;
+      let cancelActiveRun: (() => void) | null = null;
 
-      const cleanup = () => {
-        if (timerId !== null) {
-          clearTimeout(timerId);
-          timerId = null;
-        }
-        if (activeGenCleanup === cancelAndResolveNull) {
+      const finishOuter = (value: LlmGenerationResult | null) => {
+        if (outerSettled) return;
+        outerSettled = true;
+        if (activeGenCleanup === cancelRequest) {
           activeGenCleanup = null;
         }
-        if (activeGenReqId === reqId) {
-          activeGenReqId = null;
-        }
-        worker.removeEventListener('message', handleMessage);
-        worker.removeEventListener('error', handleError);
-      };
-
-      const finish = (value: LlmGenerationResult | null) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
         resolve(value);
       };
 
-      const cancelAndResolveNull = () => {
-        finish(null);
+      const cancelRequest = () => {
+        requestCancelled = true;
+        cancelActiveRun?.();
+        finishOuter(null);
       };
 
-      activeGenCleanup = cancelAndResolveNull;
+      activeGenCleanup = cancelRequest;
 
-      const handleError = () => {
-        finish(null);
-      };
+      void wasmQueue
+        .enqueue<LlmGenerationResult | null>(
+          'llm',
+          () => {
+            if (requestCancelled || disposed || !enabled) {
+              return Promise.resolve(null);
+            }
 
-      const handleMessage = (event: MessageEvent<LlmWorkerOutboundMessage> | Event) => {
-        if (!('data' in event)) return;
-        const msg = event.data;
-        if (!msg || msg.requestId !== reqId) return;
+            const reqId = ++workerRequestSeq;
+            activeGenReqId = reqId;
 
-        if (msg.type === 'result') {
-          finish({ text: msg.text, elapsedMs: msg.elapsedMs });
-        } else if (msg.type === 'generate_error') {
-          finish(null);
-        }
-      };
+            return new Promise<LlmGenerationResult | null>((innerResolve) => {
+              let timerId: ReturnType<typeof setTimeout> | null = null;
+              let innerSettled = false;
 
-      timerId = setTimeout(() => {
-        try {
-          worker.postMessage({ type: 'cancel', requestId: reqId });
-        } catch {
-          // Ignore post errors on timeout
-        }
-        finish(null);
-      }, timeoutMs);
+              const cleanupInner = () => {
+                if (timerId !== null) {
+                  clearTimeout(timerId);
+                  timerId = null;
+                }
+                if (cancelActiveRun === abortActiveRun) {
+                  cancelActiveRun = null;
+                }
+                if (activeGenReqId === reqId) {
+                  activeGenReqId = null;
+                }
+                worker.removeEventListener('message', handleMessage);
+                worker.removeEventListener('error', handleError);
+              };
 
-      worker.addEventListener('message', handleMessage);
-      worker.addEventListener('error', handleError);
+              const finishInner = (value: LlmGenerationResult | null) => {
+                if (innerSettled) return;
+                innerSettled = true;
+                cleanupInner();
+                innerResolve(value);
+                finishOuter(value);
+              };
 
-      try {
-        worker.postMessage({
-          type: 'generate',
-          requestId: reqId,
-          payload,
-          maxNewTokens: 38,
-          temperature: 0.85,
-        });
-      } catch {
-        finish(null);
-      }
+              const abortActiveRun = () => {
+                finishInner(null);
+              };
+
+              cancelActiveRun = abortActiveRun;
+
+              const handleError = () => {
+                finishInner(null);
+              };
+
+              const handleMessage = (event: MessageEvent<LlmWorkerOutboundMessage> | Event) => {
+                if (!('data' in event)) return;
+                const msg = event.data;
+                if (!msg || msg.requestId !== reqId) return;
+
+                if (msg.type === 'result') {
+                  finishInner({ text: msg.text, elapsedMs: msg.elapsedMs });
+                } else if (msg.type === 'generate_error') {
+                  finishInner(null);
+                }
+              };
+
+              timerId = setTimeout(() => {
+                try {
+                  worker.postMessage({ type: 'cancel', requestId: reqId });
+                } catch {
+                  // Ignore post errors on timeout
+                }
+                finishInner(null);
+              }, timeoutMs);
+
+              worker.addEventListener('message', handleMessage);
+              worker.addEventListener('error', handleError);
+
+              try {
+                worker.postMessage({
+                  type: 'generate',
+                  requestId: reqId,
+                  payload,
+                  maxNewTokens: 38,
+                  temperature: 0.85,
+                });
+              } catch {
+                finishInner(null);
+              }
+            });
+          },
+          {
+            priority: 2,
+            isCancelled: () => requestCancelled || disposed || !enabled,
+          },
+        )
+        .then(
+          (val) => {
+            finishOuter(val);
+          },
+          () => {
+            finishOuter(null);
+          },
+        );
     });
   };
 

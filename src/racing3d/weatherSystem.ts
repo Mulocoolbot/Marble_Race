@@ -66,6 +66,7 @@ export interface WeatherVisualController {
   readonly group: THREE.Group;
   update(dt: number, state: WeatherPhysicsState): void;
   getAtmosphereOverrides(state: WeatherPhysicsState): WeatherAtmosphereOverrides;
+  setDensityScale?(scale: number): void;
   dispose(): void;
 }
 
@@ -216,6 +217,7 @@ export function createWeatherVisuals(
   weather: LiveWeatherType,
   bounds: TrackBounds,
   theme: StadiumThemeConfig,
+  options?: { readonly particleDensityScale?: number },
 ): WeatherVisualController {
   const group = new THREE.Group();
   group.name = `weather-${weather}`;
@@ -293,6 +295,19 @@ export function createWeatherVisuals(
 
   let flashTimer = 0;
   let lightningBoost = 0;
+  let densityScale = Math.max(0.25, Math.min(1.0, options?.particleDensityScale ?? 1.0));
+
+  const applyParticleBudget = (): void => {
+    if (rainPoints) {
+      const total = rainPoints.geometry.getAttribute('position').count;
+      rainPoints.geometry.setDrawRange(0, Math.max(16, Math.round(total * densityScale)));
+    }
+    if (windPoints) {
+      const total = windPoints.geometry.getAttribute('position').count;
+      windPoints.geometry.setDrawRange(0, Math.max(16, Math.round(total * densityScale)));
+    }
+  };
+  applyParticleBudget();
 
   return {
     group,
@@ -300,10 +315,11 @@ export function createWeatherVisuals(
       if (rainPoints) {
         const attr = rainPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
         const arr = attr.array as Float32Array;
+        const activeCount = Math.max(16, Math.round(attr.count * densityScale));
         const fallSpeed = weather === 'storm' ? 34 : 24;
         const driftX = state.windAccelX * 1.4;
         const driftZ = state.windAccelZ * 1.4;
-        for (let i = 0; i < attr.count; i += 1) {
+        for (let i = 0; i < activeCount; i += 1) {
           const base = i * 3;
           let x = arr[base]! + driftX * dt;
           let y = arr[base + 1]! - fallSpeed * dt;
@@ -325,9 +341,10 @@ export function createWeatherVisuals(
       if (windPoints) {
         const attr = windPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
         const arr = attr.array as Float32Array;
+        const activeCount = Math.max(16, Math.round(attr.count * densityScale));
         const vx = state.windAccelX * 3.2;
         const vz = state.windAccelZ * 3.2;
-        for (let i = 0; i < attr.count; i += 1) {
+        for (let i = 0; i < activeCount; i += 1) {
           const base = i * 3;
           let x = arr[base]! + vx * dt;
           let z = arr[base + 2]! + vz * dt;
@@ -392,6 +409,10 @@ export function createWeatherVisuals(
         ambientIntensity: theme.ambientIntensity,
         lightningBoost: 0,
       };
+    },
+    setDensityScale(scale: number) {
+      densityScale = Math.max(0.25, Math.min(1.0, scale));
+      applyParticleBudget();
     },
     dispose() {
       for (const geo of geometries) {

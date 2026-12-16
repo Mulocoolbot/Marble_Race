@@ -56,7 +56,12 @@ import { buildStadiumDecor } from './stadiumDecor';
 import { buildStadiumBackdrop, STADIUM_THEMES } from './stadiumThemes';
 import { buildTrackTerrain } from './terrainBuilder';
 import { buildTrackVisuals } from './trackBuilder';
-import { samplePointAtT } from './trackSpline';
+import { sampleTrackUpInto } from './trackSpline';
+import {
+  isLocalAiAllowedForProfile,
+  resolvePerformanceProfile,
+  type PerformanceMode,
+} from './performancePreset';
 import { MARBLE_RADIUS, PHYSICS_DT, type TrackBlueprint } from './trackTypes';
 import {
   createRaceVisualEffects,
@@ -111,6 +116,7 @@ export interface LiveRaceEngineOptions {
   readonly signal?: AbortSignal;
   readonly rendererFactory?: () => THREE.WebGLRenderer;
   readonly neuralTtsOptions?: Partial<NeuralTtsEngineOptions>;
+  readonly performanceMode?: PerformanceMode;
   readonly initialAudioSettings?: {
     readonly masterMuted: boolean;
     readonly masterVolume: number;
@@ -135,6 +141,7 @@ export interface LiveRaceEngine {
   resetAudioVolumes(): void;
   setTtsEnabled(enabled: boolean): void;
   setLocalAiEnabled?(enabled: boolean): void;
+  setPerformanceMode?(mode: PerformanceMode): void;
   proceedFromStartingGrid?(): void;
   isPostRaceSequenceActive?(): boolean;
   hasHighlightClips?(): boolean;
@@ -280,9 +287,39 @@ export async function createLiveRaceEngine(
     throw err;
   }
 
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  let currentPerfMode: PerformanceMode = options.performanceMode ?? 'auto';
+  let activePerfProfile = resolvePerformanceProfile(currentPerfMode);
+  let userLocalAiEnabled = options.initialAudioSettings?.localAiCommentaryEnabled ?? true;
+  let contextLost = false;
+
+  const isRendererContextLost = (): boolean => {
+    if (contextLost) return true;
+    const gl =
+      typeof (renderer as unknown as { getContext?: () => unknown }).getContext === 'function'
+        ? (renderer as unknown as { getContext: () => { isContextLost?: () => boolean } | null }).getContext()
+        : null;
+    return Boolean(gl && typeof gl.isContextLost === 'function' && gl.isContextLost());
+  };
+
+  const handleContextLost = (event: Event): void => {
+    event.preventDefault?.();
+    contextLost = true;
+  };
+  const handleContextRestored = (): void => {
+    contextLost = false;
+    renderer.shadowMap.needsUpdate = true;
+  };
+  const rendererCanvas = renderer.domElement as
+    | (HTMLCanvasElement & { addEventListener?: typeof window.addEventListener; removeEventListener?: typeof window.removeEventListener })
+    | undefined;
+  if (rendererCanvas && typeof rendererCanvas.addEventListener === 'function') {
+    rendererCanvas.addEventListener('webglcontextlost', handleContextLost);
+    rendererCanvas.addEventListener('webglcontextrestored', handleContextRestored);
+  }
+
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, activePerfProfile.maxPixelRatio));
   renderer.setSize(viewportWidth, viewportHeight);
-  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.enabled = activePerfProfile.shadowsEnabled;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.05;
@@ -322,16 +359,20 @@ export async function createLiveRaceEngine(
     includeFlatGround: false,
     includePerimeterStands: false,
     terrainHeightAt: terrain.getHeightAt,
+    shadowsEnabled: activePerfProfile.shadowsEnabled,
+    shadowMapSize: activePerfProfile.shadowMapSize,
   });
   const stadiumDecor = buildStadiumDecor(theme, controller.sampled, blueprint, {
     terrainHeightAt: terrain.getHeightAt,
     waterLevelY: terrain.waterLevelY,
+    sceneryDensityScale: activePerfProfile.sceneryDensityScale,
   });
   const trackVisuals = buildTrackVisuals(blueprint, controller.sampled, theme);
   const weatherVisuals = createWeatherVisuals(
     normalizeLiveWeather(options.weather),
     controller.sampled.bounds,
     theme,
+    { particleDensityScale: activePerfProfile.particleDensityScale },
   );
 
   scene.add(
@@ -353,6 +394,8 @@ export async function createLiveRaceEngine(
     roughness: 0.35,
   });
   const gateMesh = new THREE.Mesh(gateGeo, gateMat);
+  gateMesh.frustumCulled = true;
+  gateMesh.castShadow = false;
   gateMesh.position.set(gateTr.position[0], gateTr.position[1], gateTr.position[2]);
   gateMesh.quaternion.set(
     gateTr.quaternion[0],
@@ -368,11 +411,12 @@ export async function createLiveRaceEngine(
   const marbleRollQuats = new Map<CountryCode, THREE.Quaternion>();
   const fxParticipants: VisualEffectsParticipantSpec[] = [];
   const participantPrimaryColor = new Map<CountryCode, string>();
+  const scratchInitRollAxis = new THREE.Vector3(0, 1, 0);
   for (const code of options.participantCodes) {
     const country = COUNTRY_BY_CODE[code] ?? buildFallbackCountry(code);
     const built = createMarbleMesh(country);
     marbleMeshes.set(code, built);
-    marbleRollQuats.set(code, new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.PI * 0.5));
+    marbleRollQuats.set(code, new THREE.Quaternion().setFromAxisAngle(scratchInitRollAxis, -Math.PI * 0.5));
     scene.add(built.mesh);
     fxParticipants.push({
       code,
@@ -382,7 +426,10 @@ export async function createLiveRaceEngine(
     participantPrimaryColor.set(code, country.flagColors[0]);
   }
 
-  const visualEffects = createRaceVisualEffects({ participants: fxParticipants });
+  const visualEffects = createRaceVisualEffects({
+    participants: fxParticipants,
+    particleDensityScale: activePerfProfile.particleDensityScale,
+  });
   scene.add(visualEffects.group);
 
   // Emergency Marble mesh (hidden until Yellow Flag activates)
@@ -478,7 +525,12 @@ export async function createLiveRaceEngine(
     marbleMeshes.clear();
 
     disposeSceneResources(scene);
+    scene.clear();
     controller.dispose();
+    if (rendererCanvas && typeof rendererCanvas.removeEventListener === 'function') {
+      rendererCanvas.removeEventListener('webglcontextlost', handleContextLost);
+      rendererCanvas.removeEventListener('webglcontextrestored', handleContextRestored);
+    }
     renderer.renderLists?.dispose();
     renderer.dispose();
     renderer.forceContextLoss?.();
@@ -495,9 +547,8 @@ export async function createLiveRaceEngine(
   }
 
   const sharedLlm = getSharedLlmCommentatorEngine();
-  if (options.initialAudioSettings?.localAiCommentaryEnabled !== undefined) {
-    sharedLlm.setEnabled(options.initialAudioSettings.localAiCommentaryEnabled);
-  }
+  const effectiveInitialLocalAi = isLocalAiAllowedForProfile(activePerfProfile, userLocalAiEnabled);
+  sharedLlm.setEnabled(effectiveInitialLocalAi);
 
   commentator = createCommentatorEngine({
     trackName: blueprint.name,
@@ -507,7 +558,7 @@ export async function createLiveRaceEngine(
     seasonStatsByCode: options.seasonStatsByCode,
     existingTrackRecordMs: options.existingTrackRecordMs,
     llmEngine: sharedLlm,
-    localAiEnabled: options.initialAudioSettings?.localAiCommentaryEnabled ?? true,
+    localAiEnabled: effectiveInitialLocalAi,
     speechSink: neuralTts.asSpeechSink(),
     getVolume: () => audioEngine.getEffectiveCommentatorVolume(),
     onSpeakingChange: (speaking) => {
@@ -692,7 +743,10 @@ export async function createLiveRaceEngine(
   };
 
   const activeLiveSet = new Set<CountryCode>();
-  let prevEmergencyPos: [number, number, number] | null = null;
+  let hasPrevEmPos = false;
+  const scratchPrevEmPos: [number, number, number] = [0, 0, 0];
+  const scratchEmVel: [number, number, number] = [0, 0, 0];
+  const scratchUpTuple: [number, number, number] = [0, 1, 0];
   const WORLD_UP_TUPLE = [0, 1, 0] as const;
 
   const advanceRollingOrientations = (
@@ -702,32 +756,34 @@ export async function createLiveRaceEngine(
   ): void => {
     if (frameDt <= 0) return;
 
-    for (const tr of transforms) {
+    for (let i = 0; i < transforms.length; i += 1) {
+      const tr = transforms[i]!;
       const rq = marbleRollQuats.get(tr.code);
       if (!rq) continue;
-      const sampleUp = samplePointAtT(controller.sampled, tr.sampleT).up;
-      advanceMarbleRollQuaternion(rq, tr.velocity, sampleUp, frameDt, MARBLE_RADIUS);
+      sampleTrackUpInto(controller.sampled, tr.sampleT, scratchUpTuple);
+      advanceMarbleRollQuaternion(rq, tr.velocity, scratchUpTuple, frameDt, MARBLE_RADIUS);
     }
 
     if (snapshot.emergencyMarble.active && snapshot.emergencyMarble.position) {
       const emPos = snapshot.emergencyMarble.position;
-      if (prevEmergencyPos) {
-        const emVel: [number, number, number] = [
-          (emPos[0] - prevEmergencyPos[0]) / frameDt,
-          (emPos[1] - prevEmergencyPos[1]) / frameDt,
-          (emPos[2] - prevEmergencyPos[2]) / frameDt,
-        ];
+      if (hasPrevEmPos) {
+        scratchEmVel[0] = (emPos[0] - scratchPrevEmPos[0]) / frameDt;
+        scratchEmVel[1] = (emPos[1] - scratchPrevEmPos[1]) / frameDt;
+        scratchEmVel[2] = (emPos[2] - scratchPrevEmPos[2]) / frameDt;
         advanceMarbleRollQuaternion(
           emergencyRollQuat,
-          emVel,
+          scratchEmVel,
           WORLD_UP_TUPLE,
           frameDt,
           MARBLE_RADIUS * 1.12,
         );
       }
-      prevEmergencyPos = [emPos[0], emPos[1], emPos[2]];
+      scratchPrevEmPos[0] = emPos[0];
+      scratchPrevEmPos[1] = emPos[1];
+      scratchPrevEmPos[2] = emPos[2];
+      hasPrevEmPos = true;
     } else {
-      prevEmergencyPos = null;
+      hasPrevEmPos = false;
     }
   };
 
@@ -1173,6 +1229,40 @@ export async function createLiveRaceEngine(
     }
   };
 
+  const decorUpdateCtx: { phase: RacePhase; countdownSec: number } = {
+    phase: prevPhase,
+    countdownSec: 0,
+  };
+  let latestLiveSnapshot: RaceTelemetrySnapshot = controller.getSnapshot();
+  let latestLiveTransforms: ReturnType<RaceSimulationController['getMarbleTransforms']> = [];
+  const camUpdateInput: {
+    dt: number;
+    wallNowMs: number;
+    snapshot: RaceTelemetrySnapshot;
+    transforms: ReturnType<RaceSimulationController['getMarbleTransforms']>;
+  } = {
+    dt: 0,
+    wallNowMs: 0,
+    snapshot: latestLiveSnapshot,
+    transforms: latestLiveTransforms,
+  };
+  const audioFrameInput: {
+    averageSpeed: number;
+    focusedSpeed: number;
+    activePov: CameraPovMode;
+    weatherState: RaceTelemetrySnapshot['weatherState'];
+    isRacing: boolean;
+  } = {
+    averageSpeed: 0,
+    focusedSpeed: 0,
+    activePov: 'follow_leader',
+    weatherState: latestLiveSnapshot.weatherState,
+    isRacing: false,
+  };
+  const restoreLiveFrameCallback = (): void => {
+    syncLiveTransforms(latestLiveSnapshot, latestLiveTransforms);
+  };
+
   const tick = (now: number): void => {
     if (disposed) return;
 
@@ -1197,7 +1287,9 @@ export async function createLiveRaceEngine(
         positionHighlightCamera(sampled.frame, sampled.state, dt);
         renderer.setScissorTest(false);
         renderer.setViewport(0, 0, viewportWidth, viewportHeight);
-        renderer.render(scene, cameraManager.mainCamera);
+        if (!isRendererContextLost()) {
+          renderer.render(scene, cameraManager.mainCamera);
+        }
 
         if (
           !highlightsClosingCommentTriggered &&
@@ -1293,10 +1385,9 @@ export async function createLiveRaceEngine(
 
     weatherVisuals.update(dt, snapshot.weatherState);
     terrain.update(elapsedSec);
-    stadiumDecor.update(dt, elapsedSec, {
-      phase: snapshot.phase,
-      countdownSec: snapshot.countdownSec,
-    });
+    decorUpdateCtx.phase = snapshot.phase;
+    decorUpdateCtx.countdownSec = snapshot.countdownSec;
+    stadiumDecor.update(dt, elapsedSec, decorUpdateCtx);
     updateAtmosphere(snapshot);
     advanceRollingOrientations(dt, snapshot, transforms);
     syncLiveTransforms(snapshot, transforms);
@@ -1307,40 +1398,43 @@ export async function createLiveRaceEngine(
       snapshot.phase === 'RACING_10_LAPS' || snapshot.phase === 'QUALIFYING_SPRINT',
     );
 
-    const focus = cameraManager.update({
-      dt,
-      wallNowMs: now,
-      snapshot,
-      transforms,
-    });
+    latestLiveSnapshot = snapshot;
+    latestLiveTransforms = transforms;
+    camUpdateInput.dt = dt;
+    camUpdateInput.wallNowMs = now;
+    camUpdateInput.snapshot = snapshot;
+    camUpdateInput.transforms = transforms;
+    const focus = cameraManager.update(camUpdateInput);
     latestFocus = focus;
     processEventsAndBanners(snapshot, transforms, focus, now);
 
-    cameraManager.render(
-      renderer,
-      scene,
-      applyFrameToScene,
-      () => syncLiveTransforms(snapshot, transforms),
-    );
+    if (!isRendererContextLost()) {
+      cameraManager.render(
+        renderer,
+        scene,
+        applyFrameToScene,
+        restoreLiveFrameCallback,
+      );
+    }
 
     // Update procedural audio rolling friction & weather ambience
     let speedSum = 0;
     let focusedSpeed = 0;
-    for (const tr of transforms) {
+    for (let i = 0; i < transforms.length; i += 1) {
+      const tr = transforms[i]!;
       const spd = Math.hypot(tr.velocity[0], tr.velocity[1], tr.velocity[2]);
       speedSum += spd;
       if (tr.code === focus.focusedRacerCode) {
         focusedSpeed = spd;
       }
     }
-    audioEngine.updateFrame({
-      averageSpeed: transforms.length > 0 ? speedSum / transforms.length : 0,
-      focusedSpeed,
-      activePov: focus.activePov,
-      weatherState: snapshot.weatherState,
-      isRacing:
-        snapshot.phase === 'RACING_10_LAPS' || snapshot.phase === 'QUALIFYING_SPRINT',
-    });
+    audioFrameInput.averageSpeed = transforms.length > 0 ? speedSum / transforms.length : 0;
+    audioFrameInput.focusedSpeed = focusedSpeed;
+    audioFrameInput.activePov = focus.activePov;
+    audioFrameInput.weatherState = snapshot.weatherState;
+    audioFrameInput.isRacing =
+      snapshot.phase === 'RACING_10_LAPS' || snapshot.phase === 'QUALIFYING_SPRINT';
+    audioEngine.updateFrame(audioFrameInput);
 
     commentator?.ingestTelemetry(snapshot, focus);
     commentator?.tick(now);
@@ -1436,7 +1530,48 @@ export async function createLiveRaceEngine(
       hudDirty = true;
     },
     setLocalAiEnabled(enabled) {
-      commentator?.setLocalAiEnabled(enabled);
+      if (disposed) return;
+      userLocalAiEnabled = enabled;
+      const effective = isLocalAiAllowedForProfile(activePerfProfile, userLocalAiEnabled);
+      sharedLlm.setEnabled(effective);
+      commentator?.setLocalAiEnabled(effective);
+      hudDirty = true;
+    },
+    setPerformanceMode(mode) {
+      if (disposed) return;
+      const nextProfile = resolvePerformanceProfile(mode);
+      if (
+        mode === currentPerfMode &&
+        nextProfile.tier === activePerfProfile.tier &&
+        nextProfile.maxPixelRatio === activePerfProfile.maxPixelRatio &&
+        nextProfile.shadowsEnabled === activePerfProfile.shadowsEnabled &&
+        nextProfile.shadowMapSize === activePerfProfile.shadowMapSize &&
+        nextProfile.sceneryDensityScale === activePerfProfile.sceneryDensityScale &&
+        nextProfile.particleDensityScale === activePerfProfile.particleDensityScale &&
+        nextProfile.allowLocalLlm === activePerfProfile.allowLocalLlm
+      ) {
+        return;
+      }
+      currentPerfMode = mode;
+      activePerfProfile = nextProfile;
+      if (!isRendererContextLost() && viewportWidth > 0 && viewportHeight > 0) {
+        renderer.setPixelRatio(
+          Math.min(window.devicePixelRatio || 1, activePerfProfile.maxPixelRatio),
+        );
+        renderer.setSize(viewportWidth, viewportHeight);
+      }
+      renderer.shadowMap.enabled = activePerfProfile.shadowsEnabled;
+      renderer.shadowMap.needsUpdate = true;
+      stadiumBackdrop.setShadowQuality?.(
+        activePerfProfile.shadowsEnabled,
+        activePerfProfile.shadowMapSize,
+      );
+      stadiumDecor.setSceneryDensityScale?.(activePerfProfile.sceneryDensityScale);
+      weatherVisuals.setDensityScale?.(activePerfProfile.particleDensityScale);
+      visualEffects.setParticleDensityScale?.(activePerfProfile.particleDensityScale);
+      const effective = isLocalAiAllowedForProfile(activePerfProfile, userLocalAiEnabled);
+      sharedLlm.setEnabled(effective);
+      commentator?.setLocalAiEnabled(effective);
       hudDirty = true;
     },
     proceedFromStartingGrid() {
@@ -1533,12 +1668,15 @@ export async function createLiveRaceEngine(
       return audioEngine.getMasterAudioStream();
     },
     resize(nextW, nextH) {
+      if (disposed) return;
       const w = Math.max(320, nextW);
       const h = Math.max(240, nextH);
       viewportWidth = w;
       viewportHeight = h;
       cameraManager.resize(w, h);
-      renderer.setSize(w, h);
+      if (!isRendererContextLost()) {
+        renderer.setSize(w, h);
+      }
     },
     getSnapshot() {
       return controller.getSnapshot();

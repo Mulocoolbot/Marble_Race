@@ -216,95 +216,6 @@ function defaultLabelForCategory(
   }
 }
 
-function packFramesIntoClip(
-  meta: Omit<
-    StoredClip,
-    'timestamps' | 'data' | 'frameCount' | 'slotToCode' | 'frameStride' | 'playbackDurationSec' | 'playbackSpeed'
-  >,
-  frames: readonly ReplayFrame[],
-): StoredClip | null {
-  if (frames.length === 0) return null;
-
-  const codeToSlot = new Map<CountryCode, number>();
-  const slotToCode: CountryCode[] = [];
-  for (const frame of frames) {
-    for (const code in frame.marbles) {
-      if (!Object.prototype.hasOwnProperty.call(frame.marbles, code)) continue;
-      if (!codeToSlot.has(code)) {
-        codeToSlot.set(code, slotToCode.length);
-        slotToCode.push(code);
-      }
-    }
-  }
-
-  const frameStride = HEADER_FLOATS + Math.max(1, slotToCode.length) * MARBLE_FLOATS;
-  const timestamps = new Float64Array(frames.length);
-  const data = new Float32Array(frames.length * frameStride);
-
-  for (let i = 0; i < frames.length; i += 1) {
-    const f = frames[i]!;
-    timestamps[i] = f.simTimeSec;
-    const base = i * frameStride;
-
-    data[base] = f.startGate.position[0];
-    data[base + 1] = f.startGate.position[1];
-    data[base + 2] = f.startGate.position[2];
-    data[base + 3] = f.startGate.quaternion[0];
-    data[base + 4] = f.startGate.quaternion[1];
-    data[base + 5] = f.startGate.quaternion[2];
-    data[base + 6] = f.startGate.quaternion[3];
-
-    const emPos = f.emergency.position;
-    const emQuat = f.emergency.quaternion;
-    data[base + 7] = f.emergency.active ? 1 : 0;
-    data[base + 8] = emPos ? 1 : 0;
-    data[base + 9] = emQuat ? 1 : 0;
-    data[base + 10] = emPos ? emPos[0] : 0;
-    data[base + 11] = emPos ? emPos[1] : 0;
-    data[base + 12] = emPos ? emPos[2] : 0;
-    data[base + 13] = emQuat ? emQuat[0] : 0;
-    data[base + 14] = emQuat ? emQuat[1] : 0;
-    data[base + 15] = emQuat ? emQuat[2] : 0;
-    data[base + 16] = emQuat ? emQuat[3] : 1;
-
-    for (let m = 0; m < slotToCode.length; m += 1) {
-      const mBase = base + HEADER_FLOATS + m * MARBLE_FLOATS;
-      const pose = f.marbles[slotToCode[m]!];
-      if (!pose) {
-        data[mBase] = STATE_ABSENT;
-        continue;
-      }
-      data[mBase] = pose.visible ? STATE_VISIBLE : STATE_HIDDEN;
-      data[mBase + 1] = pose.position[0];
-      data[mBase + 2] = pose.position[1];
-      data[mBase + 3] = pose.position[2];
-      data[mBase + 4] = pose.quaternion[0];
-      data[mBase + 5] = pose.quaternion[1];
-      data[mBase + 6] = pose.quaternion[2];
-      data[mBase + 7] = pose.quaternion[3];
-      data[mBase + 8] = pose.speed;
-    }
-  }
-
-  const startT = timestamps[0]!;
-  const endT = timestamps[frames.length - 1]!;
-  const rawSpan = Math.max(0.4, endT - startT);
-  const defaultDur = 8.0;
-
-  return {
-    ...meta,
-    startSimTimeSec: startT,
-    endSimTimeSec: endT,
-    playbackDurationSec: defaultDur,
-    playbackSpeed: rawSpan / defaultDur,
-    timestamps,
-    data,
-    frameCount: frames.length,
-    slotToCode,
-    frameStride,
-  };
-}
-
 function calibrateClipDurations(clips: readonly StoredClip[]): readonly StoredClip[] {
   if (clips.length === 0) return [];
   const count = clips.length;
@@ -411,6 +322,8 @@ export function createHighlightRecorder(
     return racerRoster?.[code] ? `${racerRoster[code]} (${code})` : code;
   };
 
+  const sampleTimesScratch: number[] = [];
+
   const extractClipFromBuffer = (
     replayBuffer: ReplayBuffer,
     win: PendingWindow,
@@ -424,34 +337,106 @@ export function createHighlightRecorder(
     if (endT - startT < 0.25) return null;
 
     const stepSec = 1 / HIGHLIGHT_SAMPLE_HZ;
-    const frames: ReplayFrame[] = [];
+    sampleTimesScratch.length = 0;
     for (let t = startT; t <= endT + 1e-5; t += stepSec) {
-      const sampled = replayBuffer.sampleAtTime(Math.min(endT, t));
-      if (sampled) {
-        frames.push(sampled);
-      }
+      sampleTimesScratch.push(Math.min(endT, t));
     }
-    if (frames.length < 2) {
-      const lastFrame = replayBuffer.sampleAtTime(endT);
-      if (lastFrame) frames.push(lastFrame);
+    if (sampleTimesScratch.length < 2) {
+      sampleTimesScratch.push(endT);
     }
 
-    return packFramesIntoClip(
-      {
-        id: win.id,
-        category: win.category,
-        segmentLabel: win.segmentLabel,
-        subtitle: win.subtitle,
-        lap: win.lap,
-        primaryCode: win.primaryCode,
-        secondaryCode: win.secondaryCode,
-        cameraStyle: win.cameraStyle,
-        priority: win.priority,
-        startSimTimeSec: startT,
-        endSimTimeSec: endT,
-      },
-      frames,
-    );
+    const first = replayBuffer.sampleAtTimeScratch(sampleTimesScratch[0]!);
+    if (!first) return null;
+
+    const slotToCode: CountryCode[] = [];
+    for (const code in first.marbles) {
+      if (Object.prototype.hasOwnProperty.call(first.marbles, code)) {
+        slotToCode.push(code);
+      }
+    }
+
+    const frameStride = HEADER_FLOATS + Math.max(1, slotToCode.length) * MARBLE_FLOATS;
+    const frameCount = sampleTimesScratch.length;
+    const timestamps = new Float64Array(frameCount);
+    const data = new Float32Array(frameCount * frameStride);
+
+    let written = 0;
+    for (let i = 0; i < frameCount; i += 1) {
+      const f = i === 0 ? first : replayBuffer.sampleAtTimeScratch(sampleTimesScratch[i]!);
+      if (!f) continue;
+
+      timestamps[written] = f.simTimeSec;
+      const base = written * frameStride;
+
+      data[base] = f.startGate.position[0];
+      data[base + 1] = f.startGate.position[1];
+      data[base + 2] = f.startGate.position[2];
+      data[base + 3] = f.startGate.quaternion[0];
+      data[base + 4] = f.startGate.quaternion[1];
+      data[base + 5] = f.startGate.quaternion[2];
+      data[base + 6] = f.startGate.quaternion[3];
+
+      const emPos = f.emergency.position;
+      const emQuat = f.emergency.quaternion;
+      data[base + 7] = f.emergency.active ? 1 : 0;
+      data[base + 8] = emPos ? 1 : 0;
+      data[base + 9] = emQuat ? 1 : 0;
+      data[base + 10] = emPos ? emPos[0] : 0;
+      data[base + 11] = emPos ? emPos[1] : 0;
+      data[base + 12] = emPos ? emPos[2] : 0;
+      data[base + 13] = emQuat ? emQuat[0] : 0;
+      data[base + 14] = emQuat ? emQuat[1] : 0;
+      data[base + 15] = emQuat ? emQuat[2] : 0;
+      data[base + 16] = emQuat ? emQuat[3] : 1;
+
+      for (let m = 0; m < slotToCode.length; m += 1) {
+        const mBase = base + HEADER_FLOATS + m * MARBLE_FLOATS;
+        const pose = f.marbles[slotToCode[m]!];
+        if (!pose) {
+          data[mBase] = STATE_ABSENT;
+          continue;
+        }
+        data[mBase] = pose.visible ? STATE_VISIBLE : STATE_HIDDEN;
+        data[mBase + 1] = pose.position[0];
+        data[mBase + 2] = pose.position[1];
+        data[mBase + 3] = pose.position[2];
+        data[mBase + 4] = pose.quaternion[0];
+        data[mBase + 5] = pose.quaternion[1];
+        data[mBase + 6] = pose.quaternion[2];
+        data[mBase + 7] = pose.quaternion[3];
+        data[mBase + 8] = pose.speed;
+      }
+      written += 1;
+    }
+
+    if (written === 0) return null;
+    const finalTimestamps = written === frameCount ? timestamps : timestamps.subarray(0, written);
+    const finalData = written === frameCount ? data : data.subarray(0, written * frameStride);
+    const actualStartT = finalTimestamps[0]!;
+    const actualEndT = finalTimestamps[written - 1]!;
+    const rawSpan = Math.max(0.4, actualEndT - actualStartT);
+    const defaultDur = 8.0;
+
+    return {
+      id: win.id,
+      category: win.category,
+      segmentLabel: win.segmentLabel,
+      subtitle: win.subtitle,
+      lap: win.lap,
+      primaryCode: win.primaryCode,
+      secondaryCode: win.secondaryCode,
+      cameraStyle: win.cameraStyle,
+      priority: win.priority,
+      startSimTimeSec: actualStartT,
+      endSimTimeSec: actualEndT,
+      playbackDurationSec: defaultDur,
+      playbackSpeed: rawSpan / defaultDur,
+      timestamps: finalTimestamps,
+      data: finalData,
+      frameCount: written,
+      slotToCode,
+      frameStride,
+    };
   };
 
   const pushCandidateClip = (clip: StoredClip | null): void => {
@@ -670,40 +655,41 @@ export function createHighlightRecorder(
         }
         prevYellow = isYellow;
 
-        // Top-5 battle & overtake detector (< 0.35s gap)
-        const top5 = snapshot.leaderboard.slice(0, 5);
-        const top5Codes = top5.map((entry) => entry.code);
+        // Top-5 battle & overtake detector (< 0.35s gap) — zero per-frame array allocations
+        const leaderboard = snapshot.leaderboard;
+        const top5Count = Math.min(5, leaderboard.length);
         let overtakeDetected = false;
         let overtakePrimary: CountryCode | null = null;
         let overtakeSecondary: CountryCode | null = null;
         let overtakeLead = false;
 
         if (prevTop5Order.length > 0 && simTime >= 3.0) {
-          for (let idx = 0; idx < top5.length; idx += 1) {
-            const entry = top5[idx]!;
+          for (let idx = 0; idx < top5Count; idx += 1) {
+            const entry = leaderboard[idx]!;
             const prevIdx = prevTop5Order.indexOf(entry.code);
             if (prevIdx !== -1 && idx < prevIdx) {
               overtakeDetected = true;
               overtakePrimary = entry.code;
-              overtakeSecondary = prevTop5Order[idx] ?? top5[idx + 1]?.code ?? null;
+              overtakeSecondary = prevTop5Order[idx] ?? leaderboard[idx + 1]?.code ?? null;
               overtakeLead = idx === 0;
               break;
             }
           }
         }
-        prevTop5Order = top5Codes;
+        prevTop5Order.length = 0;
+        for (let idx = 0; idx < top5Count; idx += 1) {
+          prevTop5Order.push(leaderboard[idx]!.code);
+        }
 
-        let closePair: {
-          readonly ahead: CountryCode;
-          readonly behind: CountryCode;
-          readonly gapSec: number;
-          readonly isLead: boolean;
-        } | null = null;
+        let closePairAhead: CountryCode | null = null;
+        let closePairBehind: CountryCode | null = null;
+        let closePairGapSec = 0;
+        let closePairIsLead = false;
 
         if (!overtakeDetected && simTime >= 3.0) {
-          for (let idx = 1; idx < top5.length; idx += 1) {
-            const ahead = top5[idx - 1]!;
-            const behind = top5[idx]!;
+          for (let idx = 1; idx < top5Count; idx += 1) {
+            const ahead = leaderboard[idx - 1]!;
+            const behind = leaderboard[idx]!;
             if (
               ahead.status !== 'racing' ||
               behind.status !== 'racing' ||
@@ -714,13 +700,11 @@ export function createHighlightRecorder(
             }
             const pairGap = Math.max(0, behind.gapToLeaderSec - ahead.gapToLeaderSec);
             if (pairGap > 0 && pairGap < HIGHLIGHT_BATTLE_GAP_THRESHOLD_SEC) {
-              if (!closePair || pairGap < closePair.gapSec || idx === 1) {
-                closePair = {
-                  ahead: ahead.code,
-                  behind: behind.code,
-                  gapSec: pairGap,
-                  isLead: idx === 1,
-                };
+              if (!closePairAhead || pairGap < closePairGapSec || idx === 1) {
+                closePairAhead = ahead.code;
+                closePairBehind = behind.code;
+                closePairGapSec = pairGap;
+                closePairIsLead = idx === 1;
               }
             }
           }
@@ -744,18 +728,18 @@ export function createHighlightRecorder(
               startSimTimeSec: Math.max(0, simTime - 4.5),
               endSimTimeSec: simTime + 2.5,
             });
-          } else if (closePair) {
+          } else if (closePairAhead && closePairBehind) {
             lastBattleCaptureSimTime = simTime;
             scheduleOrExtract(replayBuffer, {
               id: `hl-${++clipSeq}`,
               category: 'epic_battle',
-              segmentLabel: closePair.isLead ? 'BATTLE FOR THE LEAD' : 'TOP 5 DUEL',
-              subtitle: `${resolveDisplay(closePair.ahead)} vs ${resolveDisplay(closePair.behind)} separated by ${closePair.gapSec.toFixed(2)}s`,
+              segmentLabel: closePairIsLead ? 'BATTLE FOR THE LEAD' : 'TOP 5 DUEL',
+              subtitle: `${resolveDisplay(closePairAhead)} vs ${resolveDisplay(closePairBehind)} separated by ${closePairGapSec.toFixed(2)}s`,
               lap: currentLap,
-              primaryCode: closePair.ahead,
-              secondaryCode: closePair.behind,
+              primaryCode: closePairAhead,
+              secondaryCode: closePairBehind,
               cameraStyle: 'battle_chase',
-              priority: closePair.isLead ? 82 : 66,
+              priority: closePairIsLead ? 82 : 66,
               startSimTimeSec: Math.max(0, simTime - 4.2),
               endSimTimeSec: simTime + 2.5,
             });
@@ -774,7 +758,7 @@ export function createHighlightRecorder(
               subtitle: `${resolveDisplay(leader?.code)} leads the field out of Lap 1`,
               lap: 1,
               primaryCode: leader?.code ?? null,
-              secondaryCode: top5[1]?.code ?? null,
+              secondaryCode: leaderboard[1]?.code ?? null,
               cameraStyle: 'battle_chase',
               priority: 28,
               startSimTimeSec: Math.max(0, simTime - 6.5),
@@ -796,7 +780,7 @@ export function createHighlightRecorder(
               subtitle: `${resolveDisplay(leader?.code)} sets the tempo on Lap ${currentLap}`,
               lap: currentLap,
               primaryCode: leader?.code ?? null,
-              secondaryCode: top5[1]?.code ?? null,
+              secondaryCode: leaderboard[1]?.code ?? null,
               cameraStyle: 'battle_chase',
               priority: 24,
               startSimTimeSec: Math.max(0, simTime - 6.5),
@@ -818,7 +802,7 @@ export function createHighlightRecorder(
               subtitle: `${resolveDisplay(leader?.code)} defends the lead entering Lap ${currentLap}`,
               lap: currentLap,
               primaryCode: leader?.code ?? null,
-              secondaryCode: top5[1]?.code ?? null,
+              secondaryCode: leaderboard[1]?.code ?? null,
               cameraStyle: 'battle_chase',
               priority: 26,
               startSimTimeSec: Math.max(0, simTime - 6.5),

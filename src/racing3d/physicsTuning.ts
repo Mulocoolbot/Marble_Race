@@ -32,9 +32,9 @@ export const WORLD_PHYSICS_TUNING = Object.freeze({
   /** Default roadbed restitution coefficient. */
   roadbedRestitution: 0.06,
   /** Low guardrail friction to let marbles glide around marble-height corners without snagging. */
-  guardrailFriction: 0.015,
-  /** Low guardrail restitution so wall contacts deflect cleanly without vertical launches. */
-  guardrailRestitution: 0.14,
+  guardrailFriction: 0.012,
+  /** Low guardrail restitution so wall contacts deflect cleanly without vertical launches or bounce. */
+  guardrailRestitution: 0.08,
 } as const);
 
 export const WEATHER_PHYSICS_TUNING = Object.freeze({
@@ -323,6 +323,18 @@ export function validatePhysicsTuning(): {
   }
   if (WORLD_PHYSICS_TUNING.maxCcdSubsteps < 4) {
     issues.push('WORLD_PHYSICS_TUNING.maxCcdSubsteps must be >= 4 to prevent tunneling.');
+  }
+  if (
+    WORLD_PHYSICS_TUNING.guardrailRestitution < 0 ||
+    WORLD_PHYSICS_TUNING.guardrailRestitution > 0.12
+  ) {
+    issues.push('WORLD_PHYSICS_TUNING.guardrailRestitution must be within 0..0.12 for anti-bumpy wall flow.');
+  }
+  if (
+    WORLD_PHYSICS_TUNING.guardrailFriction < 0 ||
+    WORLD_PHYSICS_TUNING.guardrailFriction > 0.05
+  ) {
+    issues.push('WORLD_PHYSICS_TUNING.guardrailFriction must be within 0..0.05 for smooth wall gliding.');
   }
   const { clear, rain, storm } = WEATHER_PHYSICS_TUNING.frictionByWeather;
   if (!(storm <= rain && rain < clear)) {

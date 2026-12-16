@@ -36,6 +36,7 @@ import type { ConveyorVisualSyncState, RapierModule } from './conveyorPhysics';
 import {
   buildStaggeredGridSpawnPoints,
   didCrossGateForwardWithFraction,
+  findSampleIndexAtT,
   getOrSampleTrackSpline,
   projectPointToTrackWindow,
   samplePointAtT,
@@ -380,11 +381,10 @@ function buildLoopMetrics(
   }
   const beltNormal = new THREE.Vector3().crossVectors(beltDir, beltLateral).normalize();
 
-  const lastSampleIdx = sampled.samples.length - 1;
-  const sfSampleIdx = Math.round(sampled.startFinishGate.t * lastSampleIdx);
+  const sfSampleIdx = findSampleIndexAtT(sampled, sampled.startFinishGate.t);
   const sfArc = sampled.startFinishGate.t * sampled.totalLength;
   const checkpointArcs = sampled.checkpoints.map((cp) => cp.t * sampled.totalLength);
-  const checkpointIndices = sampled.checkpoints.map((cp) => Math.round(cp.t * lastSampleIdx));
+  const checkpointIndices = sampled.checkpoints.map((cp) => findSampleIndexAtT(sampled, cp.t));
 
   const totalLoopLength = sampled.totalLength + funnelLength + beltLength + exitLength;
 

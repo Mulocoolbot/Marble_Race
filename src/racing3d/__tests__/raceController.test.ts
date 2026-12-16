@@ -11,7 +11,7 @@ import { createEmptySaveSlots, SLOT_ID_TO_NUMBER, type SaveSlotId, type SaveSlot
 import type { SeasonState } from '../../types/tournament';
 import { createRaceSimulationController, type RaceSimulationController } from '../raceController';
 import { buildTrackPhysics, createMarbleRigidBody, createPhysicsWorld } from '../trackBuilder';
-import { sampleTrackBlueprint } from '../trackSpline';
+import { findSampleIndexAtT, sampleTrackBlueprint } from '../trackSpline';
 import { getTrackForRound } from '../tracks';
 import { PHYSICS_DT, type Vec3Tuple } from '../trackTypes';
 import { createWeatherPhysicsController } from '../weatherSystem';
@@ -31,6 +31,7 @@ function driveMarbleThroughOneLap(
   ctrl: RaceSimulationController,
   code: string,
   speedMs = 14,
+  onStep?: () => void,
 ): void {
   const { sampled } = ctrl;
   const gates = [...sampled.checkpoints, sampled.startFinishGate];
@@ -46,6 +47,7 @@ function driveMarbleThroughOneLap(
       gate.tangent[2] * speedMs,
     ]);
     for (let s = 0; s < 6; s += 1) {
+      onStep?.();
       ctrl.step(PHYSICS_DT);
     }
   }
@@ -358,7 +360,7 @@ describe('Sprint 7 — Weather System, Qualifying, Yellow Flag, Emergency Marble
       stepSeconds(ctrl, 2.2);
 
       // Hold BRA stalled on a flat spot outside the conveyor belt (offset along track normal)
-      const spStall = ctrl.sampled.samples[42]!;
+      const spStall = ctrl.sampled.samples[findSampleIndexAtT(ctrl.sampled, 0.2)]!;
       const stallPos: Vec3Tuple = [
         spStall.position[0] + spStall.up[0] * (0.22 + 0.002),
         spStall.position[1] + spStall.up[1] * (0.22 + 0.002),
@@ -391,12 +393,15 @@ describe('Sprint 7 — Weather System, Qualifying, Yellow Flag, Emergency Marble
       expect(respawnSnap.emergencyMarble.respawnCount).toBeGreaterThanOrEqual(1);
 
       // Keep BRA stalled while IDN completes > 1 full lap ahead -> DNF stuck_timeout + Emergency Marble despawn
-      driveMarbleThroughOneLap(ctrl, 'IDN', 18);
-      for (let i = 0; i < 20; i += 1) {
+      const holdBraStalled = (): void => {
         ctrl.forcePositionForTest?.('BRA', stallPos, [0, 0, 0]);
+      };
+      driveMarbleThroughOneLap(ctrl, 'IDN', 18, holdBraStalled);
+      for (let i = 0; i < 20; i += 1) {
+        holdBraStalled();
         ctrl.step(PHYSICS_DT);
       }
-      driveMarbleThroughOneLap(ctrl, 'IDN', 18);
+      driveMarbleThroughOneLap(ctrl, 'IDN', 18, holdBraStalled);
       ctrl.step(PHYSICS_DT);
 
       const postDnfSnap = ctrl.getSnapshot();
@@ -431,7 +436,7 @@ describe('Sprint 7 — Weather System, Qualifying, Yellow Flag, Emergency Marble
       stepSeconds(ctrl, 0.15);
       stepSeconds(ctrl, 2.2);
 
-      const sp22 = ctrl.sampled.samples[22]!;
+      const sp22 = ctrl.sampled.samples[findSampleIndexAtT(ctrl.sampled, 0.12)]!;
       const stallPos: Vec3Tuple = [
         sp22.position[0] + sp22.up[0] * (0.22 + 0.002),
         sp22.position[1] + sp22.up[1] * (0.22 + 0.002),
@@ -850,7 +855,7 @@ describe('Sprint 7 — Weather System, Qualifying, Yellow Flag, Emergency Marble
 
       // Runner 1 starts: stall it continuously for >= 5s -> genuine stuck DNF
       stepSeconds(ctrl, 2.3);
-      const sp22 = ctrl.sampled.samples[22]!;
+      const sp22 = ctrl.sampled.samples[findSampleIndexAtT(ctrl.sampled, 0.12)]!;
       const stallPos: Vec3Tuple = [
         sp22.position[0] + sp22.up[0] * 0.23,
         sp22.position[1] + sp22.up[1] * 0.23,

@@ -218,6 +218,7 @@ export default function LiveRacePage({
         ...useGameStore.getState().audioSettings,
         masterVolume: 1.0,
       },
+      performanceMode: useGameStore.getState().audioSettings.performanceMode,
       signal: abortController.signal,
       onLoadingProgress: (progress) => {
         if (!abortController.signal.aborted) {
@@ -367,6 +368,7 @@ export default function LiveRacePage({
     if (!engine || engineStatus !== 'ready') return;
     engine.setMuted(audioSettings.masterMuted);
     engine.setTtsEnabled(audioSettings.commentatorEnabled);
+    engine.setPerformanceMode?.(audioSettings.performanceMode);
     engine.setLocalAiEnabled?.(audioSettings.localAiCommentaryEnabled);
     engine.setAudioVolumes({
       master: 1.0,

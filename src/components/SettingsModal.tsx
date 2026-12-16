@@ -3,6 +3,7 @@ import {
   Cpu,
   Database,
   Disc3,
+  Gauge,
   Mic,
   MicOff,
   Music,
@@ -16,6 +17,10 @@ import {
 import { getAudioMasterBus } from '../audio/audioMasterBus';
 import { MAX_MARBLE_SFX_GAIN, MIN_MARBLE_SFX_GAIN } from '../audio/raceAudioEngine';
 import { getAssetPreloader, type AssetPreloaderSnapshot } from '../services/assetPreloader';
+import {
+  resolvePerformanceProfile,
+  type PerformanceMode,
+} from '../racing3d/performancePreset';
 import type { AudioSettingsPreferences } from '../store/types';
 
 export interface SettingsModalProps {
@@ -107,6 +112,15 @@ export function SettingsModal({
 
   const marbleMinPct = Math.round(MIN_MARBLE_SFX_GAIN * 100);
   const marbleMaxPct = Math.round(MAX_MARBLE_SFX_GAIN * 100);
+  const resolvedProfile = resolvePerformanceProfile(settings.performanceMode);
+  const performanceOptions: ReadonlyArray<{
+    readonly mode: PerformanceMode;
+    readonly label: string;
+  }> = [
+    { mode: 'auto', label: 'Auto' },
+    { mode: 'balanced', label: 'Balanced' },
+    { mode: 'performance', label: 'Performance' },
+  ];
 
   const primeAnd = (fn: () => void) => () => {
     getAudioMasterBus().primeOnGesture();
@@ -318,8 +332,86 @@ export function SettingsModal({
           <section className="space-y-3 rounded-xl border border-[#242A36] bg-[#0D1016] p-4">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
+                <Gauge className="h-4 w-4 text-[#E10600]" aria-hidden="true" />
+                <div>
+                  <span className="block text-xs font-extrabold uppercase tracking-[0.12em]">
+                    Graphics / Performance Mode
+                  </span>
+                  <span className="block text-[11px] text-[#9BA5B7]">
+                    Controls resolution scaling, shadows, scenery &amp; WASM budget
+                  </span>
+                </div>
+              </div>
+              <span
+                data-testid="settings-performance-resolved-tier"
+                className="rounded-lg border border-[#2C3342] bg-[#171B24] px-2.5 py-1 text-[11px] font-bold text-[#F4F6FA]"
+              >
+                Active: {resolvedProfile.tier === 'performance' ? 'Performance' : 'Balanced'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2" role="group" aria-label="Graphics Performance Mode">
+              {performanceOptions.map((opt) => {
+                const selected = settings.performanceMode === opt.mode;
+                return (
+                  <button
+                    key={opt.mode}
+                    type="button"
+                    data-testid={`settings-performance-${opt.mode}`}
+                    aria-pressed={selected}
+                    onClick={primeAnd(() => onUpdate({ performanceMode: opt.mode }))}
+                    className={`inline-flex min-h-[44px] items-center justify-center rounded-xl border px-3 text-xs font-bold transition-all duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] ${
+                      selected
+                        ? 'border-[#E10600] bg-[#E10600]/20 text-[#F4F6FA]'
+                        : 'border-[#242A36] bg-[#11141B] text-[#9BA5B7] hover:bg-[#171B24] hover:text-[#F4F6FA]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div
+              data-testid="settings-performance-summary"
+              className="tabular-nums grid grid-cols-2 gap-2 border-t border-[#1D2330] pt-2.5 text-[11px] text-[#9BA5B7] sm:grid-cols-4"
+            >
+              <div>
+                <span className="block text-[10px] uppercase text-[#6E788B]">DPR Cap</span>
+                <span className="font-mono font-semibold text-[#F4F6FA]">
+                  &le; {resolvedProfile.maxPixelRatio.toFixed(1)}x
+                </span>
+              </div>
+              <div>
+                <span className="block text-[10px] uppercase text-[#6E788B]">Shadows</span>
+                <span className="font-mono font-semibold text-[#F4F6FA]">
+                  {resolvedProfile.shadowsEnabled ? `${resolvedProfile.shadowMapSize}px` : 'Off'}
+                </span>
+              </div>
+              <div>
+                <span className="block text-[10px] uppercase text-[#6E788B]">Scenery &amp; FX</span>
+                <span className="font-mono font-semibold text-[#F4F6FA]">
+                  {Math.round(resolvedProfile.sceneryDensityScale * 100)}%
+                </span>
+              </div>
+              <div>
+                <span className="block text-[10px] uppercase text-[#6E788B]">Commentary</span>
+                <span className="font-mono font-semibold text-[#F4F6FA]">
+                  {resolvedProfile.allowLocalLlm ? 'Local LLM' : '120+ Template'}
+                </span>
+              </div>
+            </div>
+          </section>
+
+          <section className="space-y-3 rounded-xl border border-[#242A36] bg-[#0D1016] p-4">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
                 <Cpu
-                  className={`h-4 w-4 ${settings.localAiCommentaryEnabled ? 'text-emerald-400' : 'text-[#6E788B]'}`}
+                  className={`h-4 w-4 ${
+                    settings.localAiCommentaryEnabled && resolvedProfile.allowLocalLlm
+                      ? 'text-emerald-400'
+                      : 'text-[#6E788B]'
+                  }`}
                   aria-hidden="true"
                 />
                 <div>
@@ -327,22 +419,31 @@ export function SettingsModal({
                     Local AI Commentary
                   </span>
                   <span className="block text-[11px] text-[#9BA5B7]">
-                    SmolLM2-135M WASM with Composable Phrase fallback
+                    {resolvedProfile.allowLocalLlm
+                      ? 'SmolLM2-135M WASM with Composable Phrase fallback'
+                      : 'Performance mode enforces 120+ Anti-Repeat Template Engine (WASM LLM off)'}
                   </span>
                 </div>
               </div>
               <button
                 type="button"
                 data-testid="settings-local-ai-toggle"
-                aria-pressed={settings.localAiCommentaryEnabled}
+                aria-pressed={settings.localAiCommentaryEnabled && resolvedProfile.allowLocalLlm}
+                disabled={!resolvedProfile.allowLocalLlm}
                 onClick={primeAnd(handleToggleLocalAi)}
-                className={`inline-flex min-h-[44px] items-center rounded-xl border px-3.5 text-xs font-bold transition-all duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] ${
-                  settings.localAiCommentaryEnabled
+                className={`inline-flex min-h-[44px] items-center rounded-xl border px-3.5 text-xs font-bold transition-all duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600] ${
+                  settings.localAiCommentaryEnabled && resolvedProfile.allowLocalLlm
                     ? 'border-[#2C3342] bg-[#171B24] text-[#F4F6FA] hover:bg-[#1E2430]'
                     : 'border-[#242A36] bg-[#11141B] text-[#9BA5B7] hover:bg-[#171B24]'
                 }`}
               >
-                <span>{settings.localAiCommentaryEnabled ? 'AI Active' : 'Phrase Engine'}</span>
+                <span>
+                  {!resolvedProfile.allowLocalLlm
+                    ? 'Template Engine (Perf)'
+                    : settings.localAiCommentaryEnabled
+                      ? 'AI Active'
+                      : 'Phrase Engine'}
+                </span>
               </button>
             </div>
 

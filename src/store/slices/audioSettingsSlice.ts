@@ -7,6 +7,7 @@ import {
   DEFAULT_MARBLE_SFX_GAIN,
   DEFAULT_MASTER_GAIN,
 } from '../../audio/raceAudioEngine';
+import { isPerformanceMode } from '../../racing3d/performancePreset';
 import type {
   AudioSettingsPreferences,
   AudioSettingsSlice,
@@ -25,6 +26,7 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettingsPreferences = {
   anthemVolume: DEFAULT_ANTHEM_VOLUME,
   crowdVolume: DEFAULT_CROWD_GAIN,
   marbleSfxVolume: DEFAULT_MARBLE_SFX_GAIN,
+  performanceMode: 'auto',
 };
 
 export function normalizeAudioSettings(raw: unknown): AudioSettingsPreferences {
@@ -66,6 +68,9 @@ export function normalizeAudioSettings(raw: unknown): AudioSettingsPreferences {
       typeof obj.marbleSfxVolume === 'number'
         ? clampMarbleSfxGain(obj.marbleSfxVolume)
         : DEFAULT_AUDIO_SETTINGS.marbleSfxVolume,
+    performanceMode: isPerformanceMode(obj.performanceMode)
+      ? obj.performanceMode
+      : DEFAULT_AUDIO_SETTINGS.performanceMode,
   };
 }
 

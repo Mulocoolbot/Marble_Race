@@ -14,6 +14,7 @@ export interface RaceVisualEffectsOptions {
   readonly participants: readonly VisualEffectsParticipantSpec[];
   readonly sparkPoolSize?: number;
   readonly trailSegments?: number;
+  readonly particleDensityScale?: number;
 }
 
 export interface VisualEffectsStats {
@@ -37,6 +38,7 @@ export interface RaceVisualEffectsController {
   ): void;
   isTrailActive(code: CountryCode): boolean;
   reset(): void;
+  setParticleDensityScale?(scale: number): void;
   getStats(): VisualEffectsStats;
   dispose(): void;
 }
@@ -78,6 +80,8 @@ export function createRaceVisualEffects(
   const sparkPoolSize = Math.max(8, options.sparkPoolSize ?? VISUAL_FX_TUNING.sparkPoolSize);
   const trailSegments = Math.max(4, options.trailSegments ?? VISUAL_FX_TUNING.trailSegments);
   const participantCount = options.participants.length;
+  let densityScale = Math.max(0.25, Math.min(1.0, options.particleDensityScale ?? 1.0));
+  let activeSparkBudget = Math.max(8, Math.round(sparkPoolSize * densityScale));
 
   const group = new THREE.Group();
   group.name = 'race-visual-effects';
@@ -252,15 +256,16 @@ export function createRaceVisualEffects(
   };
 
   const allocateSparkSlot = (): number => {
-    for (let step = 0; step < sparkPoolSize; step += 1) {
-      const idx = (sparkCursor + step) % sparkPoolSize;
+    const budget = Math.min(sparkPoolSize, activeSparkBudget);
+    for (let step = 0; step < budget; step += 1) {
+      const idx = (sparkCursor + step) % budget;
       if (sparkActive[idx] === 0) {
-        sparkCursor = (idx + 1) % sparkPoolSize;
+        sparkCursor = (idx + 1) % budget;
         return idx;
       }
     }
-    const overwriteIdx = sparkCursor;
-    sparkCursor = (sparkCursor + 1) % sparkPoolSize;
+    const overwriteIdx = sparkCursor % budget;
+    sparkCursor = (overwriteIdx + 1) % budget;
     return overwriteIdx;
   };
 
@@ -278,10 +283,10 @@ export function createRaceVisualEffects(
       VISUAL_FX_TUNING.sparkImpactDvHigh - VISUAL_FX_TUNING.sparkImpactDvMin,
     );
     const norm = Math.min(1, Math.max(0, (impulse - VISUAL_FX_TUNING.sparkImpactDvMin) / span));
-    const count = Math.round(
+    const rawCount =
       VISUAL_FX_TUNING.sparksPerImpactMin +
-        norm * (VISUAL_FX_TUNING.sparksPerImpactMax - VISUAL_FX_TUNING.sparksPerImpactMin),
-    );
+      norm * (VISUAL_FX_TUNING.sparksPerImpactMax - VISUAL_FX_TUNING.sparksPerImpactMin);
+    const count = Math.max(2, Math.round(rawCount * densityScale));
 
     let hasTint = false;
     let tintR = 1;
@@ -661,6 +666,10 @@ export function createRaceVisualEffects(
       return !disposed && Boolean(trailByCode.get(code)?.active);
     },
     reset,
+    setParticleDensityScale(scale: number) {
+      densityScale = Math.max(0.25, Math.min(1.0, scale));
+      activeSparkBudget = Math.max(8, Math.round(sparkPoolSize * densityScale));
+    },
     getStats() {
       const activeDrawCalls = (sparkPoints.visible ? 1 : 0) + (trailsMesh.visible ? 1 : 0);
       return {

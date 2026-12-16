@@ -11,6 +11,11 @@ import type {
   KokoroWorkerOutboundMessage,
 } from './kokoroTtsWorker';
 import type { CommentatorAudioPlaybackHandle, RaceAudioEngine } from './raceAudioEngine';
+import {
+  getSharedWasmWorkQueue,
+  resetSharedWasmWorkQueueForTest,
+  type WasmWorkQueue,
+} from './wasmWorkQueue';
 
 export type KokoroVoiceId =
   | 'am_michael'
@@ -76,6 +81,7 @@ export interface NeuralTtsEngineOptions {
   readonly preferWebGpu?: boolean;
   readonly loadTimeoutMs?: number;
   readonly synthesisTimeoutMs?: number;
+  readonly wasmQueue?: WasmWorkQueue;
   readonly onProgress?: (progress: NeuralTtsLoadProgress) => void;
 }
 
@@ -142,6 +148,7 @@ export function resetNeuralTtsCacheForTest(): void {
   cachedSharedModelId = null;
   sharedMainInitPromise = null;
   workerRequestSeq = 0;
+  resetSharedWasmWorkQueueForTest();
 }
 
 function estimateMutedSpeechMs(text: string, speed = 1): number {
@@ -247,6 +254,7 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
   const fallbackSink = options.fallbackSink ?? createBrowserSpeechSink();
   const loadTimeoutMs = options.loadTimeoutMs ?? DEFAULT_LOAD_TIMEOUT_MS;
   const synthesisTimeoutMs = Math.max(500, options.synthesisTimeoutMs ?? DEFAULT_SYNTHESIS_TIMEOUT_MS);
+  const wasmQueue = options.wasmQueue ?? getSharedWasmWorkQueue();
   const useCustomLoader = Boolean(options.loader);
   const canUseWorker =
     !useCustomLoader &&
@@ -926,7 +934,16 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
         activeWorker &&
         (options.audioEngine || getAudioMasterBus().isSupported())
       ) {
-        void synthesizeInWorker(activeWorker, text, voice, speed)
+        const worker = activeWorker;
+        void wasmQueue
+          .enqueue(
+            'tts',
+            () => synthesizeInWorker(worker, text, voice, speed),
+            {
+              priority: 1,
+              isCancelled: () => disposed || token !== speechToken,
+            },
+          )
           .then((generated) => {
             if (disposed || token !== speechToken) return;
             playGeneratedPcm(generated, text, volume, finish, speechOptions);
@@ -941,8 +958,15 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
 
       if (status === 'ready' && instance && (options.audioEngine || getAudioMasterBus().isSupported())) {
         const tts = instance;
-        void tts
-          .generate(text, { voice, speed })
+        void wasmQueue
+          .enqueue(
+            'tts',
+            () => tts.generate(text, { voice, speed }),
+            {
+              priority: 1,
+              isCancelled: () => disposed || token !== speechToken,
+            },
+          )
           .then((generated) => {
             if (disposed || token !== speechToken) return;
             playGeneratedPcm(generated, text, volume, finish, speechOptions);

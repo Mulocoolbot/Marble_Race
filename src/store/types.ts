@@ -1,4 +1,5 @@
 import type { StateCreator } from 'zustand';
+import type { PerformanceMode } from '../racing3d/performancePreset';
 import type {
   Live3DRaceBridge,
   RaceEngineAdapter,
@@ -148,6 +149,7 @@ export interface AudioSettingsPreferences {
   readonly anthemVolume: number;
   readonly crowdVolume: number;
   readonly marbleSfxVolume: number;
+  readonly performanceMode: PerformanceMode;
 }
 
 export interface AudioSettingsSlice {

@@ -180,11 +180,14 @@ export interface StadiumBackdropOptions {
   readonly includeFlatGround?: boolean;
   readonly includePerimeterStands?: boolean;
   readonly terrainHeightAt?: (x: number, z: number) => number;
+  readonly shadowsEnabled?: boolean;
+  readonly shadowMapSize?: number;
 }
 
 export interface BuiltStadiumBackdrop {
   readonly group: THREE.Group;
   readonly lights: THREE.Group;
+  setShadowQuality?(enabled: boolean, mapSize: number): void;
   dispose(): void;
 }
 
@@ -196,6 +199,8 @@ export function buildStadiumBackdrop(
   const includeFlatGround = options?.includeFlatGround ?? true;
   const includePerimeterStands = options?.includePerimeterStands ?? true;
   const terrainHeightAt = options?.terrainHeightAt;
+  const shadowsEnabled = options?.shadowsEnabled ?? true;
+  const shadowMapSize = Math.max(256, options?.shadowMapSize ?? 1024);
 
   const group = new THREE.Group();
   group.name = `stadium-${theme.id}`;
@@ -371,8 +376,8 @@ export function buildStadiumBackdrop(
     bounds.max[1] + theme.sunPosition[1],
     centerZ + theme.sunPosition[2],
   );
-  sunLight.castShadow = true;
-  sunLight.shadow.mapSize.set(512, 512);
+  sunLight.castShadow = shadowsEnabled;
+  sunLight.shadow.mapSize.set(shadowMapSize, shadowMapSize);
   const shadowExtent = Math.max(halfX, halfZ) * 1.15;
   sunLight.shadow.camera.left = -shadowExtent;
   sunLight.shadow.camera.right = shadowExtent;
@@ -383,11 +388,45 @@ export function buildStadiumBackdrop(
 
   lights.add(ambientLight, hemiLight, sunLight);
 
+  group.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      obj.castShadow = false;
+      obj.frustumCulled = true;
+    }
+  });
+
+  const disposeShadowTargets = (): void => {
+    sunLight.shadow.map?.dispose();
+    sunLight.shadow.map = null;
+    const shadowWithPass = sunLight.shadow as unknown as {
+      mapPass?: THREE.WebGLRenderTarget | null;
+    };
+    if (shadowWithPass.mapPass) {
+      shadowWithPass.mapPass.dispose();
+      shadowWithPass.mapPass = null;
+    }
+  };
+
   return {
     group,
     lights,
+    setShadowQuality(enabled: boolean, mapSize: number) {
+      const nextSize = Math.max(0, mapSize);
+      sunLight.castShadow = enabled;
+      if (!enabled) {
+        disposeShadowTargets();
+        return;
+      }
+      if (
+        nextSize > 0 &&
+        (sunLight.shadow.mapSize.x !== nextSize || sunLight.shadow.mapSize.y !== nextSize)
+      ) {
+        sunLight.shadow.mapSize.set(nextSize, nextSize);
+        disposeShadowTargets();
+      }
+    },
     dispose() {
-      sunLight.shadow.map?.dispose();
+      disposeShadowTargets();
       sunLight.dispose();
       hemiLight.dispose();
       ambientLight.dispose();
@@ -397,6 +436,8 @@ export function buildStadiumBackdrop(
       for (const mat of materials) {
         mat.dispose();
       }
+      group.clear();
+      lights.clear();
     },
   };
 }

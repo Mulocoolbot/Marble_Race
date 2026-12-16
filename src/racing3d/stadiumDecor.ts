@@ -17,12 +17,14 @@ export interface StadiumDecorUpdateContext {
 export interface StadiumDecorOptions {
   readonly terrainHeightAt?: (x: number, z: number) => number;
   readonly waterLevelY?: number | null;
+  readonly sceneryDensityScale?: number;
 }
 
 export interface BuiltStadiumDecor {
   readonly group: THREE.Group;
   readonly spectatorCount: number;
   readonly spectatorMesh: THREE.InstancedMesh;
+  setSceneryDensityScale?(scale: number): void;
   triggerCheer(intensity?: number, durationSec?: number): void;
   update(dt: number, elapsedSec: number, context?: StadiumDecorUpdateContext): void;
   dispose(): void;
@@ -117,6 +119,8 @@ export function buildStadiumDecor(
   const groundYAt = (x: number, z: number): number =>
     terrainHeightAt ? terrainHeightAt(x, z) : floorY;
   const circuitBiome = resolveCircuitBiome(blueprint);
+  const sightlines = collectCameraSightlineSegments(blueprint, sampled);
+  const sceneryDensityScale = Math.max(0.25, Math.min(1.0, options?.sceneryDensityScale ?? 1.0));
   const waterLevelY =
     options?.waterLevelY !== undefined
       ? options.waterLevelY
@@ -150,6 +154,29 @@ export function buildStadiumDecor(
   }
 
   const placedFootprints: THREE.Box3[] = [];
+
+  const isBoxClearOfSightlines = (box: THREE.Box3, topY: number): boolean => {
+    for (let i = 0; i < sightlines.length; i += 1) {
+      const seg = sightlines[i]!;
+      // Sample along sightline segment against XZ box + height
+      for (let k = 0; k <= 8; k += 1) {
+        const t = k / 8;
+        const sx = seg.from[0] + (seg.to[0] - seg.from[0]) * t;
+        const sy = seg.from[1] + (seg.to[1] - seg.from[1]) * t;
+        const sz = seg.from[2] + (seg.to[2] - seg.from[2]) * t;
+        if (
+          sx >= box.min.x - 0.8 &&
+          sx <= box.max.x + 0.8 &&
+          sz >= box.min.z - 0.8 &&
+          sz <= box.max.z + 0.8 &&
+          topY >= sy - 0.8
+        ) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
 
   const isFootprintClear = (box: THREE.Box3, stayInsideBackdrop: boolean): boolean => {
     if (stayInsideBackdrop) {
@@ -238,7 +265,7 @@ export function buildStadiumDecor(
       for (const zCand of [5.5, 3.0, 8.0, 0.0, 11.0, -3.5]) {
         const candX = side * dist;
         const candBox = computeRotatedAabbXZ(candX, zCand, 7.4, 16.8, 0, 0.4);
-        if (isFootprintClear(candBox, true)) {
+        if (isFootprintClear(candBox, true) && isBoxClearOfSightlines(candBox, startY + 3.1)) {
           pitSide = side;
           pitX = candX;
           pitZ = zCand;
@@ -282,12 +309,25 @@ export function buildStadiumDecor(
   pitPad.position.set(pitX, pitDeckY, pitZ);
   pitComplex.add(pitPad);
 
+  const dummyMatrix = new THREE.Matrix4();
+  const dummyPos = new THREE.Vector3();
+  const dummyQuat = new THREE.Quaternion();
+  const dummyEuler = new THREE.Euler();
+  const dummyScale = new THREE.Vector3(1, 1, 1);
+
   const pierGeo = regGeo(new THREE.BoxGeometry(1.1, pitSupportH, 1.1));
-  for (const dz of [-6, 0, 6]) {
-    const pier = new THREE.Mesh(pierGeo, darkMetalMat);
-    pier.position.set(pitX, pitDeckY - pitSupportH * 0.5, pitZ + dz);
-    pitComplex.add(pier);
+  const pierInst = regInstanced(new THREE.InstancedMesh(pierGeo, darkMetalMat, 3));
+  pierInst.name = 'pit-support-piers';
+  const pierOffsets = [-6, 0, 6] as const;
+  dummyQuat.identity();
+  dummyScale.set(1, 1, 1);
+  for (let i = 0; i < pierOffsets.length; i += 1) {
+    dummyPos.set(pitX, pitDeckY - pitSupportH * 0.5, pitZ + pierOffsets[i]!);
+    dummyMatrix.compose(dummyPos, dummyQuat, dummyScale);
+    pierInst.setMatrixAt(i, dummyMatrix);
   }
+  pierInst.instanceMatrix.needsUpdate = true;
+  pitComplex.add(pierInst);
 
   const pitWall = new THREE.Mesh(regGeo(new THREE.BoxGeometry(0.32, 0.75, 16.2)), whiteMat);
   pitWall.position.set(pitX - pitSide * 3.1, pitDeckY + 0.6, pitZ);
@@ -304,11 +344,15 @@ export function buildStadiumDecor(
   pitComplex.add(garageBody, garageCanopy, garageFascia);
 
   const bayDoorGeo = regGeo(new THREE.BoxGeometry(0.12, 1.85, 2.5));
+  const bayDoorInst = regInstanced(new THREE.InstancedMesh(bayDoorGeo, darkMetalMat, 4));
+  bayDoorInst.name = 'pit-bay-doors';
   for (let b = 0; b < 4; b += 1) {
-    const bayDoor = new THREE.Mesh(bayDoorGeo, darkMetalMat);
-    bayDoor.position.set(pitX - pitSide * 0.87, pitDeckY + 1.15, pitZ - 5.25 + b * 3.5);
-    pitComplex.add(bayDoor);
+    dummyPos.set(pitX - pitSide * 0.87, pitDeckY + 1.15, pitZ - 5.25 + b * 3.5);
+    dummyMatrix.compose(dummyPos, dummyQuat, dummyScale);
+    bayDoorInst.setMatrixAt(b, dummyMatrix);
   }
+  bayDoorInst.instanceMatrix.needsUpdate = true;
+  pitComplex.add(bayDoorInst);
   group.add(pitComplex);
 
   // Timing Tower near pit exit
@@ -413,12 +457,17 @@ export function buildStadiumDecor(
     lookZ: number,
     rows: number,
     cols: number,
+    enforceSightlines = true,
   ): boolean => {
     const angleY = Math.atan2(lookX - cx, lookZ - cz);
     const standW = cols * STAND_COL_SPACING + 1.2;
     const standD = rows * STAND_STEP_WIDTH + 1.2;
     const box = computeRotatedAabbXZ(cx, cz, standW + 0.4, standD + 0.6, angleY, 0.45);
     if (!isFootprintClear(box, true)) {
+      return false;
+    }
+    const standTopY = cy + 0.35 + (rows - 1) * 0.42 + 0.6;
+    if (enforceSightlines && !isBoxClearOfSightlines(box, standTopY)) {
       return false;
     }
     placedFootprints.push(box);
@@ -495,67 +544,136 @@ export function buildStadiumDecor(
 
   const spectatorPositions: Array<{ x: number; y: number; z: number; phase: number; speed: number }> = [];
 
-  for (let standIdx = 0; standIdx < stands.length; standIdx += 1) {
-    const st = stands[standIdx]!;
-    const standGroup = new THREE.Group();
-    standGroup.name = `spectator-grandstand-${standIdx}`;
-    standGroup.position.set(st.cx, st.cy, st.cz);
-    const angleY = Math.atan2(st.lookX - st.cx, st.lookZ - st.cz);
-    standGroup.rotation.y = angleY;
+  if (stands.length > 0) {
+    const standSlabTransforms: Array<{ x: number; y: number; z: number; yaw: number; sx: number; sz: number }> = [];
+    const standLegTransforms: Array<{ x: number; y: number; z: number; yaw: number; sy: number }> = [];
+    const standBannerTransforms: Array<{ x: number; y: number; z: number; yaw: number; sx: number }> = [];
+    const standStepTransforms: Array<{ x: number; y: number; z: number; yaw: number; sx: number }> = [];
 
-    const standW = st.cols * STAND_COL_SPACING + 1.2;
-    const standD = st.rows * STAND_STEP_WIDTH + 1.2;
-    const standGroundY = Math.min(st.cy - 2.0, groundYAt(st.cx, st.cz) - 1.5);
-    const standSupportH = Math.max(3.5, st.cy - standGroundY);
+    for (let standIdx = 0; standIdx < stands.length; standIdx += 1) {
+      const st = stands[standIdx]!;
+      const angleY = Math.atan2(st.lookX - st.cx, st.lookZ - st.cz);
+      const standW = st.cols * STAND_COL_SPACING + 1.2;
+      const standD = st.rows * STAND_STEP_WIDTH + 1.2;
+      const standGroundY = Math.min(st.cy - 2.0, groundYAt(st.cx, st.cz) - 1.5);
+      const standSupportH = Math.max(3.5, st.cy - standGroundY);
+      const sinA = Math.sin(angleY);
+      const cosA = Math.cos(angleY);
 
-    const baseSlab = new THREE.Mesh(regGeo(new THREE.BoxGeometry(standW, 0.5, standD)), concreteMat);
-    baseSlab.position.set(0, -0.25, 0);
-    standGroup.add(baseSlab);
+      standSlabTransforms.push({ x: st.cx, y: st.cy - 0.25, z: st.cz, yaw: angleY, sx: standW, sz: standD });
 
-    const legGeo = regGeo(new THREE.BoxGeometry(0.75, standSupportH, 0.75));
-    for (const lx of [-standW * 0.4, standW * 0.4]) {
-      const leg = new THREE.Mesh(legGeo, darkMetalMat);
-      leg.position.set(lx, -standSupportH * 0.5 - 0.5, 0);
-      standGroup.add(leg);
-    }
-
-    const frontBanner = new THREE.Mesh(
-      regGeo(new THREE.BoxGeometry(standW + 0.04, 0.52, 0.22)),
-      accentMat,
-    );
-    frontBanner.position.set(0, 0.28, standD * 0.5 + 0.12);
-    standGroup.add(frontBanner);
-
-    const sinA = Math.sin(angleY);
-    const cosA = Math.cos(angleY);
-
-    for (let r = 0; r < st.rows; r += 1) {
-      const tierY = 0.35 + r * 0.42;
-      const tierLocalZ = standD * 0.5 - 0.8 - r * STAND_STEP_WIDTH;
-
-      const stepMesh = new THREE.Mesh(
-        regGeo(new THREE.BoxGeometry(standW - 0.4, 0.34, STAND_STEP_WIDTH - 0.02)),
-        deckMat,
-      );
-      stepMesh.position.set(0, tierY - 0.17, tierLocalZ);
-      standGroup.add(stepMesh);
-
-      for (let c = 0; c < st.cols; c += 1) {
-        const localX = (c - (st.cols - 1) * 0.5) * STAND_COL_SPACING;
-        const worldX = st.cx + localX * cosA + tierLocalZ * sinA;
-        const worldZ = st.cz - localX * sinA + tierLocalZ * cosA;
-        const worldY = st.cy + tierY + 0.24;
-        spectatorPositions.push({
-          x: worldX,
-          y: worldY,
-          z: worldZ,
-          phase: (r * 0.7 + c * 0.45) % (Math.PI * 2),
-          speed: 2.8 + ((r + c) % 5) * 0.45,
+      for (const lx of [-standW * 0.4, standW * 0.4]) {
+        standLegTransforms.push({
+          x: st.cx + lx * cosA,
+          y: st.cy - standSupportH * 0.5 - 0.5,
+          z: st.cz - lx * sinA,
+          yaw: angleY,
+          sy: standSupportH,
         });
+      }
+
+      const bannerLocalZ = standD * 0.5 + 0.12;
+      standBannerTransforms.push({
+        x: st.cx + bannerLocalZ * sinA,
+        y: st.cy + 0.28,
+        z: st.cz + bannerLocalZ * cosA,
+        yaw: angleY,
+        sx: standW + 0.04,
+      });
+
+      for (let r = 0; r < st.rows; r += 1) {
+        const tierY = 0.35 + r * 0.42;
+        const tierLocalZ = standD * 0.5 - 0.8 - r * STAND_STEP_WIDTH;
+
+        standStepTransforms.push({
+          x: st.cx + tierLocalZ * sinA,
+          y: st.cy + tierY - 0.17,
+          z: st.cz + tierLocalZ * cosA,
+          yaw: angleY,
+          sx: standW - 0.4,
+        });
+
+        for (let c = 0; c < st.cols; c += 1) {
+          const localX = (c - (st.cols - 1) * 0.5) * STAND_COL_SPACING;
+          const worldX = st.cx + localX * cosA + tierLocalZ * sinA;
+          const worldZ = st.cz - localX * sinA + tierLocalZ * cosA;
+          const worldY = st.cy + tierY + 0.24;
+          spectatorPositions.push({
+            x: worldX,
+            y: worldY,
+            z: worldZ,
+            phase: (r * 0.7 + c * 0.45) % (Math.PI * 2),
+            speed: 2.8 + ((r + c) % 5) * 0.45,
+          });
+        }
       }
     }
 
-    group.add(standGroup);
+    const slabInst = regInstanced(
+      new THREE.InstancedMesh(regGeo(new THREE.BoxGeometry(1, 0.5, 1)), concreteMat, standSlabTransforms.length),
+    );
+    slabInst.name = 'grandstand-base-slabs';
+    for (let i = 0; i < standSlabTransforms.length; i += 1) {
+      const tr = standSlabTransforms[i]!;
+      dummyPos.set(tr.x, tr.y, tr.z);
+      dummyEuler.set(0, tr.yaw, 0);
+      dummyQuat.setFromEuler(dummyEuler);
+      dummyScale.set(tr.sx, 1, tr.sz);
+      dummyMatrix.compose(dummyPos, dummyQuat, dummyScale);
+      slabInst.setMatrixAt(i, dummyMatrix);
+    }
+    slabInst.instanceMatrix.needsUpdate = true;
+
+    const legInst = regInstanced(
+      new THREE.InstancedMesh(regGeo(new THREE.BoxGeometry(0.75, 1, 0.75)), darkMetalMat, standLegTransforms.length),
+    );
+    legInst.name = 'grandstand-support-legs';
+    for (let i = 0; i < standLegTransforms.length; i += 1) {
+      const tr = standLegTransforms[i]!;
+      dummyPos.set(tr.x, tr.y, tr.z);
+      dummyEuler.set(0, tr.yaw, 0);
+      dummyQuat.setFromEuler(dummyEuler);
+      dummyScale.set(1, tr.sy, 1);
+      dummyMatrix.compose(dummyPos, dummyQuat, dummyScale);
+      legInst.setMatrixAt(i, dummyMatrix);
+    }
+    legInst.instanceMatrix.needsUpdate = true;
+
+    const bannerInst = regInstanced(
+      new THREE.InstancedMesh(regGeo(new THREE.BoxGeometry(1, 0.52, 0.22)), accentMat, standBannerTransforms.length),
+    );
+    bannerInst.name = 'grandstand-front-banners';
+    for (let i = 0; i < standBannerTransforms.length; i += 1) {
+      const tr = standBannerTransforms[i]!;
+      dummyPos.set(tr.x, tr.y, tr.z);
+      dummyEuler.set(0, tr.yaw, 0);
+      dummyQuat.setFromEuler(dummyEuler);
+      dummyScale.set(tr.sx, 1, 1);
+      dummyMatrix.compose(dummyPos, dummyQuat, dummyScale);
+      bannerInst.setMatrixAt(i, dummyMatrix);
+    }
+    bannerInst.instanceMatrix.needsUpdate = true;
+
+    const stepInst = regInstanced(
+      new THREE.InstancedMesh(
+        regGeo(new THREE.BoxGeometry(1, 0.34, STAND_STEP_WIDTH - 0.02)),
+        deckMat,
+        standStepTransforms.length,
+      ),
+    );
+    stepInst.name = 'grandstand-tier-steps';
+    for (let i = 0; i < standStepTransforms.length; i += 1) {
+      const tr = standStepTransforms[i]!;
+      dummyPos.set(tr.x, tr.y, tr.z);
+      dummyEuler.set(0, tr.yaw, 0);
+      dummyQuat.setFromEuler(dummyEuler);
+      dummyScale.set(tr.sx, 1, 1);
+      dummyMatrix.compose(dummyPos, dummyQuat, dummyScale);
+      stepInst.setMatrixAt(i, dummyMatrix);
+    }
+    stepInst.instanceMatrix.needsUpdate = true;
+
+    group.add(slabInst, legInst, bannerInst, stepInst);
   }
 
   const spectatorCount = spectatorPositions.length;
@@ -595,7 +713,6 @@ export function buildStadiumDecor(
   // =========================================================================
   // 3. LIVING COUNTRY BIOMES (INSTANCED SCENERY + OUTER ICONIC LANDMARKS)
   // =========================================================================
-  const sightlines = collectCameraSightlineSegments(blueprint, sampled);
   const firstPos = sampled.samples[0]?.position ?? convX;
   const lastPos = sampled.samples[sampled.samples.length - 1]?.position ?? convE;
   const allConvCorridorPts: Array<{ readonly x: number; readonly z: number; readonly halfW: number }> = [];
@@ -682,6 +799,7 @@ export function buildStadiumDecor(
     floorY,
     waterLevelY,
     sightlines,
+    sceneryDensityScale,
     groundYAt,
     isClearSpot: isScenerySpotClear,
     regGeo,
@@ -690,6 +808,75 @@ export function buildStadiumDecor(
   });
   group.add(biomeScenery.sceneryGroup, biomeScenery.landmarksGroup);
 
+  // Circuit-side instanced flag/banner poles along clear trackside shoulders
+  const bannerTargetCount = Math.max(4, Math.round(14 * sceneryDensityScale));
+  const bannerSpots: Array<{ readonly x: number; readonly y: number; readonly z: number; readonly yaw: number }> = [];
+  const stepSample = Math.max(4, Math.floor(sampled.samples.length / bannerTargetCount));
+  for (let i = 4; i < sampled.samples.length - 4 && bannerSpots.length < bannerTargetCount; i += stepSample) {
+    const s = sampled.samples[i]!;
+    const sign: 1 | -1 = bannerSpots.length % 2 === 0 ? 1 : -1;
+    const offset = s.width * 0.5 + 3.2;
+    const bx = s.position[0] + s.right[0] * sign * offset;
+    const bz = s.position[2] + s.right[2] * sign * offset;
+    if (!isScenerySpotClear(bx, bz, 0.9, 3.2)) continue;
+    const gy = groundYAt(bx, bz);
+    if (waterLevelY !== null && gy < waterLevelY + 0.35) continue;
+    bannerSpots.push({
+      x: bx,
+      y: gy,
+      z: bz,
+      yaw: Math.atan2(s.tangent[0], s.tangent[2]),
+    });
+  }
+  let bannerPoleInst: THREE.InstancedMesh | null = null;
+  let bannerFlagInst: THREE.InstancedMesh | null = null;
+  const bannerMaxCount = bannerSpots.length;
+  if (bannerSpots.length > 0) {
+    const poleGeo = regGeo(new THREE.CylinderGeometry(0.06, 0.08, 3.0, 6));
+    const flagGeo = regGeo(new THREE.BoxGeometry(0.06, 0.85, 1.35));
+    bannerPoleInst = regInstanced(
+      new THREE.InstancedMesh(poleGeo, darkMetalMat, bannerSpots.length),
+    );
+    bannerFlagInst = regInstanced(
+      new THREE.InstancedMesh(flagGeo, accentMat, bannerSpots.length),
+    );
+    bannerPoleInst.name = 'trackside-banner-poles';
+    bannerFlagInst.name = 'trackside-banner-flags';
+    dummyScale.set(1, 1, 1);
+    for (let i = 0; i < bannerSpots.length; i += 1) {
+      const bs = bannerSpots[i]!;
+      dummyEuler.set(0, bs.yaw, 0);
+      dummyQuat.setFromEuler(dummyEuler);
+      dummyPos.set(bs.x, bs.y + 1.4, bs.z);
+      dummyMatrix.compose(dummyPos, dummyQuat, dummyScale);
+      bannerPoleInst.setMatrixAt(i, dummyMatrix);
+
+      dummyPos.set(bs.x, bs.y + 2.45, bs.z);
+      dummyMatrix.compose(dummyPos, dummyQuat, dummyScale);
+      bannerFlagInst.setMatrixAt(i, dummyMatrix);
+    }
+    bannerPoleInst.instanceMatrix.needsUpdate = true;
+    bannerFlagInst.instanceMatrix.needsUpdate = true;
+    group.add(bannerPoleInst, bannerFlagInst);
+  }
+
+  group.traverse((obj) => {
+    if (obj instanceof THREE.InstancedMesh) {
+      obj.castShadow = false;
+      obj.receiveShadow = false;
+      if (
+        obj.name !== 'marble-spectator-crowd' &&
+        obj.name !== 'biome-birds' &&
+        obj.name !== 'biome-sailboats'
+      ) {
+        obj.computeBoundingSphere();
+      }
+    } else if (obj instanceof THREE.Mesh) {
+      obj.castShadow = false;
+      obj.frustumCulled = true;
+    }
+  });
+
   // =========================================================================
   // 4. ANIMATION STATE (ZERO PER-FRAME ALLOCATION)
   // =========================================================================
@@ -697,10 +884,8 @@ export function buildStadiumDecor(
   let cheerIntensity = 0;
   let disposed = false;
 
-  const dummyMatrix = new THREE.Matrix4();
-  const dummyPos = new THREE.Vector3();
-  const dummyQuat = new THREE.Quaternion();
-  const dummyScale = new THREE.Vector3(1, 1, 1);
+  const dummyQuatAnim = new THREE.Quaternion();
+  const dummyScaleAnim = new THREE.Vector3(1, 1, 1);
 
   const triggerCheer = (intensity = 1.0, durationSec = 2.6): void => {
     cheerIntensity = Math.max(cheerIntensity, Math.min(1.6, intensity));
@@ -724,11 +909,12 @@ export function buildStadiumDecor(
 
     const boost = cheerTimer > 0 ? cheerIntensity * Math.min(1, cheerTimer / 0.5) : 0;
 
-    for (let i = 0; i < spectatorCount; i += 1) {
+    const activeSpectators = Math.min(spectatorCount, spectatorMesh.count);
+    for (let i = 0; i < activeSpectators; i += 1) {
       const wave = Math.sin(elapsedSec * (specSpeed[i]! + boost * 4.5) + specPhase[i]!);
       const jump = Math.max(0, wave) * (0.06 + boost * 0.32);
       dummyPos.set(specBaseX[i]!, specBaseY[i]! + jump, specBaseZ[i]!);
-      dummyMatrix.compose(dummyPos, dummyQuat, dummyScale);
+      dummyMatrix.compose(dummyPos, dummyQuatAnim, dummyScaleAnim);
       spectatorMesh.setMatrixAt(i, dummyMatrix);
     }
     spectatorMesh.instanceMatrix.needsUpdate = true;
@@ -763,10 +949,32 @@ export function buildStadiumDecor(
 
   update(0, 0);
 
+  const setSceneryDensityScale = (nextScale: number): void => {
+    if (disposed) return;
+    const clamped = Math.max(0.25, Math.min(1.0, nextScale));
+    const ratio = Math.min(1.0, clamped / sceneryDensityScale);
+    biomeScenery.setDensityScale(clamped);
+    if (spectatorCount > 0) {
+      spectatorMesh.count = Math.max(
+        1,
+        Math.min(spectatorCount, Math.round(spectatorCount * ratio)),
+      );
+    }
+    if (bannerMaxCount > 0) {
+      const scaledBanners = Math.max(
+        1,
+        Math.min(bannerMaxCount, Math.round(bannerMaxCount * ratio)),
+      );
+      if (bannerPoleInst) bannerPoleInst.count = scaledBanners;
+      if (bannerFlagInst) bannerFlagInst.count = scaledBanners;
+    }
+  };
+
   return {
     group,
     spectatorCount,
     spectatorMesh,
+    setSceneryDensityScale,
     triggerCheer,
     update,
     dispose() {
@@ -779,6 +987,14 @@ export function buildStadiumDecor(
         geo.dispose();
       }
       for (const mat of materials) {
+        for (const value of Object.values(mat as unknown as Record<string, unknown>)) {
+          if (value && typeof value === 'object' && 'dispose' in value) {
+            const tex = value as { isTexture?: boolean; dispose?: () => void };
+            if (tex.isTexture && typeof tex.dispose === 'function') {
+              tex.dispose();
+            }
+          }
+        }
         mat.dispose();
       }
       group.clear();

@@ -33,6 +33,14 @@ export const STANDARD_GUARDRAIL_HEIGHT = Number((MARBLE_DIAMETER * 1.05).toFixed
 export const LOW_RISK_GUARDRAIL_HEIGHT = Number((MARBLE_DIAMETER * 0.6).toFixed(3));
 export const DANGER_GUARDRAIL_VISUAL_THRESHOLD = Number((MARBLE_DIAMETER * 0.82).toFixed(3));
 
+export const TRACK_WALL_FILLET_SPEC = Object.freeze({
+  width: 0.125,
+  height: 0.095,
+  outerThickness: 0.26,
+  innerBaseOffset: -0.02,
+  segments: 3,
+} as const);
+
 export function createPhysicsWorld(RAPIER: RapierModule): RAPIER_NS.World {
   const world = new RAPIER.World({ x: 0, y: PHYSICS_GRAVITY_Y, z: 0 });
   world.timestep = PHYSICS_DT;
@@ -194,13 +202,23 @@ export function detectSharpCornerEntryWedges(
     return [];
   }
 
-  const avgStepM = sampled.totalLength / Math.max(1, n - 1);
-  const halfWin = Math.max(2, Math.round(4.0 / Math.max(0.25, avgStepM)));
   const signedYaws = new Float64Array(n);
 
-  for (let i = halfWin; i < n - halfWin; i += 1) {
-    const prev = samples[i - halfWin]!.tangent;
-    const next = samples[i + halfWin]!.tangent;
+  let prevPtr = 0;
+  let nextPtr = 0;
+  for (let i = 0; i < n; i += 1) {
+    const arc = samples[i]!.arcLength;
+    while (prevPtr + 1 < i && samples[prevPtr + 1]!.arcLength <= arc - 4.0) {
+      prevPtr += 1;
+    }
+    while (nextPtr < n - 1 && samples[nextPtr]!.arcLength < arc + 4.0) {
+      nextPtr += 1;
+    }
+    if (arc - samples[prevPtr]!.arcLength < 2.2 || samples[nextPtr]!.arcLength - arc < 2.2) {
+      continue;
+    }
+    const prev = samples[prevPtr]!.tangent;
+    const next = samples[nextPtr]!.tangent;
     const px = prev[0];
     const pz = prev[2];
     const nx = next[0];
@@ -217,7 +235,6 @@ export function detectSharpCornerEntryWedges(
     signedYaws[i] = THREE.MathUtils.radToDeg(Math.atan2(crossY, dotXZ));
   }
 
-  const localPeakRadius = Math.max(3, Math.round(7.0 / Math.max(0.25, avgStepM)));
   const candidates: Array<{
     readonly index: number;
     readonly arc: number;
@@ -225,7 +242,7 @@ export function detectSharpCornerEntryWedges(
     readonly absYaw: number;
   }> = [];
 
-  for (let i = halfWin; i < n - halfWin; i += 1) {
+  for (let i = 1; i < n - 1; i += 1) {
     const s = samples[i]!;
     if (s.t < 0.1 || s.t > 0.88) continue;
     const yawDeg = signedYaws[i]!;
@@ -234,10 +251,18 @@ export function detectSharpCornerEntryWedges(
     if (absYaw < minAngle) continue;
 
     let isPeak = true;
-    for (let k = Math.max(halfWin, i - localPeakRadius); k <= Math.min(n - halfWin - 1, i + localPeakRadius); k += 1) {
+    for (let k = i - 1; k >= 0 && s.arcLength - samples[k]!.arcLength <= 7.0; k -= 1) {
       if (Math.abs(signedYaws[k]!) > absYaw) {
         isPeak = false;
         break;
+      }
+    }
+    if (isPeak) {
+      for (let k = i + 1; k < n && samples[k]!.arcLength - s.arcLength <= 7.0; k += 1) {
+        if (Math.abs(signedYaws[k]!) > absYaw) {
+          isPeak = false;
+          break;
+        }
       }
     }
     if (isPeak) {
@@ -588,6 +613,288 @@ function createAsphaltTexture(): THREE.CanvasTexture | null {
   return tex;
 }
 
+/**
+ * Checks whether a guardrail offset point on a tight inner hairpin intrudes into the drivable
+ * lane of an adjacent segment on the same deck (self-overlapping U-turn apron).
+ */
+function isGuardrailRingInsideAdjacentLane(
+  samples: readonly TrackSamplePoint[],
+  idx: number,
+  sideSign: 1 | -1,
+): boolean {
+  const s = samples[idx]!;
+  const lat = s.width * 0.5;
+  const rx = s.position[0] + s.right[0] * lat * sideSign;
+  const ry = s.position[1] + s.right[1] * lat * sideSign;
+  const rz = s.position[2] + s.right[2] * lat * sideSign;
+
+  for (let j = 0; j < samples.length; j += 1) {
+    if (j === idx) continue;
+    const other = samples[j]!;
+    const dArc = Math.abs(other.arcLength - s.arcLength);
+    if (dArc <= 1.8 || dArc >= 16.0) continue;
+    if (Math.abs(other.position[1] - ry) >= 1.1) continue;
+    const dx = rx - other.position[0];
+    const dz = rz - other.position[2];
+    const laneLimit = other.width * 0.46;
+    if (dx * dx + dz * dz < laneLimit * laneLimit) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectGuardrailRuns(
+  samples: readonly TrackSamplePoint[],
+  sideSign: 1 | -1,
+): Array<readonly TrackSamplePoint[]> {
+  const runs: Array<readonly TrackSamplePoint[]> = [];
+  let runStart = -1;
+  const flush = (startIdx: number, endIdx: number): void => {
+    if (endIdx - startIdx >= 1) {
+      runs.push(samples.slice(startIdx, endIdx + 1));
+    }
+  };
+  for (let i = 0; i < samples.length; i += 1) {
+    const s = samples[i]!;
+    const h = sideSign === 1 ? s.guardrailLeftHeight : s.guardrailRightHeight;
+    const active = h >= 0.06 && !isGuardrailRingInsideAdjacentLane(samples, i, sideSign);
+    if (active) {
+      if (runStart === -1) runStart = i;
+    } else if (runStart !== -1) {
+      flush(runStart, i - 1);
+      runStart = -1;
+    }
+  }
+  if (runStart !== -1) {
+    flush(runStart, samples.length - 1);
+  }
+  return runs;
+}
+
+function createCheckeredFinishTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') {
+    return null;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return null;
+  }
+  const cols = 16;
+  const rows = 2;
+  const cellW = canvas.width / cols;
+  const cellH = canvas.height / rows;
+  for (let c = 0; c < cols; c += 1) {
+    for (let r = 0; r < rows; r += 1) {
+      ctx.fillStyle = (c + r) % 2 === 0 ? '#F8FAFC' : '#09090B';
+      ctx.fillRect(c * cellW, r * cellH, cellW, cellH);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export interface WeldedGuardrailStrip {
+  readonly vertices: Float32Array;
+  readonly indices: Uint32Array;
+  readonly colors: Float32Array;
+  readonly ringSize: number;
+  readonly ringCount: number;
+}
+
+const GUARDRAIL_RING_SIZE = 7;
+
+/**
+ * Builds a single welded continuous bevel/fillet barrier strip along a contiguous array of
+ * track samples so consecutive segments share vertices with zero seam gaps or ghost edges.
+ */
+export function buildWeldedGuardrailStrip(
+  samples: readonly TrackSamplePoint[],
+  sideSign: 1 | -1,
+  options?: { readonly includeCaps?: boolean },
+): WeldedGuardrailStrip {
+  const m = samples.length;
+  if (m < 2) {
+    return {
+      vertices: new Float32Array(0),
+      indices: new Uint32Array(0),
+      colors: new Float32Array(0),
+      ringSize: GUARDRAIL_RING_SIZE,
+      ringCount: m,
+    };
+  }
+
+  const includeCaps = Boolean(options?.includeCaps);
+  const vertices = new Float32Array(m * GUARDRAIL_RING_SIZE * 3);
+  const colors = new Float32Array(m * GUARDRAIL_RING_SIZE * 3);
+  const dangerColor = new THREE.Color(0xf59e0b);
+  const normalColor = new THREE.Color(0xd4d4d8);
+
+  const upVec = new THREE.Vector3();
+  const rightVec = new THREE.Vector3();
+  const center = new THREE.Vector3();
+
+  for (let i = 0; i < m; i += 1) {
+    const s = samples[i]!;
+    const rawH = sideSign === 1 ? s.guardrailLeftHeight : s.guardrailRightHeight;
+    const h = Math.max(0.06, rawH);
+    const isDanger = rawH < DANGER_GUARDRAIL_VISUAL_THRESHOLD;
+    const col = isDanger ? dangerColor : normalColor;
+
+    upVec.set(s.up[0], s.up[1], s.up[2]);
+    rightVec.set(s.right[0], s.right[1], s.right[2]);
+    center.set(s.position[0], s.position[1], s.position[2]);
+
+    const halfW = s.width * 0.5;
+    const filletTop = Math.min(TRACK_WALL_FILLET_SPEC.height, Math.max(0.03, h - 0.02));
+    const midUp1 = Math.min(0.022, filletTop * 0.25);
+    const midUp2 = Math.min(0.062, filletTop * 0.65);
+
+    const profileLat = [
+      (halfW + TRACK_WALL_FILLET_SPEC.innerBaseOffset) * sideSign,
+      (halfW + 0.045) * sideSign,
+      (halfW + 0.085) * sideSign,
+      (halfW + TRACK_WALL_FILLET_SPEC.width + TRACK_WALL_FILLET_SPEC.innerBaseOffset) * sideSign,
+      (halfW + TRACK_WALL_FILLET_SPEC.width + TRACK_WALL_FILLET_SPEC.innerBaseOffset) * sideSign,
+      (halfW + TRACK_WALL_FILLET_SPEC.outerThickness) * sideSign,
+      (halfW + TRACK_WALL_FILLET_SPEC.outerThickness) * sideSign,
+    ] as const;
+    const profileUp = [0.0, midUp1, midUp2, filletTop, h, h, -0.15] as const;
+
+    const ringBase = i * GUARDRAIL_RING_SIZE;
+    for (let p = 0; p < GUARDRAIL_RING_SIZE; p += 1) {
+      const vIdx = ringBase + p;
+      const v3 = vIdx * 3;
+      const lat = profileLat[p]!;
+      const upOff = profileUp[p]!;
+      vertices[v3] = center.x + rightVec.x * lat + upVec.x * upOff;
+      vertices[v3 + 1] = center.y + rightVec.y * lat + upVec.y * upOff;
+      vertices[v3 + 2] = center.z + rightVec.z * lat + upVec.z * upOff;
+
+      colors[v3] = col.r;
+      colors[v3 + 1] = col.g;
+      colors[v3 + 2] = col.b;
+    }
+  }
+
+  const segTriCount = (m - 1) * GUARDRAIL_RING_SIZE * 2;
+  const capTriCount = includeCaps ? 10 : 0;
+  const indices = new Uint32Array((segTriCount + capTriCount) * 3);
+
+  const vA = new THREE.Vector3();
+  const vB = new THREE.Vector3();
+  const vC = new THREE.Vector3();
+  const e1 = new THREE.Vector3();
+  const e2 = new THREE.Vector3();
+  const nrm = new THREE.Vector3();
+  const outDir = new THREE.Vector3();
+
+  let ptr = 0;
+  const pushOriented = (i0: number, i1: number, i2: number, refX: number, refY: number, refZ: number): void => {
+    vA.set(vertices[i0 * 3]!, vertices[i0 * 3 + 1]!, vertices[i0 * 3 + 2]!);
+    vB.set(vertices[i1 * 3]!, vertices[i1 * 3 + 1]!, vertices[i1 * 3 + 2]!);
+    vC.set(vertices[i2 * 3]!, vertices[i2 * 3 + 1]!, vertices[i2 * 3 + 2]!);
+    e1.subVectors(vB, vA);
+    e2.subVectors(vC, vA);
+    nrm.crossVectors(e1, e2);
+    outDir.set(
+      (vA.x + vB.x + vC.x) / 3 - refX,
+      (vA.y + vB.y + vC.y) / 3 - refY,
+      (vA.z + vB.z + vC.z) / 3 - refZ,
+    );
+    if (nrm.dot(outDir) >= 0) {
+      indices[ptr++] = i0;
+      indices[ptr++] = i1;
+      indices[ptr++] = i2;
+    } else {
+      indices[ptr++] = i0;
+      indices[ptr++] = i2;
+      indices[ptr++] = i1;
+    }
+  };
+
+  for (let i = 0; i < m - 1; i += 1) {
+    const r0 = i * GUARDRAIL_RING_SIZE;
+    const r1 = (i + 1) * GUARDRAIL_RING_SIZE;
+
+    let midX = 0;
+    let midY = 0;
+    let midZ = 0;
+    for (let p = 0; p < GUARDRAIL_RING_SIZE; p += 1) {
+      const a3 = (r0 + p) * 3;
+      const b3 = (r1 + p) * 3;
+      midX += vertices[a3]! + vertices[b3]!;
+      midY += vertices[a3 + 1]! + vertices[b3 + 1]!;
+      midZ += vertices[a3 + 2]! + vertices[b3 + 2]!;
+    }
+    const inv = 1 / (GUARDRAIL_RING_SIZE * 2);
+    midX *= inv;
+    midY *= inv;
+    midZ *= inv;
+
+    for (let p = 0; p < GUARDRAIL_RING_SIZE; p += 1) {
+      const pNext = (p + 1) % GUARDRAIL_RING_SIZE;
+      const a0 = r0 + p;
+      const a1 = r0 + pNext;
+      const b0 = r1 + p;
+      const b1 = r1 + pNext;
+      pushOriented(a0, a1, b0, midX, midY, midZ);
+      pushOriented(a1, b1, b0, midX, midY, midZ);
+    }
+  }
+
+  if (includeCaps) {
+    const capLocalTris: ReadonlyArray<readonly [number, number, number]> = [
+      [0, 1, 6],
+      [1, 2, 6],
+      [2, 3, 6],
+      [3, 5, 6],
+      [3, 4, 5],
+    ];
+    const pushCap = (ringStart: number, outwardDir: Vec3Tuple) => {
+      const refDir = new THREE.Vector3(outwardDir[0], outwardDir[1], outwardDir[2]);
+      for (const [c0, c1, c2] of capLocalTris) {
+        const i0 = ringStart + c0;
+        const i1 = ringStart + c1;
+        const i2 = ringStart + c2;
+        vA.set(vertices[i0 * 3]!, vertices[i0 * 3 + 1]!, vertices[i0 * 3 + 2]!);
+        vB.set(vertices[i1 * 3]!, vertices[i1 * 3 + 1]!, vertices[i1 * 3 + 2]!);
+        vC.set(vertices[i2 * 3]!, vertices[i2 * 3 + 1]!, vertices[i2 * 3 + 2]!);
+        e1.subVectors(vB, vA);
+        e2.subVectors(vC, vA);
+        nrm.crossVectors(e1, e2);
+        if (nrm.dot(refDir) >= 0) {
+          indices[ptr++] = i0;
+          indices[ptr++] = i1;
+          indices[ptr++] = i2;
+        } else {
+          indices[ptr++] = i0;
+          indices[ptr++] = i2;
+          indices[ptr++] = i1;
+        }
+      }
+    };
+    const tFirst = samples[0]!.tangent;
+    const tLast = samples[m - 1]!.tangent;
+    pushCap(0, [-tFirst[0], -tFirst[1], -tFirst[2]]);
+    pushCap((m - 1) * GUARDRAIL_RING_SIZE, tLast);
+  }
+
+  return {
+    vertices,
+    indices,
+    colors,
+    ringSize: GUARDRAIL_RING_SIZE,
+    ringCount: m,
+  };
+}
+
 function createChevronBeltTexture(): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') {
     return null;
@@ -741,59 +1048,44 @@ function buildRoadbedAndKerbGeometry(
   kerbGeo.setIndex(kerbIndices);
   kerbGeo.computeVertexNormals();
 
-  // 3. Left & Right Guardrails with color cues for low-guardrail OOB danger zones
-  const railPositions: number[] = [];
-  const railColors: number[] = [];
-  const railIndices: number[] = [];
-
-  const pushRailWall = (sideSign: 1 | -1): void => {
-    for (let i = 0; i < n - 1; i += 1) {
-      const s0 = samples[i]!;
-      const s1 = samples[i + 1]!;
-      const h0 = sideSign === 1 ? s0.guardrailLeftHeight : s0.guardrailRightHeight;
-      const h1 = sideSign === 1 ? s1.guardrailLeftHeight : s1.guardrailRightHeight;
-      const isDangerZone =
-        h0 < DANGER_GUARDRAIL_VISUAL_THRESHOLD || h1 < DANGER_GUARDRAIL_VISUAL_THRESHOLD;
-      const col = new THREE.Color(isDangerZone ? 0xf59e0b : 0xd4d4d8);
-
-      const wallCorners = (s: TrackSamplePoint, h: number) => {
-        const upVec = new THREE.Vector3(...s.up);
-        const rightVec = new THREE.Vector3(...s.right);
-        const center = new THREE.Vector3(...s.position);
-        const innerOff = (s.width * 0.5 + 0.05) * sideSign;
-        const outerOff = (s.width * 0.5 + 0.22) * sideSign;
-        const bIn = center.clone().addScaledVector(rightVec, innerOff).addScaledVector(upVec, -0.05);
-        const tIn = center.clone().addScaledVector(rightVec, innerOff).addScaledVector(upVec, h);
-        const tOut = center.clone().addScaledVector(rightVec, outerOff).addScaledVector(upVec, h);
-        const bOut = center.clone().addScaledVector(rightVec, outerOff).addScaledVector(upVec, -0.15);
-        return [bIn, tIn, tOut, bOut] as const;
-      };
-
-      const w0 = wallCorners(s0, h0);
-      const w1 = wallCorners(s1, h1);
-      const base = railPositions.length / 3;
-
-      for (const p of [...w0, ...w1]) {
-        railPositions.push(p.x, p.y, p.z);
-        railColors.push(col.r, col.g, col.b);
+  // 3. Welded continuous curved-fillet Guardrails (left & right) with color cues for low-guardrail OOB danger zones
+  const visualStrips: WeldedGuardrailStrip[] = [];
+  for (const sideSign of [1, -1] as const) {
+    for (const runSamples of collectGuardrailRuns(samples, sideSign)) {
+      const strip = buildWeldedGuardrailStrip(runSamples, sideSign, { includeCaps: false });
+      if (strip.vertices.length > 0 && strip.indices.length > 0) {
+        visualStrips.push(strip);
       }
-
-      // Inner face, top cap, outer face
-      railIndices.push(
-        base + 0, base + 1, base + 4, base + 1, base + 5, base + 4,
-        base + 1, base + 2, base + 5, base + 2, base + 6, base + 5,
-        base + 2, base + 3, base + 6, base + 3, base + 7, base + 6,
-      );
     }
-  };
+  }
 
-  pushRailWall(1);
-  pushRailWall(-1);
+  let totalVertFloats = 0;
+  let totalIndexCount = 0;
+  for (const strip of visualStrips) {
+    totalVertFloats += strip.vertices.length;
+    totalIndexCount += strip.indices.length;
+  }
+
+  const railPositions = new Float32Array(totalVertFloats);
+  const railColors = new Float32Array(totalVertFloats);
+  const railIndices = new Uint32Array(totalIndexCount);
+  let vertFloatOffset = 0;
+  let indexOffset = 0;
+  for (const strip of visualStrips) {
+    const vStart = vertFloatOffset / 3;
+    railPositions.set(strip.vertices, vertFloatOffset);
+    railColors.set(strip.colors, vertFloatOffset);
+    for (let k = 0; k < strip.indices.length; k += 1) {
+      railIndices[indexOffset + k] = strip.indices[k]! + vStart;
+    }
+    vertFloatOffset += strip.vertices.length;
+    indexOffset += strip.indices.length;
+  }
 
   const guardrailGeo = new THREE.BufferGeometry();
-  guardrailGeo.setAttribute('position', new THREE.Float32BufferAttribute(railPositions, 3));
-  guardrailGeo.setAttribute('color', new THREE.Float32BufferAttribute(railColors, 3));
-  guardrailGeo.setIndex(railIndices);
+  guardrailGeo.setAttribute('position', new THREE.BufferAttribute(railPositions, 3));
+  guardrailGeo.setAttribute('color', new THREE.BufferAttribute(railColors, 3));
+  guardrailGeo.setIndex(new THREE.BufferAttribute(railIndices, 1));
   guardrailGeo.computeVertexNormals();
 
   void totalLength;
@@ -927,11 +1219,22 @@ export function buildTrackVisuals(
     }),
   );
 
-  group.add(
-    new THREE.Mesh(surfaceGeo, asphaltMat),
-    new THREE.Mesh(kerbGeo, kerbMat),
-    new THREE.Mesh(guardrailGeo, railMat),
-  );
+  const surfaceMesh = new THREE.Mesh(surfaceGeo, asphaltMat);
+  surfaceMesh.receiveShadow = true;
+  surfaceMesh.castShadow = false;
+  surfaceMesh.frustumCulled = true;
+
+  const kerbMesh = new THREE.Mesh(kerbGeo, kerbMat);
+  kerbMesh.receiveShadow = true;
+  kerbMesh.castShadow = false;
+  kerbMesh.frustumCulled = true;
+
+  const guardrailMesh = new THREE.Mesh(guardrailGeo, railMat);
+  guardrailMesh.receiveShadow = true;
+  guardrailMesh.castShadow = false;
+  guardrailMesh.frustumCulled = true;
+
+  group.add(surfaceMesh, kerbMesh, guardrailMesh);
 
   // 1b. Sharp-Corner Racing-Line Entry Wedges (Apex Assist)
   const cornerWedges = detectSharpCornerEntryWedges(sampled, blueprint.obstacles);
@@ -975,21 +1278,20 @@ export function buildTrackVisuals(
   sfGroup.position.set(sf.position[0], sf.position[1], sf.position[2]);
   sfGroup.quaternion.copy(sfQuat);
 
-  const checkStripMat = regMat(
-    new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.5 }),
-  );
-  const checkDarkMat = regMat(
-    new THREE.MeshStandardMaterial({ color: '#09090B', roughness: 0.5 }),
-  );
-  const tileGeo = regGeo(new THREE.BoxGeometry(0.45, 0.03, 0.45));
-  const cols = Math.max(6, Math.floor(sf.width / 0.45));
-  for (let c = 0; c < cols; c += 1) {
-    for (let r = 0; r < 2; r += 1) {
-      const tile = new THREE.Mesh(tileGeo, (c + r) % 2 === 0 ? checkStripMat : checkDarkMat);
-      tile.position.set((c - (cols - 1) * 0.5) * 0.45, 0.02, (r - 0.5) * 0.45);
-      sfGroup.add(tile);
-    }
+  const checkTex = createCheckeredFinishTexture();
+  if (checkTex) {
+    textures.push(checkTex);
   }
+  const checkLineMat = regMat(
+    new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      map: checkTex,
+      roughness: 0.5,
+    }),
+  );
+  const sfCheckStrip = new THREE.Mesh(regGeo(new THREE.BoxGeometry(sf.width, 0.03, 0.9)), checkLineMat);
+  sfCheckStrip.position.set(0, 0.02, 0);
+  sfGroup.add(sfCheckStrip);
 
   const gantryMat = regMat(
     new THREE.MeshStandardMaterial({ color: '#DC2626', roughness: 0.35, metalness: 0.3 }),
@@ -1020,14 +1322,12 @@ export function buildTrackVisuals(
     downhillFinish.position[2],
   );
   dfGroup.quaternion.copy(dfQuat);
-  const dfCols = Math.max(6, Math.floor(downhillFinish.width / 0.45));
-  for (let c = 0; c < dfCols; c += 1) {
-    for (let r = 0; r < 2; r += 1) {
-      const tile = new THREE.Mesh(tileGeo, (c + r) % 2 === 0 ? checkStripMat : checkDarkMat);
-      tile.position.set((c - (dfCols - 1) * 0.5) * 0.45, 0.02, (r - 0.5) * 0.45);
-      dfGroup.add(tile);
-    }
-  }
+  const dfCheckStrip = new THREE.Mesh(
+    regGeo(new THREE.BoxGeometry(downhillFinish.width, 0.03, 0.9)),
+    checkLineMat,
+  );
+  dfCheckStrip.position.set(0, 0.02, 0);
+  dfGroup.add(dfCheckStrip);
   const dfBannerGeo = regGeo(new THREE.BoxGeometry(downhillFinish.width + 0.8, 0.45, 0.32));
   const dfLeftPillar = new THREE.Mesh(pillarGeo, gantryMat);
   dfLeftPillar.position.set(downhillFinish.width * 0.5 + 0.2, 1.35, 0.56);
@@ -1296,10 +1596,14 @@ export function buildTrackVisuals(
     }
   };
 
+  let disposed = false;
+
   return {
     group,
     syncVisuals,
     dispose() {
+      if (disposed) return;
+      disposed = true;
       cleatInstanced.dispose();
       for (const g of geometries) {
         g.dispose();
@@ -1310,6 +1614,7 @@ export function buildTrackVisuals(
       for (const t of textures) {
         t.dispose();
       }
+      group.clear();
     },
   };
 }
@@ -1321,7 +1626,7 @@ export function buildTrackPhysics(
   sampled: SampledTrackData,
 ): BuiltTrackPhysics {
   // 1. Roadbed trimesh collider (continuous smooth surface with FIX_INTERNAL_EDGES to eliminate triangle seam bounces)
-  const { vertices, indices } = buildTrackSurfaceVerticesAndIndices(sampled.samples, 0.08);
+  const { vertices, indices } = buildTrackSurfaceVerticesAndIndices(sampled.samples, 0.12);
   const trackBody = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
   const trackColliderDesc = RAPIER.ColliderDesc.trimesh(
     vertices,
@@ -1332,46 +1637,17 @@ export function buildTrackPhysics(
     .setRestitution(WORLD_PHYSICS_TUNING.roadbedRestitution);
   const trackCollider = world.createCollider(trackColliderDesc, trackBody);
 
-  // 2. Guardrail solid cuboid segments (left & right), aligned directly along each side's edge vector
-  // so outer curves never open gaps and inner curves never poke protruding corners into the lane.
-  const railThickness = 0.24;
-  for (let i = 0; i < sampled.samples.length - 1; i += 1) {
-    const s0 = sampled.samples[i]!;
-    const s1 = sampled.samples[i + 1]!;
-    const p0 = new THREE.Vector3(...s0.position);
-    const p1 = new THREE.Vector3(...s1.position);
-    const r0 = new THREE.Vector3(...s0.right);
-    const r1 = new THREE.Vector3(...s1.right);
-    const bankAvg = (s0.bankAngleDeg + s1.bankAngleDeg) * 0.5;
-
-    for (const sideSign of [1, -1] as const) {
-      const h =
-        sideSign === 1
-          ? (s0.guardrailLeftHeight + s1.guardrailLeftHeight) * 0.5
-          : (s0.guardrailRightHeight + s1.guardrailRightHeight) * 0.5;
-      if (h < 0.06) continue;
-
-      const e0 = p0.clone().addScaledVector(r0, sideSign * (s0.width * 0.5 + railThickness * 0.45));
-      const e1 = p1.clone().addScaledVector(r1, sideSign * (s1.width * 0.5 + railThickness * 0.45));
-      const edgeVec = new THREE.Vector3().subVectors(e1, e0);
-      const edgeLen = edgeVec.length();
-      if (edgeLen < 0.04) continue;
-      edgeVec.normalize();
-
-      const frame = buildOrthonormalFrame(edgeVec, bankAvg);
-      const segQuat = makeBasisQuaternion(frame.lateral, frame.up, frame.forward);
-      const railPos = new THREE.Vector3()
-        .addVectors(e0, e1)
-        .multiplyScalar(0.5)
-        .addScaledVector(frame.up, h * 0.5 - 0.06);
-
-      const railCol = RAPIER.ColliderDesc.cuboid(
-        railThickness * 0.5,
-        h * 0.5 + 0.06,
-        edgeLen * 0.5 + 0.08,
+  // 2. Welded continuous curved-fillet guardrail trimeshes (left & right) with FIX_INTERNAL_EDGES
+  // so marbles glide along curved outer walls with zero triangle-edge ghost collisions or snags.
+  for (const sideSign of [1, -1] as const) {
+    for (const runSamples of collectGuardrailRuns(sampled.samples, sideSign)) {
+      const strip = buildWeldedGuardrailStrip(runSamples, sideSign, { includeCaps: true });
+      if (strip.vertices.length === 0 || strip.indices.length === 0) continue;
+      const railCol = RAPIER.ColliderDesc.trimesh(
+        strip.vertices,
+        strip.indices,
+        RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES,
       )
-        .setTranslation(railPos.x, railPos.y, railPos.z)
-        .setRotation({ x: segQuat.x, y: segQuat.y, z: segQuat.z, w: segQuat.w })
         .setFriction(WORLD_PHYSICS_TUNING.guardrailFriction)
         .setRestitution(WORLD_PHYSICS_TUNING.guardrailRestitution);
       world.createCollider(railCol, trackBody);

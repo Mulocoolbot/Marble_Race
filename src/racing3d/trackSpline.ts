@@ -13,6 +13,20 @@ import {
 
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 
+export const ADAPTIVE_MAX_SEGMENT_ANGLE_DEG = 3.2;
+export const ADAPTIVE_MIN_STEP_METERS = 0.16;
+export const ADAPTIVE_MAX_STRAIGHT_STEP_METERS = 1.35;
+export const ADAPTIVE_MAX_SAMPLES = 520;
+
+const _spPos = new THREE.Vector3();
+const _spPosB = new THREE.Vector3();
+const _spTan = new THREE.Vector3();
+const _spTanB = new THREE.Vector3();
+const _spFlatLat = new THREE.Vector3();
+const _spFlatUp = new THREE.Vector3();
+const _spLat = new THREE.Vector3();
+const _spUp = new THREE.Vector3();
+
 function toTuple(v: THREE.Vector3): Vec3Tuple {
   return [v.x, v.y, v.z];
 }
@@ -151,34 +165,212 @@ function interpolateControlAttributes(
   };
 }
 
+function buildOrthonormalFrameInto(
+  forward: THREE.Vector3,
+  bankAngleDeg: number,
+  outLateral: THREE.Vector3,
+  outUp: THREE.Vector3,
+  outForward: THREE.Vector3,
+): void {
+  outForward.copy(forward).normalize();
+  _spFlatLat.crossVectors(WORLD_UP, outForward);
+  if (_spFlatLat.lengthSq() < 1e-6) {
+    _spFlatLat.set(1, 0, 0);
+  } else {
+    _spFlatLat.normalize();
+  }
+  _spFlatUp.crossVectors(outForward, _spFlatLat).normalize();
+
+  if (Math.abs(bankAngleDeg) < 1e-4) {
+    outLateral.copy(_spFlatLat);
+    outUp.copy(_spFlatUp);
+    return;
+  }
+
+  const rad = THREE.MathUtils.degToRad(bankAngleDeg);
+  const cosB = Math.cos(rad);
+  const sinB = Math.sin(rad);
+
+  outLateral
+    .copy(_spFlatLat)
+    .multiplyScalar(cosB)
+    .addScaledVector(_spFlatUp, sinB)
+    .normalize();
+  outUp
+    .copy(_spFlatUp)
+    .multiplyScalar(cosB)
+    .addScaledVector(_spFlatLat, -sinB)
+    .normalize();
+}
+
+export interface MutableTrackFrameScratch {
+  t: number;
+  width: number;
+  slopeZone: SlopeZoneType;
+  position: [number, number, number];
+  tangent: [number, number, number];
+  right: [number, number, number];
+  up: [number, number, number];
+}
+
+function findBracketAtT(
+  samples: readonly TrackSamplePoint[],
+  clampedT: number,
+): { readonly idx0: number; readonly idx1: number; readonly alpha: number } {
+  const lastIdx = samples.length - 1;
+  if (lastIdx <= 0 || clampedT <= samples[0]!.t) {
+    return { idx0: 0, idx1: 0, alpha: 0 };
+  }
+  if (clampedT >= samples[lastIdx]!.t) {
+    return { idx0: lastIdx, idx1: lastIdx, alpha: 0 };
+  }
+
+  let lo = 0;
+  let hi = lastIdx;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (samples[mid]!.t <= clampedT) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  const t0 = samples[lo]!.t;
+  const t1 = samples[hi]!.t;
+  const span = t1 - t0;
+  const alpha = span > 1e-8 ? Math.max(0, Math.min(1, (clampedT - t0) / span)) : 0;
+  return { idx0: lo, idx1: hi, alpha };
+}
+
+/**
+ * Binary-searches the nearest sample index for a normalized spline coordinate t in [0, 1].
+ */
+export function findSampleIndexAtT(sampled: SampledTrackData, t: number): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  const { idx0, idx1, alpha } = findBracketAtT(sampled.samples, clamped);
+  return alpha < 0.5 ? idx0 : idx1;
+}
+
+/**
+ * Zero-allocation lookup writing the interpolated track surface normal into `out`.
+ */
+export function sampleTrackUpInto(
+  sampled: SampledTrackData,
+  t: number,
+  out: [number, number, number],
+): [number, number, number] {
+  const clamped = Math.max(0, Math.min(1, t));
+  const samples = sampled.samples;
+  const { idx0, idx1, alpha } = findBracketAtT(samples, clamped);
+  if (idx0 === idx1) {
+    const u = samples[idx0]!.up;
+    out[0] = u[0];
+    out[1] = u[1];
+    out[2] = u[2];
+    return out;
+  }
+  const a = samples[idx0]!;
+  const b = samples[idx1]!;
+  _spTan.set(a.tangent[0], a.tangent[1], a.tangent[2]);
+  _spTanB.set(b.tangent[0], b.tangent[1], b.tangent[2]);
+  _spTan.lerp(_spTanB, alpha).normalize();
+  buildOrthonormalFrameInto(_spTan, lerp(a.bankAngleDeg, b.bankAngleDeg, alpha), _spLat, _spUp, _spTanB);
+  out[0] = _spUp.x;
+  out[1] = _spUp.y;
+  out[2] = _spUp.z;
+  return out;
+}
+
+/**
+ * Zero-allocation spline frame lookup for 60 Hz camera and physics hot paths.
+ */
+export function sampleTrackFrameInto(
+  sampled: SampledTrackData,
+  t: number,
+  out: MutableTrackFrameScratch,
+): MutableTrackFrameScratch {
+  const clamped = Math.max(0, Math.min(1, t));
+  const samples = sampled.samples;
+  const { idx0, idx1, alpha } = findBracketAtT(samples, clamped);
+  if (idx0 === idx1) {
+    const s = samples[idx0]!;
+    out.t = clamped;
+    out.width = s.width;
+    out.slopeZone = s.slopeZone;
+    out.position[0] = s.position[0];
+    out.position[1] = s.position[1];
+    out.position[2] = s.position[2];
+    out.tangent[0] = s.tangent[0];
+    out.tangent[1] = s.tangent[1];
+    out.tangent[2] = s.tangent[2];
+    out.right[0] = s.right[0];
+    out.right[1] = s.right[1];
+    out.right[2] = s.right[2];
+    out.up[0] = s.up[0];
+    out.up[1] = s.up[1];
+    out.up[2] = s.up[2];
+    return out;
+  }
+
+  const a = samples[idx0]!;
+  const b = samples[idx1]!;
+  _spPos.set(a.position[0], a.position[1], a.position[2]);
+  _spPosB.set(b.position[0], b.position[1], b.position[2]);
+  _spPos.lerp(_spPosB, alpha);
+
+  _spTan.set(a.tangent[0], a.tangent[1], a.tangent[2]);
+  _spTanB.set(b.tangent[0], b.tangent[1], b.tangent[2]);
+  _spTan.lerp(_spTanB, alpha).normalize();
+
+  const bankAngleDeg = lerp(a.bankAngleDeg, b.bankAngleDeg, alpha);
+  buildOrthonormalFrameInto(_spTan, bankAngleDeg, _spLat, _spUp, _spTanB);
+
+  out.t = clamped;
+  out.width = lerp(a.width, b.width, alpha);
+  out.slopeZone = alpha < 0.5 ? a.slopeZone : b.slopeZone;
+  out.position[0] = _spPos.x;
+  out.position[1] = _spPos.y;
+  out.position[2] = _spPos.z;
+  out.tangent[0] = _spTanB.x;
+  out.tangent[1] = _spTanB.y;
+  out.tangent[2] = _spTanB.z;
+  out.right[0] = _spLat.x;
+  out.right[1] = _spLat.y;
+  out.right[2] = _spLat.z;
+  out.up[0] = _spUp.x;
+  out.up[1] = _spUp.y;
+  out.up[2] = _spUp.z;
+  return out;
+}
+
 export function samplePointAtT(sampled: SampledTrackData, t: number): TrackSamplePoint {
   const clamped = Math.max(0, Math.min(1, t));
   const samples = sampled.samples;
-  const lastIdx = samples.length - 1;
-  const scaled = clamped * lastIdx;
-  const idx0 = Math.min(lastIdx, Math.floor(scaled));
-  const idx1 = Math.min(lastIdx, idx0 + 1);
+  const { idx0, idx1, alpha } = findBracketAtT(samples, clamped);
   if (idx0 === idx1) {
     return samples[idx0]!;
   }
-  const alpha = scaled - idx0;
   const a = samples[idx0]!;
   const b = samples[idx1]!;
 
-  const pos = new THREE.Vector3(...a.position).lerp(new THREE.Vector3(...b.position), alpha);
-  const tangent = new THREE.Vector3(...a.tangent)
-    .lerp(new THREE.Vector3(...b.tangent), alpha)
-    .normalize();
+  _spPos.set(a.position[0], a.position[1], a.position[2]);
+  _spPosB.set(b.position[0], b.position[1], b.position[2]);
+  _spPos.lerp(_spPosB, alpha);
+
+  _spTan.set(a.tangent[0], a.tangent[1], a.tangent[2]);
+  _spTanB.set(b.tangent[0], b.tangent[1], b.tangent[2]);
+  _spTan.lerp(_spTanB, alpha).normalize();
+
   const bankAngleDeg = lerp(a.bankAngleDeg, b.bankAngleDeg, alpha);
-  const frame = buildOrthonormalFrame(tangent, bankAngleDeg);
+  buildOrthonormalFrameInto(_spTan, bankAngleDeg, _spLat, _spUp, _spTanB);
 
   return {
     t: clamped,
     arcLength: lerp(a.arcLength, b.arcLength, alpha),
-    position: toTuple(pos),
-    tangent: toTuple(frame.forward),
-    right: toTuple(frame.lateral),
-    up: toTuple(frame.up),
+    position: toTuple(_spPos),
+    tangent: toTuple(_spTanB),
+    right: toTuple(_spLat),
+    up: toTuple(_spUp),
     width: lerp(a.width, b.width, alpha),
     bankAngleDeg,
     guardrailLeftHeight: lerp(a.guardrailLeftHeight, b.guardrailLeftHeight, alpha),
@@ -220,8 +412,129 @@ export function sampleTrackBlueprint(
   );
   const curve = new THREE.CatmullRomCurve3(vectors, false, 'centripetal', 0.45);
   const totalLength = curve.getLength();
-  const sampleCount = Math.max(96, Math.min(300, Math.round(totalLength / targetStepMeters)));
   const fractions = computeControlPointFractions(blueprint.controlPoints);
+
+  // Adaptive curvature subdivision: denser sampling at hairpins, apexes & chicanes while keeping straights lean
+  const isThumbnailCoarse = targetStepMeters >= 2.0;
+  const maxTurnAngleDeg = isThumbnailCoarse ? 8.0 : ADAPTIVE_MAX_SEGMENT_ANGLE_DEG;
+  const minStepM = isThumbnailCoarse ? 0.8 : ADAPTIVE_MIN_STEP_METERS;
+  const baseStepM = isThumbnailCoarse
+    ? targetStepMeters
+    : Math.min(ADAPTIVE_MAX_STRAIGHT_STEP_METERS, Math.max(0.75, targetStepMeters));
+  const initialCount = Math.max(64, Math.min(200, Math.round(totalLength / baseStepM)));
+  const maxSamples = isThumbnailCoarse ? 260 : ADAPTIVE_MAX_SAMPLES;
+
+  const tanAngleDeg = (a: THREE.Vector3, b: THREE.Vector3): number => {
+    const dot = Math.max(-1, Math.min(1, a.dot(b)));
+    return THREE.MathUtils.radToDeg(Math.acos(dot));
+  };
+
+  interface AdaptiveInterval {
+    readonly uA: number;
+    readonly uB: number;
+    readonly tanA: THREE.Vector3;
+    readonly tanB: THREE.Vector3;
+    readonly bankA: number;
+    readonly bankB: number;
+    readonly depth: number;
+    readonly score: number;
+    readonly needsSplit: boolean;
+  }
+
+  const evaluateInterval = (
+    uA: number,
+    uB: number,
+    tanA: THREE.Vector3,
+    tanB: THREE.Vector3,
+    bankA: number,
+    bankB: number,
+    depth: number,
+  ): AdaptiveInterval => {
+    const halfArcM = (uB - uA) * totalLength * 0.5;
+    if (depth >= 5 || halfArcM < minStepM) {
+      return { uA, uB, tanA, tanB, bankA, bankB, depth, score: 0, needsSplit: false };
+    }
+    const uMid = (uA + uB) * 0.5;
+    const tanMid = curve.getTangentAt(uMid).normalize();
+    const angleAB = tanAngleDeg(tanA, tanB);
+    const angleAM = tanAngleDeg(tanA, tanMid);
+    const angleMB = tanAngleDeg(tanMid, tanB);
+    const effectiveAngle = Math.max(angleAB, 1.5 * Math.max(angleAM, angleMB));
+    const bankDiff = Math.abs(bankB - bankA);
+    const needsSplit = effectiveAngle > maxTurnAngleDeg || bankDiff > 3.0;
+    const score = effectiveAngle + bankDiff * 0.8;
+    return { uA, uB, tanA, tanB, bankA, bankB, depth, score, needsSplit };
+  };
+
+  const baseUs: number[] = [];
+  const baseTans: THREE.Vector3[] = [];
+  const baseBanks: number[] = [];
+  for (let i = 0; i < initialCount; i += 1) {
+    const u = i / (initialCount - 1);
+    baseUs.push(u);
+    baseTans.push(curve.getTangentAt(u).normalize());
+    baseBanks.push(interpolateControlAttributes(blueprint.controlPoints, fractions, u).bankAngleDeg);
+  }
+
+  const intervals: AdaptiveInterval[] = [];
+  for (let i = 0; i < initialCount - 1; i += 1) {
+    intervals.push(
+      evaluateInterval(
+        baseUs[i]!,
+        baseUs[i + 1]!,
+        baseTans[i]!,
+        baseTans[i + 1]!,
+        baseBanks[i]!,
+        baseBanks[i + 1]!,
+        0,
+      ),
+    );
+  }
+
+  let currentPointsCount = initialCount;
+  while (currentPointsCount < maxSamples) {
+    let bestIdx = -1;
+    let bestScore = 0;
+    for (let i = 0; i < intervals.length; i += 1) {
+      const iv = intervals[i]!;
+      if (iv.needsSplit && iv.score > bestScore) {
+        bestScore = iv.score;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx === -1) break;
+
+    const target = intervals[bestIdx]!;
+    const uMid = (target.uA + target.uB) * 0.5;
+    const tanMid = curve.getTangentAt(uMid).normalize();
+    const bankMid = interpolateControlAttributes(blueprint.controlPoints, fractions, uMid).bankAngleDeg;
+    const leftIv = evaluateInterval(
+      target.uA,
+      uMid,
+      target.tanA,
+      tanMid,
+      target.bankA,
+      bankMid,
+      target.depth + 1,
+    );
+    const rightIv = evaluateInterval(
+      uMid,
+      target.uB,
+      tanMid,
+      target.tanB,
+      bankMid,
+      target.bankB,
+      target.depth + 1,
+    );
+    intervals.splice(bestIdx, 1, leftIv, rightIv);
+    currentPointsCount += 1;
+  }
+
+  const uSamples: number[] = [intervals[0]!.uA];
+  for (let i = 0; i < intervals.length; i += 1) {
+    uSamples.push(intervals[i]!.uB);
+  }
+  const sampleCount = uSamples.length;
 
   const samples: TrackSamplePoint[] = [];
   let minX = Number.POSITIVE_INFINITY;
@@ -241,7 +554,7 @@ export function sampleTrackBlueprint(
   };
 
   for (let i = 0; i < sampleCount; i += 1) {
-    const u = i / (sampleCount - 1);
+    const u = uSamples[i]!;
     const pos = curve.getPointAt(u);
     const tan = curve.getTangentAt(u).normalize();
     const attrs = interpolateControlAttributes(blueprint.controlPoints, fractions, u);

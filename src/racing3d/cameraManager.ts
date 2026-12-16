@@ -21,7 +21,10 @@ import {
   type ReplayBuffer,
   type ReplayFrame,
 } from './replayBuffer';
-import { samplePointAtT } from './trackSpline';
+import {
+  sampleTrackFrameInto,
+  type MutableTrackFrameScratch,
+} from './trackSpline';
 import type {
   CameraMountRole,
   SampledTrackData,
@@ -428,6 +431,27 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
   const tmpDesiredLook = new THREE.Vector3();
   const tmpPipDesiredPos = new THREE.Vector3();
   const tmpPipDesiredLook = new THREE.Vector3();
+  const scratchCamFrame: MutableTrackFrameScratch = {
+    t: 0,
+    width: 4,
+    slopeZone: 'steep_straight',
+    position: [0, 0, 0],
+    tangent: [0, 0, 1],
+    right: [1, 0, 0],
+    up: [0, 1, 0],
+  };
+  const scratchLookFrame: MutableTrackFrameScratch = {
+    t: 0,
+    width: 4,
+    slopeZone: 'steep_straight',
+    position: [0, 0, 0],
+    tangent: [0, 0, 1],
+    right: [1, 0, 0],
+    up: [0, 1, 0],
+  };
+  const visSetScratch = new Set<CountryCode>();
+  const visibleScoreScratch: Array<{ code: CountryCode; score: number }> = [];
+  const visibleCodesScratch: CountryCode[] = [];
 
   let latestSnapshot: RaceTelemetrySnapshot | null = null;
   let latestTransforms: readonly MarbleTransformSnapshot[] = [];
@@ -437,21 +461,27 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
     transforms: readonly MarbleTransformSnapshot[],
   ): MarbleTransformSnapshot | undefined => {
     if (snapshot.phase === 'QUALIFYING_SPRINT') {
-      if (snapshot.qualifyingState?.currentRunnerCode) {
-        const soloTarget = transforms.find(
-          (t) => t.code === snapshot.qualifyingState?.currentRunnerCode,
-        );
-        if (soloTarget) return soloTarget;
+      const soloCode = snapshot.qualifyingState?.currentRunnerCode;
+      if (soloCode) {
+        for (let i = 0; i < transforms.length; i += 1) {
+          if (transforms[i]!.code === soloCode) return transforms[i];
+        }
       }
-      const activeQual = transforms.filter((t) => t.status === 'qualifying');
-      if (activeQual.length > 0) {
-        return activeQual.reduce((best, cur) => (cur.sampleT > best.sampleT ? cur : best));
+      let bestQual: MarbleTransformSnapshot | undefined;
+      for (let i = 0; i < transforms.length; i += 1) {
+        const cur = transforms[i]!;
+        if (cur.status === 'qualifying' && (!bestQual || cur.sampleT > bestQual.sampleT)) {
+          bestQual = cur;
+        }
       }
+      if (bestQual) return bestQual;
     }
-    for (const entry of snapshot.leaderboard) {
+    for (let i = 0; i < snapshot.leaderboard.length; i += 1) {
+      const entry = snapshot.leaderboard[i]!;
       if (entry.status === 'dnf') continue;
-      const found = transforms.find((t) => t.code === entry.code);
-      if (found) return found;
+      for (let j = 0; j < transforms.length; j += 1) {
+        if (transforms[j]!.code === entry.code) return transforms[j];
+      }
     }
     return transforms[0];
   };
@@ -463,7 +493,7 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
     outPos: THREE.Vector3,
     outLook: THREE.Vector3,
   ): number => {
-    const sample = samplePointAtT(sampled, target.sampleT);
+    const sample = sampleTrackFrameInto(sampled, target.sampleT, scratchCamFrame);
     const speed = Math.hypot(target.velocity[0], target.velocity[1], target.velocity[2]);
     const dir = tmpVec.set(sample.tangent[0], sample.tangent[1] * 0.35, sample.tangent[2]);
     if (speed > 1.8) {
@@ -606,11 +636,12 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
       }
 
       if (!desired) {
-        const triggerCandidates = tracksideMounts.filter(
-          (m) => m.triggerT && leader.sampleT >= m.triggerT[0] && leader.sampleT <= m.triggerT[1],
-        );
-        if (triggerCandidates.length > 0) {
-          desired = triggerCandidates[0];
+        for (let i = 0; i < tracksideMounts.length; i += 1) {
+          const m = tracksideMounts[i]!;
+          if (m.triggerT && leader.sampleT >= m.triggerT[0] && leader.sampleT <= m.triggerT[1]) {
+            desired = m;
+            break;
+          }
         }
       }
     }
@@ -652,41 +683,48 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
     projScreenMatrix.multiplyMatrices(mainCamera.projectionMatrix, mainCamera.matrixWorldInverse);
     frustum.setFromProjectionMatrix(projScreenMatrix);
 
-    const visibleWithScore: Array<{ code: CountryCode; score: number }> = [];
-    for (const tr of transforms) {
+    visibleScoreScratch.length = 0;
+    for (let i = 0; i < transforms.length; i += 1) {
+      const tr = transforms[i]!;
       tmpVec.set(tr.position[0], tr.position[1], tr.position[2]);
       if (!frustum.containsPoint(tmpVec)) continue;
       const dist = tmpVec.distanceTo(mainCamera.position);
       if (dist > 135) continue;
       tmpVec.project(mainCamera);
       const centerDist = Math.hypot(tmpVec.x, tmpVec.y);
-      visibleWithScore.push({ code: tr.code, score: centerDist + dist * 0.005 });
+      visibleScoreScratch.push({ code: tr.code, score: centerDist + dist * 0.005 });
     }
-    visibleWithScore.sort((a, b) => a.score - b.score);
-    visibleRacerCodes = visibleWithScore.map((item) => item.code);
+    visibleScoreScratch.sort((a, b) => a.score - b.score);
+    visibleCodesScratch.length = 0;
+    for (let i = 0; i < visibleScoreScratch.length; i += 1) {
+      visibleCodesScratch.push(visibleScoreScratch[i]!.code);
+    }
+    visibleRacerCodes = visibleCodesScratch;
   };
 
   const computeClosestVisibleBattle = (
     snapshot: RaceTelemetrySnapshot,
   ): CameraFocusContext['closestVisibleBattle'] => {
     if (visibleRacerCodes.length < 2) return null;
-    const visSet = new Set(visibleRacerCodes);
-    const activeEntries = snapshot.leaderboard.filter(
-      (e) => e.status === 'racing' && visSet.has(e.code),
-    );
-    if (activeEntries.length < 2) return null;
+    visSetScratch.clear();
+    for (let i = 0; i < visibleRacerCodes.length; i += 1) {
+      visSetScratch.add(visibleRacerCodes[i]!);
+    }
 
+    let prevActive: (typeof snapshot.leaderboard)[number] | null = null;
     let bestPair: CameraFocusContext['closestVisibleBattle'] = null;
-    for (let i = 0; i < activeEntries.length - 1; i += 1) {
-      const ahead = activeEntries[i]!;
-      const behind = activeEntries[i + 1]!;
-      if (ahead.lapsDown !== behind.lapsDown) continue;
-      const gapA = ahead.gapToLeaderSec ?? 0;
-      const gapB = behind.gapToLeaderSec ?? 0;
-      const delta = Math.max(0, Number((gapB - gapA).toFixed(2)));
-      if (!bestPair || delta < bestPair.gapSec) {
-        bestPair = { aheadCode: ahead.code, behindCode: behind.code, gapSec: delta };
+    for (let i = 0; i < snapshot.leaderboard.length; i += 1) {
+      const entry = snapshot.leaderboard[i]!;
+      if (entry.status !== 'racing' || !visSetScratch.has(entry.code)) continue;
+      if (prevActive && prevActive.lapsDown === entry.lapsDown) {
+        const gapA = prevActive.gapToLeaderSec ?? 0;
+        const gapB = entry.gapToLeaderSec ?? 0;
+        const delta = Math.max(0, Number((gapB - gapA).toFixed(2)));
+        if (!bestPair || delta < bestPair.gapSec) {
+          bestPair = { aheadCode: prevActive.code, behindCode: entry.code, gapSec: delta };
+        }
       }
+      prevActive = entry;
     }
     return bestPair;
   };
@@ -722,7 +760,7 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
         ? latestTransforms.find((t) => t.code === selectedRacerCode) ?? leader
         : leader;
     const sampleT = targetTr?.sampleT ?? sampled.startFinishGate.t;
-    const sample = samplePointAtT(sampled, sampleT);
+    const sample = sampleTrackFrameInto(sampled, sampleT, scratchCamFrame);
     const activeMount = tracksideMounts.find((m) => m.id === activeMountId) ?? null;
 
     let focusedCode: CountryCode | null = leader?.code ?? null;
@@ -1170,8 +1208,8 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
           const splineProgress = progress / 0.74;
           const camT = clamp(0.04 + splineProgress * 0.9, 0.02, 0.97);
           const lookT = clamp(camT + 0.075, 0.05, 0.995);
-          const spCam = samplePointAtT(sampled, camT);
-          const spLook = samplePointAtT(sampled, lookT);
+          const spCam = sampleTrackFrameInto(sampled, camT, scratchCamFrame);
+          const spLook = sampleTrackFrameInto(sampled, lookT, scratchLookFrame);
           const sideSwing = Math.sin(splineProgress * Math.PI * 2.5) * 4.8;
 
           tmpDesiredPos.set(
@@ -1351,7 +1389,7 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
         const target =
           (chosenCode ? transforms.find((t) => t.code === chosenCode) : undefined) ?? leader;
         if (target) {
-          const sample = samplePointAtT(sampled, target.sampleT);
+          const sample = sampleTrackFrameInto(sampled, target.sampleT, scratchCamFrame);
           const speed = Math.hypot(target.velocity[0], target.velocity[1], target.velocity[2]);
           const dir = tmpVec.set(sample.tangent[0], sample.tangent[1] * 0.3, sample.tangent[2]);
           if (speed > 1.5) {

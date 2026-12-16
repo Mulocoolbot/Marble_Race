@@ -479,7 +479,9 @@ export function buildTrackTerrain(
 
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
   terrainMesh.name = 'grounded-terrain-mesh';
+  terrainMesh.castShadow = false;
   terrainMesh.receiveShadow = true;
+  terrainMesh.frustumCulled = true;
   group.add(terrainMesh);
 
   const getHeightAt = (x: number, z: number): number => {
@@ -517,7 +519,9 @@ export function buildTrackTerrain(
     waterMesh.name = 'terrain-water-plane';
     waterMesh.rotation.x = -Math.PI / 2;
     waterMesh.position.set(centerX, waterLevelY, centerZ);
+    waterMesh.castShadow = false;
     waterMesh.receiveShadow = true;
+    waterMesh.frustumCulled = true;
     group.add(waterMesh);
   }
 
@@ -614,7 +618,7 @@ export function buildTrackTerrain(
 
     pillarMesh = new THREE.InstancedMesh(pillarGeo, pillarMat, pillars.length);
     pillarMesh.name = 'terrain-bridge-pillars';
-    pillarMesh.castShadow = true;
+    pillarMesh.castShadow = false;
     pillarMesh.receiveShadow = true;
 
     const m = new THREE.Matrix4();
@@ -631,6 +635,7 @@ export function buildTrackTerrain(
       pillarMesh.setMatrixAt(i, m);
     }
     pillarMesh.instanceMatrix.needsUpdate = true;
+    pillarMesh.computeBoundingSphere();
     group.add(pillarMesh);
   }
 
