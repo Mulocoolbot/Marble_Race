@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import type { ResolvedCircuitBiome } from './biomeCatalog';
 import {
   closestPointOnSegmentXZ,
+  isPointInsideSightlineCorridor,
   type CameraSightlineSegment,
+  type SightlineExclusionCorridor,
 } from './cameraSightlines';
 import type { StadiumThemeConfig } from './stadiumThemes';
 import type { TrackBlueprint, TrackBounds } from './trackTypes';
@@ -22,6 +24,7 @@ export interface BiomeSceneryInput {
   readonly floorY: number;
   readonly waterLevelY: number | null;
   readonly sightlines: readonly CameraSightlineSegment[];
+  readonly corridors?: readonly SightlineExclusionCorridor[];
   readonly sceneryDensityScale?: number;
   readonly groundYAt: (x: number, z: number) => number;
   readonly isClearSpot: (x: number, z: number, radius: number, propHeight: number) => boolean;
@@ -617,11 +620,13 @@ export function buildBiomeSceneryAndLandmarks(input: BiomeSceneryInput): BuiltBi
   const shiftClearOfSightlines = (rawX: number, rawZ: number, radius: number, height: number): readonly [number, number] => {
     let px = rawX;
     let pz = rawZ;
-    for (let step = 0; step < 3; step += 1) {
-      const blocked = input.sightlines.some((seg) => {
-        const c = closestPointOnSegmentXZ(px, pz, seg.from, seg.to);
-        return c.distXZ < radius + 3.4 && groundYAt(px, pz) + height >= c.y - 1.4;
-      });
+    for (let step = 0; step < 6; step += 1) {
+      const blocked = input.corridors
+        ? isPointInsideSightlineCorridor(px, pz, groundYAt(px, pz), height, radius, input.corridors)
+        : input.sightlines.some((seg) => {
+            const c = closestPointOnSegmentXZ(px, pz, seg.from, seg.to);
+            return c.distXZ < radius + 3.4 && groundYAt(px, pz) + height >= c.y - 1.4;
+          });
       if (!blocked) break;
       const dx = px - centerX;
       const dz = pz - centerZ;

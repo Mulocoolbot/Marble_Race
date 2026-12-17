@@ -8,7 +8,18 @@ import {
   type DirectorPipMode,
   type DirectorShotReason,
 } from './cameraDirector';
-import { computeSideOnFinishCamPose } from './cameraSightlines';
+import {
+  bakeSectorCameraRigs,
+  buildSectorCameraRigs,
+  checkRigSightlineOcclusion,
+  collectOccluderMeshes,
+  computeQualifyingLaunchCamPose,
+  computeSideOnFinishCamPose,
+  recheckRigSightlineAtCut,
+  resolveClearCameraRig,
+  type SectorCameraArchetype,
+  type SectorCameraRig,
+} from './cameraSightlines';
 import { CAMERA_DIRECTOR_TUNING } from './physicsTuning';
 import type {
   MarbleTransformSnapshot,
@@ -108,6 +119,9 @@ export interface CameraFocusContext {
     readonly slopeZone: SlopeZoneType;
     readonly inConveyorZone: boolean;
     readonly mountRole: CameraMountRole | null;
+    readonly sectorIndex?: number | null;
+    readonly sectorArchetype?: SectorCameraArchetype | null;
+    readonly sectorRigId?: string | null;
   };
   readonly activeIncident: ActiveIncidentInfo | null;
   readonly photoFinishVar?: PhotoFinishVarState | null;
@@ -129,6 +143,7 @@ export interface CameraManagerOptions {
   readonly replayCapacity?: number;
   readonly autoReplayOnIncident?: boolean;
   readonly enableAutoDirector?: boolean;
+  readonly sectorRigs?: readonly SectorCameraRig[];
 }
 
 export interface CameraManagerUpdateInput {
@@ -138,6 +153,13 @@ export interface CameraManagerUpdateInput {
   readonly transforms: readonly MarbleTransformSnapshot[];
 }
 
+export interface BakedSightlineSummary {
+  readonly totalRigs: number;
+  readonly clearRigs: number;
+  readonly finishCamClear: boolean;
+  readonly launchCamClear: boolean;
+  readonly launchCamBlocker?: string | null;
+}
 export interface CameraManager {
   readonly mainCamera: THREE.PerspectiveCamera;
   readonly pipCamera: THREE.PerspectiveCamera;
@@ -201,6 +223,10 @@ export interface CameraManager {
   getPipPixelRect(): { readonly x: number; readonly y: number; readonly w: number; readonly h: number; readonly visible: boolean };
   getReplayBuffer?(): ReplayBuffer;
   clearReplayBuffer(): void;
+  bakeSightlines?(occluderRoots: readonly THREE.Object3D[]): readonly SectorCameraRig[];
+  getBakedSightlineSummary?(): BakedSightlineSummary;
+  getSectorRigs?(): readonly SectorCameraRig[];
+  getActiveSectorRig?(): SectorCameraRig | null;
 }
 
 interface GrandstandBay {
@@ -350,6 +376,15 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
   );
   const grandstands = buildGrandstandBays(sampled);
   const tracksideMounts = buildTracksideMounts(blueprint, sampled);
+  let sectorRigs: SectorCameraRig[] = [
+    ...(options.sectorRigs ?? buildSectorCameraRigs(blueprint, sampled)),
+  ];
+  let cachedOccluders: THREE.Object3D[] = [];
+  let activeSectorRigIndex = 0;
+  let prevRenderedSectorRigId: string | null = null;
+  let finishCamBakedClear = true;
+  let launchCamBakedClear = true;
+  let launchCamBlocker: string | null = null;
 
   const trackCenter = new THREE.Vector3(
     (sampled.bounds.min[0] + sampled.bounds.max[0]) * 0.5,
@@ -366,6 +401,7 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
 
   let mode: CameraPovMode = options.enableAutoDirector ? 'drone' : 'follow_leader';
   let previousMode: CameraPovMode = mode;
+  let prevRenderedMode: CameraPovMode = mode;
   let selectedRacerCode: CountryCode | null = null;
   let autoReplayEnabled = options.autoReplayOnIncident ?? true;
   let pipVisible = true;
@@ -613,6 +649,19 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
     return true;
   };
 
+  const findSectorIndexForSampleT = (sampleT: number): number => {
+    if (sectorRigs.length === 0) return 0;
+    const clampedT = clamp(sampleT, 0, 0.9999);
+    for (let i = 0; i < sectorRigs.length; i += 1) {
+      const rig = sectorRigs[i]!;
+      if (clampedT >= rig.triggerT[0] && clampedT <= rig.triggerT[1]) {
+        return i;
+      }
+    }
+    const maxEndT = sectorRigs[sectorRigs.length - 1]!.triggerT[1] || 0.94;
+    return clamp(Math.floor((clampedT / Math.max(0.01, maxEndT)) * sectorRigs.length), 0, sectorRigs.length - 1);
+  };
+
   const chooseTracksideMount = (
     snapshot: RaceTelemetrySnapshot,
     leader: MarbleTransformSnapshot | undefined,
@@ -762,6 +811,10 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
     const sampleT = targetTr?.sampleT ?? sampled.startFinishGate.t;
     const sample = sampleTrackFrameInto(sampled, sampleT, scratchCamFrame);
     const activeMount = tracksideMounts.find((m) => m.id === activeMountId) ?? null;
+    const activeSectorRig =
+      effectivePov === 'trackside' && prevRenderedSectorRigId
+        ? sectorRigs.find((r) => r.id === prevRenderedSectorRigId) ?? null
+        : null;
 
     let focusedCode: CountryCode | null = leader?.code ?? null;
     if ((effectivePov === 'racer_3rd_person' || effectivePov === 'trackside') && selectedRacerCode) {
@@ -811,7 +864,16 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
         checkpointIndex: snapshot?.leaderboard[0]?.checkpointIndex ?? 0,
         slopeZone: sample.slopeZone,
         inConveyorZone: sampleT > 0.94,
-        mountRole: effectivePov === 'trackside' ? (activeMount?.role ?? null) : null,
+        mountRole:
+          effectivePov === 'trackside'
+            ? (activeSectorRig?.role ?? activeMount?.role ?? null)
+            : null,
+        sectorIndex:
+          effectivePov === 'trackside' && activeSectorRig ? activeSectorRig.sectorIndex : null,
+        sectorArchetype:
+          effectivePov === 'trackside' && activeSectorRig ? activeSectorRig.archetype : null,
+        sectorRigId:
+          effectivePov === 'trackside' && activeSectorRig ? activeSectorRig.id : null,
       },
       activeIncident: replayActive ? activeIncident : latestIncident,
       photoFinishVar:
@@ -1100,6 +1162,8 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
           directorStartMs = wallNowMs;
         }
         const elapsedSec = Math.max(0, (wallNowMs - directorStartMs) / 1000);
+        const leaderSampleT = leader?.sampleT ?? sampled.startFinishGate.t;
+        const matchedSectorIdx = findSectorIndexForSampleT(leaderSampleT);
         const decision = director.evaluate({
           nowSec: elapsedSec,
           phase: snapshot.phase,
@@ -1107,7 +1171,7 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
           phaseClockSec: snapshot.phaseClockSec,
           leaderCompletedLaps: snapshot.leaderCompletedLaps,
           totalLaps: snapshot.totalLaps,
-          leaderSampleT: leader?.sampleT ?? sampled.startFinishGate.t,
+          leaderSampleT,
           leaderFinished: snapshot.leaderboard.some((e) => e.status === 'finished'),
           flagStatus: snapshot.flagStatus,
           leaderboard: snapshot.leaderboard,
@@ -1115,6 +1179,8 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
           replayAvailable: replayBuffer.getDurationSec() >= 1.2,
           hasPendingIncident: pendingIncident !== null,
           activeIncident: pendingIncident ?? activeIncident ?? latestIncident,
+          sectorCount: sectorRigs.length,
+          activeSectorIndex: matchedSectorIdx,
           qualifyingActiveRunnerCodes: snapshot.qualifyingState?.activeRunnerCodes,
           qualifyingLatestLaunchCode: snapshot.qualifyingState?.latestLaunchedCode,
           qualifyingLaunchIndex: snapshot.qualifyingState?.latestLaunchIndex,
@@ -1123,6 +1189,9 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
         });
         directorReason = decision.reason;
         isReplayPendingDelay = Boolean(decision.isReplayPendingDelay);
+        if (decision.sectorIndex !== undefined && sectorRigs.length > 0) {
+          activeSectorRigIndex = clamp(decision.sectorIndex, 0, sectorRigs.length - 1);
+        }
 
         if (
           snapshot.phase === 'QUALIFYING_SPRINT' &&
@@ -1142,6 +1211,15 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
               tmpPipDesiredPos,
               tmpPipDesiredLook,
             );
+            // Offset laterally outside the Start/Finish gantry during early launch (t < 0.10)
+            if (pipTarget.sampleT < 0.1) {
+              const gateBlend = 1 - clamp((pipTarget.sampleT - 0.03) / 0.07, 0, 1);
+              const sfSample = sampleTrackFrameInto(sampled, pipTarget.sampleT, scratchCamFrame);
+              const latOffset = (sfSample.width * 0.5 + 2.6) * gateBlend;
+              tmpPipDesiredPos.x += sfSample.right[0] * latOffset;
+              tmpPipDesiredPos.y += sfSample.right[1] * latOffset;
+              tmpPipDesiredPos.z += sfSample.right[2] * latOffset;
+            }
             if (qualifyingPipCode !== prevQualifyingPipCode) {
               smoothPipPos.copy(tmpPipDesiredPos);
               smoothPipLook.copy(tmpPipDesiredLook);
@@ -1371,18 +1449,81 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
           (selectedRacerCode ? transforms.find((t) => t.code === selectedRacerCode) : undefined) ??
           leader;
         const focusPos = focusTarget?.position ?? leaderPos;
-        const mount = chooseTracksideMount(snapshot, focusTarget, dt);
-        if (mount) {
-          smoothMainPos.copy(mount.position);
+        const useLegacyMount =
+          snapshot.phase === 'GRID_READY' ||
+          directorReason === 'race_start_grid' ||
+          directorReason === 'qualifying_grid' ||
+          (focusTarget && focusTarget.sampleT > 0.94 && snapshot.phase === 'RACING_10_LAPS');
+
+        if (useLegacyMount || sectorRigs.length === 0) {
+          prevRenderedSectorRigId = null;
+          const mount = chooseTracksideMount(snapshot, focusTarget, dt);
+          if (mount) {
+            smoothMainPos.copy(mount.position);
+            tmpDesiredLook.set(
+              focusPos[0] * 0.7 + mount.lookAt.x * 0.3,
+              focusPos[1] * 0.7 + mount.lookAt.y * 0.3,
+              focusPos[2] * 0.7 + mount.lookAt.z * 0.3,
+            );
+            if (prevRenderedMode !== 'trackside') {
+              smoothMainLook.copy(tmpDesiredLook);
+            } else {
+              smoothMainLook.lerp(tmpDesiredLook, dampAlpha(6.5, dt));
+            }
+            setCameraFovIfChanged(mainCamera, mount.fov);
+            mainCamera.position.copy(smoothMainPos);
+            mainCamera.lookAt(smoothMainLook);
+          }
+        } else {
+          if (!director) {
+            mountDwellSec += dt;
+            const desiredIdx = findSectorIndexForSampleT(
+              focusTarget?.sampleT ?? sampled.startFinishGate.t,
+            );
+            if (desiredIdx !== activeSectorRigIndex && mountDwellSec >= TRACKSIDE_MIN_DWELL_SEC) {
+              activeSectorRigIndex = desiredIdx;
+              mountDwellSec = 0;
+            }
+          }
+          let rig = sectorRigs[activeSectorRigIndex] ?? sectorRigs[0]!;
+          const isNewCut = prevRenderedMode !== 'trackside' || prevRenderedSectorRigId !== rig.id;
+          if (isNewCut && cachedOccluders.length > 0) {
+            const cutCheck = recheckRigSightlineAtCut(rig, focusPos, cachedOccluders);
+            if (!cutCheck.clear) {
+              rig = resolveClearCameraRig(rig, sampled, cachedOccluders);
+              sectorRigs[activeSectorRigIndex] = rig;
+            }
+          }
+
           tmpDesiredLook.set(
-            focusPos[0] * 0.7 + mount.lookAt.x * 0.3,
-            focusPos[1] * 0.7 + mount.lookAt.y * 0.3,
-            focusPos[2] * 0.7 + mount.lookAt.z * 0.3,
+            focusPos[0] * 0.82 + rig.lookAt[0] * 0.18,
+            focusPos[1] * 0.82 + rig.lookAt[1] * 0.18,
+            focusPos[2] * 0.82 + rig.lookAt[2] * 0.18,
           );
-          smoothMainLook.lerp(tmpDesiredLook, dampAlpha(6.5, dt));
-          setCameraFovIfChanged(mainCamera, mount.fov);
+          const camDist = Math.hypot(
+            rig.position[0] - focusPos[0],
+            rig.position[1] - focusPos[1],
+            rig.position[2] - focusPos[2],
+          );
+          const farRatio = clamp((camDist - 9) / 23, 0, 1);
+          const targetTelephotoFov =
+            rig.maxTelephotoFov - farRatio * (rig.maxTelephotoFov - rig.minTelephotoFov);
+
+          smoothMainPos.set(rig.position[0], rig.position[1], rig.position[2]);
+          if (isNewCut) {
+            // Crisp MotoGP/F1 broadcast cut directly to the new sector camera rig
+            smoothMainLook.copy(tmpDesiredLook);
+            setCameraFovIfChanged(mainCamera, targetTelephotoFov);
+          } else {
+            smoothMainLook.lerp(tmpDesiredLook, dampAlpha(7.5, dt));
+            setCameraFovIfChanged(
+              mainCamera,
+              mainCamera.fov + (targetTelephotoFov - mainCamera.fov) * dampAlpha(3.8, dt),
+            );
+          }
           mainCamera.position.copy(smoothMainPos);
           mainCamera.lookAt(smoothMainLook);
+          prevRenderedSectorRigId = rig.id;
         }
       } else if (mode === 'racer_3rd_person') {
         const chosenCode = selectedRacerCode ?? leader?.code ?? null;
@@ -1436,6 +1577,11 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
           mainCamera.position.copy(smoothMainPos);
           mainCamera.lookAt(smoothMainLook);
         }
+      }
+
+      prevRenderedMode = varActive ? 'finish_cam' : mode;
+      if (prevRenderedMode !== 'trackside') {
+        prevRenderedSectorRigId = null;
       }
 
       updateVisibleMarbles(wallNowMs, transforms);
@@ -1572,6 +1718,45 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
       return replayBuffer;
     },
 
+    bakeSightlines(occluderRoots) {
+      cachedOccluders = collectOccluderMeshes(occluderRoots);
+      sectorRigs = [...bakeSectorCameraRigs(sectorRigs, sampled, cachedOccluders)];
+      const finishCheck = checkRigSightlineOcclusion(
+        sideOnFinishPose.from,
+        [sideOnFinishPose.to],
+        cachedOccluders,
+      );
+      finishCamBakedClear = finishCheck.clear;
+      const launchPose = computeQualifyingLaunchCamPose(sampled);
+      const launchCheck = checkRigSightlineOcclusion(
+        launchPose.from,
+        [launchPose.gateTarget, launchPose.midTarget, launchPose.exitTarget],
+        cachedOccluders,
+      );
+      launchCamBakedClear = launchCheck.clear;
+      launchCamBlocker = launchCheck.firstBlockerName;
+      return sectorRigs;
+    },
+
+    getBakedSightlineSummary() {
+      const clearRigs = sectorRigs.filter((r) => r.sightlineClear !== false).length;
+      return {
+        totalRigs: sectorRigs.length,
+        clearRigs,
+        finishCamClear: finishCamBakedClear,
+        launchCamClear: launchCamBakedClear,
+        launchCamBlocker,
+      };
+    },
+
+    getSectorRigs() {
+      return sectorRigs;
+    },
+
+    getActiveSectorRig() {
+      return sectorRigs[activeSectorRigIndex] ?? null;
+    },
+
     clearReplayBuffer() {
       replayBuffer.clear();
       endReplaySession();
@@ -1589,6 +1774,8 @@ export function createCameraManager(options: CameraManagerOptions): CameraManage
       varInfo = null;
       varStageElapsedSec = 0;
       varSampledFrame = null;
+      activeSectorRigIndex = 0;
+      prevRenderedSectorRigId = null;
       director?.reset();
       directorStartMs = null;
     },

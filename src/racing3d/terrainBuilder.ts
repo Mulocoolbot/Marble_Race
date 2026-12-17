@@ -1,7 +1,15 @@
 import * as THREE from 'three';
 import type { ResolvedCircuitBiome } from './biomeCatalog';
-import { collectCameraSightlineSegments } from './cameraSightlines';
+import {
+  collectSightlineExclusionCorridors,
+  isPointInsideSightlineCorridor,
+  type SightlineExclusionCorridor,
+} from './cameraSightlines';
 import type { SampledTrackData, TrackBlueprint } from './trackTypes';
+
+export interface BuildTrackTerrainOptions {
+  readonly sightlineCorridors?: readonly SightlineExclusionCorridor[];
+}
 
 export interface BuiltTrackTerrain {
   readonly group: THREE.Group;
@@ -108,19 +116,19 @@ function buildConveyorSpine(
 }
 
 function buildCameraSightlinePoints(
-  blueprint: TrackBlueprint,
-  sampled: SampledTrackData,
+  corridors: readonly SightlineExclusionCorridor[],
 ): readonly SightlinePoint[] {
-  const segments = collectCameraSightlineSegments(blueprint, sampled);
   const pts: SightlinePoint[] = [];
-  for (const seg of segments) {
-    for (let k = 0; k <= 6; k += 1) {
-      const t = k / 6;
-      pts.push({
-        x: seg.from[0] + (seg.to[0] - seg.from[0]) * t,
-        y: seg.from[1] + (seg.to[1] - seg.from[1]) * t,
-        z: seg.from[2] + (seg.to[2] - seg.from[2]) * t,
-      });
+  for (const corridor of corridors) {
+    for (const target of corridor.targets) {
+      for (let k = 0; k <= 8; k += 1) {
+        const t = k / 8;
+        pts.push({
+          x: corridor.origin[0] + (target[0] - corridor.origin[0]) * t,
+          y: corridor.origin[1] + (target[1] - corridor.origin[1]) * t,
+          z: corridor.origin[2] + (target[2] - corridor.origin[2]) * t,
+        });
+      }
     }
   }
   return pts;
@@ -189,6 +197,7 @@ export function buildTrackTerrain(
   sampled: SampledTrackData,
   blueprint: TrackBlueprint,
   circuitBiome: ResolvedCircuitBiome,
+  options?: BuildTrackTerrainOptions,
 ): BuiltTrackTerrain {
   const { biome, landmarkPack } = circuitBiome;
   const group = new THREE.Group();
@@ -218,7 +227,9 @@ export function buildTrackTerrain(
 
   const trackSpine = buildSpineSamples(sampled);
   const { all: convSpine, mainBeltStart, mainBeltEnd } = buildConveyorSpine(blueprint, sampled);
-  const camSightlinePts = buildCameraSightlinePoints(blueprint, sampled);
+  const sightlineCorridors =
+    options?.sightlineCorridors ?? collectSightlineExclusionCorridors(blueprint, sampled);
+  const camSightlinePts = buildCameraSightlinePoints(sightlineCorridors);
 
   const maxTrackInfR = 4.0 + TRACK_INFLUENCE_PAD + cellDiagHalf;
   const trackMinX = bounds.min[0] - maxTrackInfR;
@@ -243,7 +254,7 @@ export function buildTrackTerrain(
   convMinZ -= convHalfMax;
   convMaxZ += convHalfMax;
 
-  const camCoverR = 3.5 + cellDiagHalf;
+  const camCoverR = 3.8 + cellDiagHalf;
   let camMinX = Number.POSITIVE_INFINITY;
   let camMaxX = Number.NEGATIVE_INFINITY;
   let camMinZ = Number.POSITIVE_INFINITY;
@@ -385,7 +396,7 @@ export function buildTrackTerrain(
           const dx = wx - cp.x;
           const dz = wz - cp.z;
           if (dx * dx + dz * dz <= camCoverSq) {
-            targetY = Math.min(targetY, cp.y - 1.1);
+            targetY = Math.min(targetY, cp.y - 1.25);
           }
         }
       }
@@ -569,7 +580,17 @@ export function buildTrackTerrain(
         const gY = getHeightAt(px, pz);
         const topY = s.position[1] + s.right[1] * sign * latOffset - 0.28;
         const bottomY = gY - 1.2;
-        if (topY - bottomY > 1.2) {
+        if (
+          topY - bottomY > 1.2 &&
+          !isPointInsideSightlineCorridor(
+            px,
+            pz,
+            bottomY,
+            topY - bottomY,
+            0.45,
+            sightlineCorridors,
+          )
+        ) {
           pillars.push({ x: px, z: pz, bottomY, topY });
           placedForSlice = true;
         }
@@ -598,7 +619,17 @@ export function buildTrackTerrain(
         const pgY = getHeightAt(px, pz);
         const topY = c.y - 0.2;
         const bottomY = pgY - 1.2;
-        if (topY - bottomY > 1.2) {
+        if (
+          topY - bottomY > 1.2 &&
+          !isPointInsideSightlineCorridor(
+            px,
+            pz,
+            bottomY,
+            topY - bottomY,
+            0.45,
+            sightlineCorridors,
+          )
+        ) {
           pillars.push({ x: px, z: pz, bottomY, topY });
         }
       }

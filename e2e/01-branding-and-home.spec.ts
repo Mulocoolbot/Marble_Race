@@ -50,8 +50,13 @@ test.describe('Phase 5 & 6 — Ultra-Clean Title Screen, Main Menu, Settings Per
     await expect(cacheStatusBadge).toBeVisible();
     await expect(cacheStatusBadge).not.toBeEmpty();
 
+    const balancedModeBtn = settingsDialog.getByTestId('settings-performance-balanced');
+    await balancedModeBtn.click();
+    await expect(balancedModeBtn).toHaveAttribute('aria-pressed', 'true');
+
     const localAiToggle = settingsDialog.getByTestId('settings-local-ai-toggle');
     await expect(localAiToggle).toBeVisible();
+    await expect(localAiToggle).toBeEnabled();
     await expect(localAiToggle).toHaveAttribute('aria-pressed', 'true');
 
     await settingsDialog.getByTestId('settings-master-mute').click();
@@ -66,6 +71,7 @@ test.describe('Phase 5 & 6 — Ultra-Clean Title Screen, Main Menu, Settings Per
       masterMuted: true,
       commentatorEnabled: false,
       localAiCommentaryEnabled: false,
+      performanceMode: 'balanced',
     });
 
     await settingsDialog.getByRole('button', { name: /^Done$/i }).click();
@@ -75,6 +81,10 @@ test.describe('Phase 5 & 6 — Ultra-Clean Title Screen, Main Menu, Settings Per
     await page.getByTestId('menu-settings-button').click();
     const reloadedDialog = page.getByRole('dialog', { name: /Broadcast & Audio Settings/i });
     await expect(reloadedDialog).toBeVisible();
+    await expect(reloadedDialog.getByTestId('settings-performance-balanced')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
     await expect(reloadedDialog.getByTestId('settings-master-mute')).toHaveAttribute(
       'aria-pressed',
       'true',
@@ -98,6 +108,7 @@ test.describe('Phase 5 & 6 — Ultra-Clean Title Screen, Main Menu, Settings Per
       masterMuted: false,
       commentatorEnabled: true,
       localAiCommentaryEnabled: true,
+      performanceMode: 'auto',
     });
 
     // 2. Click START -> MainMenuPage (without 3D Track Sandbox, with top-right Back & Settings)

@@ -2,8 +2,11 @@ import * as THREE from 'three';
 import { resolveCircuitBiome } from './biomeCatalog';
 import { buildBiomeSceneryAndLandmarks } from './biomeScenery';
 import {
-  closestPointOnSegmentXZ,
   collectCameraSightlineSegments,
+  collectSightlineExclusionCorridors,
+  isBoxInsideSightlineCorridor,
+  isPointInsideSightlineCorridor,
+  type SightlineExclusionCorridor,
 } from './cameraSightlines';
 import type { StadiumThemeConfig } from './stadiumThemes';
 import { samplePointAtT } from './trackSpline';
@@ -18,6 +21,7 @@ export interface StadiumDecorOptions {
   readonly terrainHeightAt?: (x: number, z: number) => number;
   readonly waterLevelY?: number | null;
   readonly sceneryDensityScale?: number;
+  readonly sightlineCorridors?: readonly SightlineExclusionCorridor[];
 }
 
 export interface BuiltStadiumDecor {
@@ -119,6 +123,8 @@ export function buildStadiumDecor(
   const groundYAt = (x: number, z: number): number =>
     terrainHeightAt ? terrainHeightAt(x, z) : floorY;
   const circuitBiome = resolveCircuitBiome(blueprint);
+  const sightlineCorridors =
+    options?.sightlineCorridors ?? collectSightlineExclusionCorridors(blueprint, sampled);
   const sightlines = collectCameraSightlineSegments(blueprint, sampled);
   const sceneryDensityScale = Math.max(0.25, Math.min(1.0, options?.sceneryDensityScale ?? 1.0));
   const waterLevelY =
@@ -155,28 +161,8 @@ export function buildStadiumDecor(
 
   const placedFootprints: THREE.Box3[] = [];
 
-  const isBoxClearOfSightlines = (box: THREE.Box3, topY: number): boolean => {
-    for (let i = 0; i < sightlines.length; i += 1) {
-      const seg = sightlines[i]!;
-      // Sample along sightline segment against XZ box + height
-      for (let k = 0; k <= 8; k += 1) {
-        const t = k / 8;
-        const sx = seg.from[0] + (seg.to[0] - seg.from[0]) * t;
-        const sy = seg.from[1] + (seg.to[1] - seg.from[1]) * t;
-        const sz = seg.from[2] + (seg.to[2] - seg.from[2]) * t;
-        if (
-          sx >= box.min.x - 0.8 &&
-          sx <= box.max.x + 0.8 &&
-          sz >= box.min.z - 0.8 &&
-          sz <= box.max.z + 0.8 &&
-          topY >= sy - 0.8
-        ) {
-          return false;
-        }
-      }
-    }
-    return true;
-  };
+  const isBoxClearOfSightlines = (box: THREE.Box3, topY: number): boolean =>
+    !isBoxInsideSightlineCorridor(box, topY, sightlineCorridors);
 
   const isFootprintClear = (box: THREE.Box3, stayInsideBackdrop: boolean): boolean => {
     if (stayInsideBackdrop) {
@@ -375,14 +361,27 @@ export function buildStadiumDecor(
     [centerX - backdropHalfX + 3.0, centerZ - backdropHalfZ + 3.0],
     [centerX + backdropHalfX - 3.0, centerZ - backdropHalfZ + 3.0],
   ];
+  const estimatedTowerTopY = Math.max(floorY + 12, pitDeckY + 8.5);
   for (const [cx, cz] of towerCandidates) {
     const tBox = computeRotatedAabbXZ(cx, cz, 2.6, 2.6, 0, 0.4);
-    if (isFootprintClear(tBox, true)) {
+    if (isFootprintClear(tBox, true) && isBoxClearOfSightlines(tBox, estimatedTowerTopY)) {
       towerX = cx;
       towerZ = cz;
       placedFootprints.push(tBox);
       towerPlaced = true;
       break;
+    }
+  }
+  if (!towerPlaced) {
+    for (const [cx, cz] of towerCandidates) {
+      const tBox = computeRotatedAabbXZ(cx, cz, 2.6, 2.6, 0, 0.4);
+      if (isFootprintClear(tBox, true)) {
+        towerX = cx;
+        towerZ = cz;
+        placedFootprints.push(tBox);
+        towerPlaced = true;
+        break;
+      }
     }
   }
   if (!towerPlaced) {
@@ -767,18 +766,18 @@ export function buildStadiumDecor(
       }
     }
 
-    // Protect Trackside, Start Grid, Conveyor, Finish, and TV Overview camera sightlines
-    const propTopY = groundYAt(x, z) + propHeight;
-    for (let i = 0; i < sightlines.length; i += 1) {
-      const seg = sightlines[i]!;
-      const mountDist = Math.hypot(x - seg.from[0], z - seg.from[2]);
-      if (mountDist < 4.5 + radius) {
-        return false;
-      }
-      const closest = closestPointOnSegmentXZ(x, z, seg.from, seg.to);
-      if (closest.distXZ < 3.4 + radius && propTopY >= closest.y - 1.4) {
-        return false;
-      }
+    // Protect Trackside Sector Rigs, Start Grid, Conveyor, Finish, and TV Overview sightline corridors
+    if (
+      isPointInsideSightlineCorridor(
+        x,
+        z,
+        groundYAt(x, z),
+        propHeight,
+        radius,
+        sightlineCorridors,
+      )
+    ) {
+      return false;
     }
 
     return true;
@@ -799,6 +798,7 @@ export function buildStadiumDecor(
     floorY,
     waterLevelY,
     sightlines,
+    corridors: sightlineCorridors,
     sceneryDensityScale,
     groundYAt,
     isClearSpot: isScenerySpotClear,

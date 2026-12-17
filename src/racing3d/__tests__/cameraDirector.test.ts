@@ -86,7 +86,7 @@ describe('Sprint 11 — AI Broadcast Camera Director', () => {
     expect(getBroadcastPovBadge('follow_leader', true)).toBe('REPLAY');
   });
 
-  it('directs TRACK_INTRO to Drone Flyover and Start/Early Lap 1 to Trackside -> Follow Leader', () => {
+  it('directs TRACK_INTRO to Drone Flyover and Start/Early Lap 1 to Trackside -> brief Pack -> Sector Circuit Cam', () => {
     const director = createCameraDirector();
 
     const intro = director.evaluate(
@@ -126,8 +126,21 @@ describe('Sprint 11 — AI Broadcast Camera Director', () => {
     expect(startGrid.pov).toBe('trackside');
     expect(startGrid.reason).toBe('race_start_grid');
 
-    // At t=20.0 (5.0s < 5.5s MIN_CAMERA_DWELL_MS) -> holds trackside anti-jitter
+    // At t=19.0 (4.0s < 4.2s MIN_CAMERA_DWELL_MS) -> holds trackside anti-jitter
     const earlyLap1Hold = director.evaluate(
+      makeInput({
+        nowSec: 19.0,
+        phase: 'RACING_10_LAPS',
+        raceClockSec: 5.5,
+        phaseClockSec: 5.5,
+        leaderCompletedLaps: 0,
+      }),
+    );
+    expect(earlyLap1Hold.pov).toBe('trackside');
+    expect(earlyLap1Hold.reason).toBe('race_start_grid');
+
+    // Once 4.2s dwell passes (t=20.0, 5.0s elapsed) -> brief Pack Launch cam
+    const earlyLap1 = director.evaluate(
       makeInput({
         nowSec: 20.0,
         phase: 'RACING_10_LAPS',
@@ -136,80 +149,84 @@ describe('Sprint 11 — AI Broadcast Camera Director', () => {
         leaderCompletedLaps: 0,
       }),
     );
-    expect(earlyLap1Hold.pov).toBe('trackside');
-    expect(earlyLap1Hold.reason).toBe('race_start_grid');
-
-    // Once 5.5s dwell passes (t=21.0, 6.0s elapsed) -> cuts cleanly to Follow Leader
-    const earlyLap1 = director.evaluate(
-      makeInput({
-        nowSec: 21.0,
-        phase: 'RACING_10_LAPS',
-        raceClockSec: 7.5,
-        phaseClockSec: 7.5,
-        leaderCompletedLaps: 0,
-      }),
-    );
     expect(earlyLap1.pov).toBe('follow_leader');
     expect(earlyLap1.reason).toBe('lap1_pack');
+
+    // After lap1_pack dwell expires (t=24.5, raceClock=11.0) -> enters Trackside Sector Circuit Cam
+    const sectorBase = director.evaluate(
+      makeInput({
+        nowSec: 24.5,
+        phase: 'RACING_10_LAPS',
+        raceClockSec: 11.0,
+        phaseClockSec: 11.0,
+        leaderCompletedLaps: 0,
+        leaderSampleT: 0.35,
+      }),
+    );
+    expect(sectorBase.pov).toBe('trackside');
+    expect(sectorBase.reason).toBe('sector_circuit_cam');
   });
 
-  it('cuts to 3rd-Person/Trackside on tight Top-5 duels (< 0.4s) after MIN_CAMERA_DWELL_MS (5500ms) and ignores gaps outside Top 5', () => {
-    expect(MIN_CAMERA_DWELL_MS).toBe(5500);
+  it('uses Trackside Sector Cam as base and cuts briefly to 3rd-Person ONLY on ultra-tight Top-5 duels (< 0.15s)', () => {
+    expect(MIN_CAMERA_DWELL_MS).toBe(4200);
+    expect(DEFAULT_CAMERA_DIRECTOR_CONFIG.duelGapThresholdSec).toBe(0.15);
 
-    // Only P5 vs P6 is tight (0.25s) -> outside top 5 so ignored
-    const outsideTop5 = findTop5TightDuel(makeInput().leaderboard, 0.4);
+    // Gap >= 0.15s or outside Top 5 -> ignored
+    const outsideTop5 = findTop5TightDuel(makeInput().leaderboard, 0.15);
     expect(outsideTop5).toBeNull();
 
     const director = createCameraDirector();
-    // Establish base follow_leader shot at t=20
-    const base = director.evaluate(makeInput({ nowSec: 20, raceClockSec: 15 }));
-    expect(base.pov).toBe('follow_leader');
+    // Establish base Trackside Sector Cam at t=20 and build >8s trackside budget
+    const base = director.evaluate(makeInput({ nowSec: 20, raceClockSec: 15, leaderSampleT: 0.12 }));
+    expect(base.pov).toBe('trackside');
+    expect(base.reason).toBe('sector_circuit_cam');
 
-    // Tight duel appears at t=25.3 (5.3s < 5.5s MIN_CAMERA_DWELL_MS) -> stays on follow_leader (anti-jitter!)
+    // Advance 22s in Trackside so >=80% broadcast share budget permits a brief 5.2s duel cut
+    director.evaluate(makeInput({ nowSec: 25, raceClockSec: 20, leaderSampleT: 0.18 }));
+    director.evaluate(makeInput({ nowSec: 30, raceClockSec: 25, leaderSampleT: 0.24 }));
+    director.evaluate(makeInput({ nowSec: 35, raceClockSec: 30, leaderSampleT: 0.3 }));
+    director.evaluate(makeInput({ nowSec: 40, raceClockSec: 35, leaderSampleT: 0.36 }));
+    director.evaluate(makeInput({ nowSec: 42, raceClockSec: 37, leaderSampleT: 0.42 }));
+
+    // Ultra-tight duel (< 0.15s) appears during sector lock (< 4s since sector cut at t=42) -> holds Trackside first
     const duelLb = [
       makeEntry('IDN', 1, 0),
-      makeEntry('JPN', 2, 0.24),
+      makeEntry('JPN', 2, 0.09),
       makeEntry('BRA', 3, 1.5),
       makeEntry('AUS', 4, 2.4),
       makeEntry('GBR', 5, 3.2),
     ];
-    const duringDwell = director.evaluate(
-      makeInput({ nowSec: 25.3, raceClockSec: 20.3, leaderboard: duelLb }),
+    const duringSectorLock = director.evaluate(
+      makeInput({ nowSec: 44.0, raceClockSec: 39.0, leaderSampleT: 0.44, leaderboard: duelLb }),
     );
-    expect(duringDwell.pov).toBe('follow_leader');
+    expect(duringSectorLock.pov).toBe('trackside');
 
-    // Once dwell time expires (t=26.0, 6.0s >= 5.5s) -> cuts to ONBOARD behind chasing racer JPN
+    // Once sector lock (4.0s) expires at t=46.5 -> cuts briefly to ONBOARD behind chasing racer JPN
     const duelCut = director.evaluate(
-      makeInput({ nowSec: 26.0, raceClockSec: 21.0, leaderboard: duelLb }),
+      makeInput({ nowSec: 46.5, raceClockSec: 41.5, leaderSampleT: 0.48, leaderboard: duelLb }),
     );
     expect(duelCut.pov).toBe('racer_3rd_person');
     expect(duelCut.broadcastBadge).toBe('ONBOARD');
     expect(duelCut.targetRacerCode).toBe('JPN');
 
-    // Holds duel shot at t=29 (3s elapsed)
+    // Holds duel shot at t=49 (2.5s < 4.0s duelHoldMinSec)
     const duelHold = director.evaluate(
-      makeInput({ nowSec: 29.0, raceClockSec: 24.0 }),
+      makeInput({ nowSec: 49.0, raceClockSec: 44.0, leaderSampleT: 0.52 }),
     );
     expect(duelHold.pov).toBe('racer_3rd_person');
 
-    // After duel hold expires (t=34.0, 8s elapsed) -> returns to follow_leader
+    // After duel hold expires (t=52.0, 5.5s elapsed) -> returns to Trackside Sector Cam
     const afterDuel = director.evaluate(
-      makeInput({ nowSec: 34.0, raceClockSec: 29.0 }),
+      makeInput({ nowSec: 52.0, raceClockSec: 47.0, leaderSampleT: 0.56 }),
     );
-    expect(afterDuel.pov).toBe('follow_leader');
+    expect(afterDuel.pov).toBe('trackside');
+    expect(afterDuel.reason).toBe('sector_circuit_cam');
 
-    // Immediate cut attempt at t=36 (< 5.5s after returning to follow_leader) -> blocked by dwell guard
+    // Immediate second duel attempt at t=57 (< 26s duel cooldown) -> stays on Trackside Sector Cam
     const blockedSecondCut = director.evaluate(
-      makeInput({ nowSec: 36.0, raceClockSec: 31.0, leaderboard: duelLb }),
+      makeInput({ nowSec: 57.0, raceClockSec: 52.0, leaderSampleT: 0.68, leaderboard: duelLb }),
     );
-    expect(blockedSecondCut.pov).toBe('follow_leader');
-
-    // Once 5.5s dwell passes (t=40.0) -> cuts to Trackside
-    const secondDuelCut = director.evaluate(
-      makeInput({ nowSec: 40.0, raceClockSec: 35.0, leaderboard: duelLb }),
-    );
-    expect(secondDuelCut.pov).toBe('trackside');
-    expect(secondDuelCut.targetRacerCode).toBe('IDN');
+    expect(blockedSecondCut.pov).toBe('trackside');
   });
 
   it('preempts dwell time ONLY for INCIDENT_REPLAY, RED_FLAG, and steady FINISH_CAM', () => {
@@ -246,7 +263,7 @@ describe('Sprint 11 — AI Broadcast Camera Director', () => {
     expect(incidentDecision.replaySeekOffsetSec).toBe(-10);
     expect(incidentDecision.targetRacerCode).toBe('BRA');
 
-    // Final Lap mid-circuit -> Follow Leader, then approaching finish line -> immediately preempts to steady FINISH_CAM
+    // Final Lap mid-circuit -> Trackside Sector Cam, then approaching finish line -> immediately preempts to steady FINISH_CAM
     const finalLapMid = director.evaluate(
       makeInput({
         nowSec: 45,
@@ -256,7 +273,7 @@ describe('Sprint 11 — AI Broadcast Camera Director', () => {
         leaderSampleT: 0.5,
       }),
     );
-    expect(finalLapMid.pov).toBe('follow_leader');
+    expect(finalLapMid.pov).toBe('trackside');
     expect(finalLapMid.reason).toBe('final_lap_lock');
 
     const finalLapFinish = director.evaluate(
@@ -395,31 +412,39 @@ describe('Sprint 11 — AI Broadcast Camera Director', () => {
     expect(camMgr.mainCamera.quaternion.angleTo(camQuat1)).toBeCloseTo(0, 6);
   });
 
-  it('periodically inserts Grandstand and Drone cutaways while enforcing minimum dwell cooldown', () => {
+  it('periodically inserts Heli and Grandstand cutaways within <=15-20% budget while enforcing sector hold', () => {
     const director = createCameraDirector({
-      minCutCooldownSec: 5.5,
+      minCutCooldownSec: 4.2,
+      sectorHoldMinSec: 4.0,
       cutawayIntervalSec: 12.0,
-      cutawayHoldSec: 5.6,
+      cutawayHoldSec: 4.4,
+      minTracksideBroadcastShare: 0.8,
     });
 
-    // Establish race start -> follow_leader at t=15
-    expect(director.evaluate(makeInput({ nowSec: 15, raceClockSec: 10 })).pov).toBe('follow_leader');
-
-    // At t=28 (> 12s since race start & > 5.5s dwell) -> Grandstand cutaway
-    const grandstand = director.evaluate(makeInput({ nowSec: 28, raceClockSec: 23 }));
-    expect(grandstand.pov).toBe('spectator');
-    expect(grandstand.broadcastBadge).toBe('GRANDSTAND');
-
-    // At t=31 (< 5.5s dwell) -> still holds Grandstand
-    expect(director.evaluate(makeInput({ nowSec: 31, raceClockSec: 26 })).pov).toBe('spectator');
-
-    // At t=34 (> 5.6s cutawayHoldSec) -> returns to Follow Leader
-    expect(director.evaluate(makeInput({ nowSec: 34, raceClockSec: 29 })).pov).toBe('follow_leader');
-
-    // At t=41 (> 12s since last cutaway at 28 & > 5.5s dwell) -> Drone cutaway
-    const drone = director.evaluate(makeInput({ nowSec: 41, raceClockSec: 36 }));
+    // Establish race start -> Trackside Sector Cam at t=15 and accumulate >= 20s Trackside budget
+    expect(director.evaluate(makeInput({ nowSec: 15, raceClockSec: 10, leaderSampleT: 0.1 })).pov).toBe('trackside');
+    director.evaluate(makeInput({ nowSec: 20, raceClockSec: 15, leaderSampleT: 0.25 }));
+    director.evaluate(makeInput({ nowSec: 25, raceClockSec: 20, leaderSampleT: 0.45 }));
+    director.evaluate(makeInput({ nowSec: 30, raceClockSec: 25, leaderSampleT: 0.65 }));
+    director.evaluate(makeInput({ nowSec: 35, raceClockSec: 30, leaderSampleT: 0.82 }));
+    // At t=35: 20s Trackside -> 20 / (20 + 4.4) = 81.9% >= 80% AND 35 - 15 = 20 >= 12 -> Heli Cam triggers at t=35!
+    const drone = director.evaluate(makeInput({ nowSec: 35, raceClockSec: 30, leaderSampleT: 0.82 }));
     expect(drone.pov).toBe('drone');
     expect(drone.broadcastBadge).toBe('HELI CAM');
+
+    // At t=37 (< 4.4s cutawayHoldSec) -> still holds Heli Cam
+    expect(director.evaluate(makeInput({ nowSec: 37, raceClockSec: 32 })).pov).toBe('drone');
+
+    // At t=40 (> 4.4s cutawayHoldSec) -> returns to Trackside Sector Cam
+    expect(director.evaluate(makeInput({ nowSec: 40, raceClockSec: 35, leaderSampleT: 0.15 })).pov).toBe('trackside');
+
+    // Accumulate enough Trackside time so >= 80% budget allows Grandstand cutaway at t=60
+    director.evaluate(makeInput({ nowSec: 45, raceClockSec: 40, leaderSampleT: 0.3 }));
+    director.evaluate(makeInput({ nowSec: 50, raceClockSec: 45, leaderSampleT: 0.5 }));
+    director.evaluate(makeInput({ nowSec: 55, raceClockSec: 50, leaderSampleT: 0.62 }));
+    const grandstand = director.evaluate(makeInput({ nowSec: 60, raceClockSec: 55, leaderSampleT: 0.68 }));
+    expect(grandstand.pov).toBe('spectator');
+    expect(grandstand.broadcastBadge).toBe('GRANDSTAND');
   });
 
   it('triggers FINISH_CAM on Lap 10 even with 1 surviving active marble and a simultaneous DNF incident or replay', () => {
@@ -480,7 +505,7 @@ describe('Sprint 11 — AI Broadcast Camera Director', () => {
       }),
     );
     expect(collisionDecision.shouldTriggerReplay).toBe(false);
-    expect(collisionDecision.pov).toBe('follow_leader');
+    expect(collisionDecision.pov).toBe('trackside');
 
     // stuck_timeout DNF must NOT trigger Incident Replay either (only OOB DNF, Yellow Flag, Red Flag)
     const stuckDnfDecision = director.evaluate(
@@ -643,7 +668,7 @@ describe('Sprint 11 — AI Broadcast Camera Director', () => {
       }),
     );
     expect(lap10Blocked.shouldTriggerReplay).toBe(false);
-    expect(lap10Blocked.pov).toBe('follow_leader');
+    expect(lap10Blocked.pov).toBe('trackside');
     expect(lap10Blocked.reason).toBe('final_lap_lock');
   });
 
@@ -1064,5 +1089,256 @@ describe('Sprint 11 — AI Broadcast Camera Director', () => {
     } finally {
       ctrl.dispose();
     }
+  });
+
+  it('Sprint 27: maintains >= 80% Trackside Circuit Cam broadcast share over 180s racing simulation', () => {
+    for (const hasConstantDuel of [false, true]) {
+      const director = createCameraDirector();
+      director.evaluate(
+        makeInput({
+          nowSec: 0,
+          phase: 'GRID_READY',
+          raceClockSec: 0,
+          phaseClockSec: 0,
+          leaderCompletedLaps: 0,
+          leaderSampleT: 0.04,
+        }),
+      );
+
+      let totalSamples = 0;
+      let tracksideSamples = 0;
+      let nonTracksideSamples = 0;
+
+      const duelLb = [
+        makeEntry('IDN', 1, 0),
+        makeEntry('JPN', 2, 0.08),
+        makeEntry('BRA', 3, 1.2),
+        makeEntry('AUS', 4, 2.5),
+        makeEntry('GBR', 5, 3.8),
+      ];
+      const normalLb = [
+        makeEntry('IDN', 1, 0),
+        makeEntry('JPN', 2, 0.9),
+        makeEntry('BRA', 3, 2.1),
+        makeEntry('AUS', 4, 3.4),
+        makeEntry('GBR', 5, 4.9),
+      ];
+
+      for (let step = 0; step < 360; step += 1) {
+        const raceClockSec = step * 0.5;
+        const nowSec = 5 + raceClockSec;
+        const lapFloat = raceClockSec / 18;
+        const leaderCompletedLaps = Math.min(8, Math.floor(lapFloat));
+        const leaderSampleT = lapFloat - Math.floor(lapFloat);
+
+        const decision = director.evaluate(
+          makeInput({
+            nowSec,
+            phase: 'RACING_10_LAPS',
+            raceClockSec,
+            phaseClockSec: raceClockSec,
+            leaderCompletedLaps,
+            totalLaps: 10,
+            leaderSampleT,
+            sectorCount: 8,
+            leaderboard: hasConstantDuel ? duelLb : normalLb,
+          }),
+        );
+
+        totalSamples += 1;
+        if (decision.pov === 'trackside') {
+          tracksideSamples += 1;
+        } else {
+          nonTracksideSamples += 1;
+        }
+      }
+
+      const tracksideShare = tracksideSamples / totalSamples;
+      const nonTracksideShare = nonTracksideSamples / totalSamples;
+      expect(tracksideShare).toBeGreaterThanOrEqual(0.8);
+      expect(nonTracksideShare).toBeLessThanOrEqual(0.2);
+    }
+  });
+
+  it('Sprint 27: enforces 4-7s sector lock duration and smoothly cuts between Trackside sector cams', () => {
+    const director = createCameraDirector();
+    // Enter main race mid-lap 1 past start grid
+    let prevSector = -1;
+    let shotStartSec = 10;
+    const completedSectorDurations: number[] = [];
+
+    for (let step = 0; step < 120; step += 1) {
+      const nowSec = 10 + step * 0.5;
+      const raceClockSec = 10 + step * 0.5;
+      const leaderSampleT = ((step * 0.032) % 0.92);
+      const decision = director.evaluate(
+        makeInput({
+          nowSec,
+          phase: 'RACING_10_LAPS',
+          raceClockSec,
+          phaseClockSec: raceClockSec,
+          leaderCompletedLaps: 2,
+          totalLaps: 10,
+          leaderSampleT,
+          sectorCount: 8,
+        }),
+      );
+
+      if (decision.pov === 'trackside' && decision.reason === 'sector_circuit_cam') {
+        const secIdx = decision.sectorIndex ?? 0;
+        if (prevSector === -1) {
+          prevSector = secIdx;
+          shotStartSec = nowSec;
+        } else if (secIdx !== prevSector) {
+          completedSectorDurations.push(nowSec - shotStartSec);
+          prevSector = secIdx;
+          shotStartSec = nowSec;
+        }
+      } else if (prevSector !== -1) {
+        completedSectorDurations.push(nowSec - shotStartSec);
+        prevSector = -1;
+      }
+    }
+
+    expect(completedSectorDurations.length).toBeGreaterThanOrEqual(5);
+    for (const dur of completedSectorDurations) {
+      expect(dur).toBeGreaterThanOrEqual(4.0);
+      expect(dur).toBeLessThanOrEqual(7.0);
+    }
+  });
+
+  it('Sprint 27: CameraManager builds 6-10 diverse sector rigs with clean sector cuts and dynamic telephoto FOV zoom', () => {
+    const track = getTrackForRound(10);
+    const sampled = sampleTrackBlueprint(track);
+    const camMgr = createCameraManager({
+      blueprint: track,
+      sampled,
+      width: 1280,
+      height: 720,
+      enableAutoDirector: true,
+    });
+
+    const rigs = camMgr.getSectorRigs?.() ?? [];
+    expect(rigs.length).toBeGreaterThanOrEqual(6);
+    expect(rigs.length).toBeLessThanOrEqual(10);
+    const archetypes = new Set(rigs.map((r) => r.archetype));
+    expect(archetypes.size).toBeGreaterThanOrEqual(3);
+
+    const baseSnap: RaceTelemetrySnapshot = {
+      phase: 'RACING_10_LAPS',
+      flagStatus: 'GREEN',
+      raceClockSec: 20,
+      phaseClockSec: 20,
+      countdownSec: 0,
+      totalLaps: 10,
+      leaderCompletedLaps: 2,
+      loopLengthM: sampled.totalLength,
+      weatherState: {
+        weather: 'clear',
+        trackFriction: 0.018,
+        windAccelX: 0,
+        windAccelZ: 0,
+        gustIntensity: 0,
+        stormSeverity: 0,
+        extremeStormDurationSec: 0,
+        shouldTriggerRedFlag: false,
+      },
+      conveyorStopped: false,
+      startGateOpen: true,
+      qualifyingGrid: ['IDN', 'JPN'],
+      leaderboard: [makeEntry('IDN', 1, 0), makeEntry('JPN', 2, 0.85)],
+      fastestLapCode: 'IDN',
+      fastestLapMs: 14000,
+      emergencyMarble: {
+        active: false,
+        targetCode: null,
+        position: null,
+        quaternion: null,
+        respawnCount: 0,
+      },
+      redFlagReason: null,
+      activeStuckCodes: [],
+      result: null,
+      calculatedPoints: null,
+    };
+
+    const rig0 = rigs[0]!;
+    const farSample = samplePointAtT(sampled, rig0.entryT);
+    const nearSample = samplePointAtT(sampled, rig0.midT);
+
+    // Cut into Sector 0 while marble is at entry (farther)
+    const ctxEntry = camMgr.update({
+      dt: 0.05,
+      wallNowMs: 10_000,
+      snapshot: baseSnap,
+      transforms: [
+        {
+          code: 'IDN',
+          position: farSample.position,
+          quaternion: [0, 0, 0, 1],
+          velocity: [0, 0, 14],
+          sampleT: rig0.entryT,
+          status: 'racing',
+          isStuck: false,
+        },
+      ],
+    });
+    expect(ctxEntry.activePov).toBe('trackside');
+    expect(ctxEntry.activeSector.sectorIndex).toBe(0);
+    const entryCamPos = camMgr.mainCamera.position.clone();
+    expect(entryCamPos.x).toBeCloseTo(rig0.position[0], 2);
+    expect(entryCamPos.y).toBeCloseTo(rig0.position[1], 2);
+    expect(entryCamPos.z).toBeCloseTo(rig0.position[2], 2);
+
+    // Advance within same sector hold toward mid apex -> camera stays anchored on rig0 while FOV adjusts smoothly
+    const entryFov = camMgr.mainCamera.fov;
+    for (let k = 1; k <= 12; k += 1) {
+      camMgr.update({
+        dt: 0.1,
+        wallNowMs: 10_000 + k * 100,
+        snapshot: { ...baseSnap, raceClockSec: 20 + k * 0.1 },
+        transforms: [
+          {
+            code: 'IDN',
+            position: nearSample.position,
+            quaternion: [0, 0, 0, 1],
+            velocity: [0, 0, 16],
+            sampleT: rig0.midT,
+            status: 'racing',
+            isStuck: false,
+          },
+        ],
+      });
+    }
+    expect(camMgr.mainCamera.position.distanceTo(entryCamPos)).toBeLessThan(0.01);
+    expect(camMgr.mainCamera.fov).toBeGreaterThanOrEqual(rig0.minTelephotoFov);
+    expect(camMgr.mainCamera.fov).toBeLessThanOrEqual(rig0.maxTelephotoFov);
+    expect(entryFov).toBeGreaterThanOrEqual(rig0.minTelephotoFov);
+
+    // Advance > 4.2s and move leader to Sector 3 -> crisp broadcast cut to new sector rig
+    const rig3 = rigs[3]!;
+    const s3Sample = samplePointAtT(sampled, rig3.midT);
+    const ctxS3 = camMgr.update({
+      dt: 0.05,
+      wallNowMs: 15_000,
+      snapshot: { ...baseSnap, raceClockSec: 25 },
+      transforms: [
+        {
+          code: 'IDN',
+          position: s3Sample.position,
+          quaternion: [0, 0, 0, 1],
+          velocity: [0, 0, 15],
+          sampleT: rig3.midT,
+          status: 'racing',
+          isStuck: false,
+        },
+      ],
+    });
+    expect(ctxS3.activePov).toBe('trackside');
+    expect(ctxS3.activeSector.sectorIndex).toBe(3);
+    expect(ctxS3.activeSector.sectorRigId).toBe(rig3.id);
+    expect(camMgr.mainCamera.position.x).toBeCloseTo(rig3.position[0], 2);
+    expect(camMgr.mainCamera.position.y).toBeCloseTo(rig3.position[1], 2);
+    expect(camMgr.mainCamera.position.z).toBeCloseTo(rig3.position[2], 2);
   });
 });

@@ -42,7 +42,11 @@ import {
   type RaceTelemetrySnapshot,
 } from './raceController';
 import { resolveCircuitBiome } from './biomeCatalog';
-import { computeSideOnFinishCamPose } from './cameraSightlines';
+import {
+  buildSectorCameraRigs,
+  collectSightlineExclusionCorridors,
+  computeSideOnFinishCamPose,
+} from './cameraSightlines';
 import {
   createHighlightRecorder,
   type HighlightPlaybackState,
@@ -339,6 +343,13 @@ export async function createLiveRaceEngine(
     deferPhaseTransitions: true,
   });
 
+  const sectorCameraRigs = buildSectorCameraRigs(blueprint, controller.sampled);
+  const sightlineCorridors = collectSightlineExclusionCorridors(
+    blueprint,
+    controller.sampled,
+    sectorCameraRigs,
+  );
+
   const cameraManager = createCameraManager({
     blueprint,
     sampled: controller.sampled,
@@ -346,6 +357,7 @@ export async function createLiveRaceEngine(
     height: viewportHeight,
     autoReplayOnIncident: true,
     enableAutoDirector: true,
+    sectorRigs: sectorCameraRigs,
   });
 
   const theme = STADIUM_THEMES[blueprint.stadiumTheme];
@@ -354,7 +366,9 @@ export async function createLiveRaceEngine(
   scene.fog = fog;
 
   const circuitBiome = resolveCircuitBiome(blueprint);
-  const terrain = buildTrackTerrain(controller.sampled, blueprint, circuitBiome);
+  const terrain = buildTrackTerrain(controller.sampled, blueprint, circuitBiome, {
+    sightlineCorridors,
+  });
   const stadiumBackdrop = buildStadiumBackdrop(theme, controller.sampled.bounds, {
     includeFlatGround: false,
     includePerimeterStands: false,
@@ -366,6 +380,7 @@ export async function createLiveRaceEngine(
     terrainHeightAt: terrain.getHeightAt,
     waterLevelY: terrain.waterLevelY,
     sceneryDensityScale: activePerfProfile.sceneryDensityScale,
+    sightlineCorridors,
   });
   const trackVisuals = buildTrackVisuals(blueprint, controller.sampled, theme);
   const weatherVisuals = createWeatherVisuals(
@@ -383,6 +398,13 @@ export async function createLiveRaceEngine(
     trackVisuals.group,
     weatherVisuals.group,
   );
+  scene.updateMatrixWorld(true);
+  cameraManager.bakeSightlines?.([
+    terrain.group,
+    stadiumDecor.group,
+    stadiumBackdrop.group,
+    trackVisuals.group,
+  ]);
 
   // Start gate visual bar
   const gateTr = controller.getStartGateTransform();

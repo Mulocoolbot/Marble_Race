@@ -160,21 +160,31 @@ export const EMERGENCY_MARBLE_TUNING = Object.freeze({
 
 export const CAMERA_DIRECTOR_TUNING = Object.freeze({
   /** Strict minimum dwell time (milliseconds) for routine camera cuts to prevent jitter. */
-  minDwellMs: 5500,
+  minDwellMs: 4200,
   /** Minimum hold time (seconds) before routine broadcast cuts. */
-  minCutCooldownSec: 5.5,
-  /** Maximum hold duration (seconds) for onboard/trackside shots before returning to base. */
-  maxShotHoldSec: 8.0,
+  minCutCooldownSec: 4.2,
+  /** Minimum hold duration (seconds) for each Trackside sector circuit cam (4-7s TV lock). */
+  sectorHoldMinSec: 4.0,
+  /** Maximum hold duration (seconds) before rotating to next Trackside sector cam (4-7s TV lock). */
+  sectorHoldMaxSec: 7.0,
+  /** Default sector count target per circuit (6-10 permanent sector rigs). */
+  sectorCountDefault: 8,
+  /** Maximum hold duration (seconds) for non-base onboard/trackside shots. */
+  maxShotHoldSec: 7.0,
   /** Minimum hold duration (seconds) for tight top-5 duel coverage. */
-  duelHoldMinSec: 5.5,
+  duelHoldMinSec: 4.0,
   /** Maximum hold duration (seconds) for tight top-5 duel coverage. */
-  duelHoldMaxSec: 7.5,
-  /** Gap threshold (seconds) among top 5 active racers to trigger duel coverage. */
-  duelGapThresholdSec: 0.4,
-  /** Interval (seconds) between periodic grandstand/drone cutaways. */
-  cutawayIntervalSec: 14.0,
-  /** Hold duration (seconds) for grandstand/drone cutaway shots. */
-  cutawayHoldSec: 5.8,
+  duelHoldMaxSec: 5.2,
+  /** Cooldown (seconds) between brief 3rd-person overtake duel inserts to keep >=80% Trackside share. */
+  duelCooldownSec: 26.0,
+  /** Gap threshold (seconds) among top 5 active racers to trigger ultra-tight overtake duel coverage (<0.15s). */
+  duelGapThresholdSec: 0.15,
+  /** Interval (seconds) between periodic grandstand/heli cutaways to keep <=15-20% non-trackside share. */
+  cutawayIntervalSec: 34.0,
+  /** Hold duration (seconds) for grandstand/heli cutaway shots. */
+  cutawayHoldSec: 4.4,
+  /** Minimum Trackside Circuit Cam broadcast share target during live racing (80-85%). */
+  minTracksideBroadcastShare: 0.8,
   /** Duration (milliseconds) for Qualifying Launch Cam PiP on marbles #2..#22. */
   qualifyingLaunchPipDurationMs: 5000,
   /** Delay (milliseconds) after an incident before launching replay so viewers see live reaction. */
@@ -204,9 +214,9 @@ export const CAMERA_DIRECTOR_TUNING = Object.freeze({
   /** Winner confirmation hold duration (seconds) before returning to live cool-down camera. */
   photoFinishConfirmDurationSec: 2.0,
   /** Minimum dwell time (seconds) on a trackside camera mount before switching. */
-  tracksideMinDwellSec: 5.5,
+  tracksideMinDwellSec: 4.2,
   /** Minimum dwell time (seconds) on a grandstand spectator bay before switching. */
-  spectatorMinDwellSec: 5.5,
+  spectatorMinDwellSec: 4.2,
 } as const);
 
 export const VISUAL_FX_TUNING = Object.freeze({
@@ -348,6 +358,25 @@ export function validatePhysicsTuning(): {
   }
   if (!(CAMERA_DIRECTOR_TUNING.minCutCooldownSec > 0)) {
     issues.push('CAMERA_DIRECTOR_TUNING.minCutCooldownSec must be positive.');
+  }
+  if (
+    CAMERA_DIRECTOR_TUNING.sectorHoldMinSec < 4.0 ||
+    CAMERA_DIRECTOR_TUNING.sectorHoldMaxSec > 7.0 ||
+    !(CAMERA_DIRECTOR_TUNING.sectorHoldMinSec < CAMERA_DIRECTOR_TUNING.sectorHoldMaxSec)
+  ) {
+    issues.push('CAMERA_DIRECTOR_TUNING.sectorHoldMinSec/MaxSec must define a valid 4.0..7.0s window.');
+  }
+  if (
+    !(CAMERA_DIRECTOR_TUNING.duelGapThresholdSec > 0) ||
+    CAMERA_DIRECTOR_TUNING.duelGapThresholdSec > 0.15
+  ) {
+    issues.push('CAMERA_DIRECTOR_TUNING.duelGapThresholdSec must be within (0, 0.15] seconds.');
+  }
+  if (
+    CAMERA_DIRECTOR_TUNING.minTracksideBroadcastShare < 0.8 ||
+    CAMERA_DIRECTOR_TUNING.minTracksideBroadcastShare > 0.9
+  ) {
+    issues.push('CAMERA_DIRECTOR_TUNING.minTracksideBroadcastShare must be within 0.8..0.9.');
   }
   if (!(CAMERA_DIRECTOR_TUNING.duelHoldMinSec < CAMERA_DIRECTOR_TUNING.duelHoldMaxSec)) {
     issues.push('CAMERA_DIRECTOR_TUNING.duelHoldMinSec must be < duelHoldMaxSec.');

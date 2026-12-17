@@ -14,6 +14,7 @@ export type DirectorShotReason =
   | 'qualifying_follow'
   | 'race_start_grid'
   | 'lap1_pack'
+  | 'sector_circuit_cam'
   | 'tight_duel_onboard'
   | 'tight_duel_trackside'
   | 'incident_replay'
@@ -31,12 +32,17 @@ export type DirectorPipMode = 'none' | 'live_during_replay' | 'qualifying_launch
 export interface CameraDirectorConfig {
   readonly minDwellMs: number;
   readonly minCutCooldownSec: number;
+  readonly sectorHoldMinSec: number;
+  readonly sectorHoldMaxSec: number;
+  readonly sectorCount: number;
   readonly maxShotHoldSec: number;
   readonly duelHoldMinSec: number;
   readonly duelHoldMaxSec: number;
+  readonly duelCooldownSec: number;
   readonly duelGapThresholdSec: number;
   readonly cutawayIntervalSec: number;
   readonly cutawayHoldSec: number;
+  readonly minTracksideBroadcastShare: number;
   readonly qualifyingPipDurationSec: number;
   readonly incidentReplayDelaySec: number;
   readonly incidentReplayPreRollSec: number;
@@ -46,12 +52,17 @@ export interface CameraDirectorConfig {
 export const DEFAULT_CAMERA_DIRECTOR_CONFIG: CameraDirectorConfig = {
   minDwellMs: MIN_CAMERA_DWELL_MS,
   minCutCooldownSec: CAMERA_DIRECTOR_TUNING.minCutCooldownSec,
+  sectorHoldMinSec: CAMERA_DIRECTOR_TUNING.sectorHoldMinSec,
+  sectorHoldMaxSec: CAMERA_DIRECTOR_TUNING.sectorHoldMaxSec,
+  sectorCount: CAMERA_DIRECTOR_TUNING.sectorCountDefault,
   maxShotHoldSec: CAMERA_DIRECTOR_TUNING.maxShotHoldSec,
   duelHoldMinSec: CAMERA_DIRECTOR_TUNING.duelHoldMinSec,
   duelHoldMaxSec: CAMERA_DIRECTOR_TUNING.duelHoldMaxSec,
+  duelCooldownSec: CAMERA_DIRECTOR_TUNING.duelCooldownSec,
   duelGapThresholdSec: CAMERA_DIRECTOR_TUNING.duelGapThresholdSec,
   cutawayIntervalSec: CAMERA_DIRECTOR_TUNING.cutawayIntervalSec,
   cutawayHoldSec: CAMERA_DIRECTOR_TUNING.cutawayHoldSec,
+  minTracksideBroadcastShare: CAMERA_DIRECTOR_TUNING.minTracksideBroadcastShare,
   qualifyingPipDurationSec: QUALIFYING_PIP_DURATION_MS / 1000,
   incidentReplayDelaySec: CAMERA_DIRECTOR_TUNING.incidentReplayDelaySec,
   incidentReplayPreRollSec: CAMERA_DIRECTOR_TUNING.incidentReplayPreRollSec,
@@ -80,6 +91,8 @@ export interface CameraDirectorInput {
   readonly replayAvailable: boolean;
   readonly hasPendingIncident: boolean;
   readonly activeIncident: ActiveIncidentInfo | null;
+  readonly sectorCount?: number;
+  readonly activeSectorIndex?: number;
   readonly qualifyingActiveRunnerCodes?: readonly CountryCode[];
   readonly qualifyingLatestLaunchCode?: CountryCode | null;
   readonly qualifyingLaunchIndex?: number;
@@ -93,6 +106,8 @@ export interface CameraDirectorDecision {
   readonly reason: DirectorShotReason;
   readonly shouldTriggerReplay: boolean;
   readonly incident: ActiveIncidentInfo | null;
+  readonly sectorIndex?: number;
+  readonly isBroadcastCut?: boolean;
   readonly pipActive?: boolean;
   readonly pipMode?: DirectorPipMode;
   readonly pipTargetRacerCode?: CountryCode | null;
@@ -175,11 +190,12 @@ export function createCameraDirector(
   let currentPov: CameraPovMode = 'drone';
   let currentReason: DirectorShotReason = 'track_intro_flyover';
   let currentTargetCode: CountryCode | null = null;
+  let currentSectorIndex = 0;
   let shotStartedAtSec = 0;
   let lastPhase: RacePhase | null = null;
   let lastCutawayAtSec = -999;
-  let nextCutawayMode: 'spectator' | 'drone' = 'spectator';
-  let nextDuelMode: 'racer_3rd_person' | 'trackside' = 'racer_3rd_person';
+  let lastDuelEndSec = -999;
+  let nextCutawayMode: 'spectator' | 'drone' = 'drone';
   let incidentCooldownUntilSec = -999;
   let wasReplayActive = false;
   let finishCamLocked = false;
@@ -187,6 +203,15 @@ export function createCameraDirector(
   let qualifyingPipTargetCode: CountryCode | null = null;
   let qualifyingPipExpiresAtSec = -999;
   let queuedIncident: { readonly incident: ActiveIncidentInfo; readonly queuedAtNowSec: number } | null = null;
+  let racingTotalSec = 0;
+  let racingTracksideSec = 0;
+  let lastEvalNowSec: number | null = null;
+
+  const canAffordNonTracksideShot = (projectedHoldSec: number): boolean => {
+    if (racingTotalSec < 8.0) return false;
+    const projectedTotal = racingTotalSec + projectedHoldSec;
+    return racingTracksideSec / projectedTotal >= config.minTracksideBroadcastShare;
+  };
 
   const commitShot = (
     nowSec: number,
@@ -197,17 +222,23 @@ export function createCameraDirector(
     incident: ActiveIncidentInfo | null = null,
     extras: Partial<CameraDirectorDecision> = {},
   ): CameraDirectorDecision => {
+    const nextSectorIdx = extras.sectorIndex ?? currentSectorIndex;
+    const sectorChanged =
+      pov === 'trackside' &&
+      (reason === 'sector_circuit_cam' || reason === 'final_lap_lock') &&
+      nextSectorIdx !== currentSectorIndex;
     const shotChanged =
       pov !== currentPov ||
       reason !== currentReason ||
+      sectorChanged ||
       shouldTriggerReplay ||
-      ((pov === 'racer_3rd_person' || pov === 'trackside') &&
-        targetRacerCode !== currentTargetCode);
+      (pov === 'racer_3rd_person' && targetRacerCode !== currentTargetCode);
     if (shotChanged) {
       currentPov = pov;
       currentReason = reason;
       shotStartedAtSec = nowSec;
     }
+    currentSectorIndex = nextSectorIdx;
     currentTargetCode = targetRacerCode;
     return {
       pov: currentPov,
@@ -216,6 +247,8 @@ export function createCameraDirector(
       reason: currentReason,
       shouldTriggerReplay,
       incident,
+      sectorIndex: currentSectorIndex,
+      isBroadcastCut: shotChanged,
       pipActive: extras.pipActive ?? false,
       pipMode: extras.pipMode ?? 'none',
       pipTargetRacerCode: extras.pipTargetRacerCode ?? null,
@@ -226,21 +259,29 @@ export function createCameraDirector(
     };
   };
 
-  const holdCurrentShot = (extras: Partial<CameraDirectorDecision> = {}): CameraDirectorDecision => ({
-    pov: currentPov,
-    broadcastBadge: getBroadcastPovBadge(currentPov, currentPov === 'incident_replay'),
-    targetRacerCode: currentTargetCode,
-    reason: currentReason,
-    shouldTriggerReplay: false,
-    incident: null,
-    pipActive: extras.pipActive ?? false,
-    pipMode: extras.pipMode ?? 'none',
-    pipTargetRacerCode: extras.pipTargetRacerCode ?? null,
-    pipRemainingMs: extras.pipRemainingMs ?? 0,
-    isReplayPendingDelay: extras.isReplayPendingDelay ?? false,
-    replayDelayRemainingMs: extras.replayDelayRemainingMs ?? 0,
-    replaySeekOffsetSec: extras.replaySeekOffsetSec,
-  });
+  const holdCurrentShot = (
+    targetRacerCode: CountryCode | null = currentTargetCode,
+    extras: Partial<CameraDirectorDecision> = {},
+  ): CameraDirectorDecision => {
+    currentTargetCode = targetRacerCode;
+    return {
+      pov: currentPov,
+      broadcastBadge: getBroadcastPovBadge(currentPov, currentPov === 'incident_replay'),
+      targetRacerCode: currentTargetCode,
+      reason: currentReason,
+      shouldTriggerReplay: false,
+      incident: null,
+      sectorIndex: currentSectorIndex,
+      isBroadcastCut: false,
+      pipActive: extras.pipActive ?? false,
+      pipMode: extras.pipMode ?? 'none',
+      pipTargetRacerCode: extras.pipTargetRacerCode ?? null,
+      pipRemainingMs: extras.pipRemainingMs ?? 0,
+      isReplayPendingDelay: extras.isReplayPendingDelay ?? false,
+      replayDelayRemainingMs: extras.replayDelayRemainingMs ?? 0,
+      replaySeekOffsetSec: extras.replaySeekOffsetSec,
+    };
+  };
 
   const evaluateDelayedIncident = (
     input: CameraDirectorInput,
@@ -315,11 +356,12 @@ export function createCameraDirector(
       currentPov = 'drone';
       currentReason = 'track_intro_flyover';
       currentTargetCode = null;
+      currentSectorIndex = 0;
       shotStartedAtSec = 0;
       lastPhase = null;
       lastCutawayAtSec = -999;
-      nextCutawayMode = 'spectator';
-      nextDuelMode = 'racer_3rd_person';
+      lastDuelEndSec = -999;
+      nextCutawayMode = 'drone';
       incidentCooldownUntilSec = -999;
       wasReplayActive = false;
       finishCamLocked = false;
@@ -327,6 +369,9 @@ export function createCameraDirector(
       qualifyingPipTargetCode = null;
       qualifyingPipExpiresAtSec = -999;
       queuedIncident = null;
+      racingTotalSec = 0;
+      racingTracksideSec = 0;
+      lastEvalNowSec = null;
     },
 
     evaluate(input) {
@@ -337,6 +382,18 @@ export function createCameraDirector(
         input.leaderboard[0]?.code ??
         null;
 
+      if (lastEvalNowSec !== null && nowSec > lastEvalNowSec && phase === 'RACING_10_LAPS' && !input.isReplayActive) {
+        const dt = Math.min(30.0, nowSec - lastEvalNowSec);
+        racingTotalSec += dt;
+        if (currentPov === 'trackside') {
+          racingTracksideSec += dt;
+        }
+      }
+      if (phase === 'RACING_10_LAPS' && lastCutawayAtSec < -900) {
+        lastCutawayAtSec = nowSec;
+      }
+      lastEvalNowSec = nowSec;
+
       if (phaseChanged) {
         shotStartedAtSec = nowSec;
         if (lastPhase === 'QUALIFYING_SPRINT') {
@@ -346,6 +403,10 @@ export function createCameraDirector(
         }
         if (phase === 'RACING_10_LAPS') {
           lastCutawayAtSec = nowSec;
+          lastDuelEndSec = -999;
+          currentSectorIndex = 0;
+          racingTotalSec = 0;
+          racingTracksideSec = 0;
           finishCamLocked = false;
           queuedIncident = null;
         } else if (phase !== 'FINISHED' && phase !== 'RED_FLAGGED') {
@@ -362,6 +423,13 @@ export function createCameraDirector(
         queuedIncident = null;
         return commitShot(nowSec, 'drone', 'track_intro_flyover', null);
       }
+
+      const sectorCount = Math.max(1, input.sectorCount ?? config.sectorCount);
+      const clampedT = Math.max(0, Math.min(0.9999, input.leaderSampleT));
+      const desiredSector =
+        input.activeSectorIndex !== undefined
+          ? Math.max(0, Math.min(sectorCount - 1, input.activeSectorIndex))
+          : Math.min(sectorCount - 1, Math.floor(clampedT * sectorCount));
 
       const isFinalLap =
         input.totalLaps > 1
@@ -438,7 +506,9 @@ export function createCameraDirector(
         queuedIncident = null;
         if (wasReplayActive || input.isReplayActive) {
           wasReplayActive = false;
-          return commitShot(nowSec, 'follow_leader', 'final_lap_lock', leaderCode);
+          return commitShot(nowSec, 'trackside', 'final_lap_lock', leaderCode, false, null, {
+            sectorIndex: desiredSector,
+          });
         }
       }
 
@@ -469,7 +539,9 @@ export function createCameraDirector(
           nowSec + config.incidentReplayCooldownSec,
         );
         if (!isFinalLap && phase === 'RACING_10_LAPS') {
-          return commitShot(nowSec, 'follow_leader', 'follow_leader_base', leaderCode);
+          return commitShot(nowSec, 'trackside', 'sector_circuit_cam', leaderCode, false, null, {
+            sectorIndex: desiredSector,
+          });
         }
       }
 
@@ -487,7 +559,7 @@ export function createCameraDirector(
         }
       }
 
-      // 4. Finished Celebration (keep Finish Cam steady for front pack crossing, then Drone)
+      // 4. Finished Celebration (keep Finish Cam steady for front pack crossing, then Trackside -> Drone)
       if (phase === 'FINISHED') {
         if (finishCamLocked && input.phaseClockSec < 4.5) {
           return commitShot(nowSec, 'finish_cam', 'finish_cam_lock', leaderCode);
@@ -500,7 +572,9 @@ export function createCameraDirector(
 
       // 5. Starting Grid Countdown -> Start Grid Trackside
       if (phase === 'GRID_READY') {
-        return commitShot(nowSec, 'trackside', 'qualifying_grid', leaderCode);
+        return commitShot(nowSec, 'trackside', 'qualifying_grid', leaderCode, false, null, {
+          sectorIndex: 0,
+        });
       }
 
       // 6. Staggered Sector-2 Qualifying -> Steady Follow Cam on lead runner + 5s Launch PiP on marbles #2..#N
@@ -564,59 +638,110 @@ export function createCameraDirector(
         });
       }
 
-      // 7. Main Race — Final Lap steady lock & normal dwell-protected switches
+      // 7. Main Race — Final Lap Trackside Sector Lock into FINISH_CAM
       const shotElapsed = Math.max(0, nowSec - shotStartedAtSec);
 
       if (isFinalLap) {
-        if (
-          currentPov !== 'follow_leader' &&
-          !phaseChanged &&
-          shotElapsed < effectiveMinDwellSec
-        ) {
-          return holdCurrentShot(pendingDelayExtras);
+        if (currentPov === 'trackside' && currentReason === 'final_lap_lock') {
+          if (shotElapsed >= config.sectorHoldMinSec && desiredSector !== currentSectorIndex) {
+            return commitShot(nowSec, 'trackside', 'final_lap_lock', leaderCode, false, null, {
+              ...pendingDelayExtras,
+              sectorIndex: desiredSector,
+            });
+          }
+          if (shotElapsed >= config.sectorHoldMaxSec) {
+            return commitShot(nowSec, 'trackside', 'final_lap_lock', leaderCode, false, null, {
+              ...pendingDelayExtras,
+              sectorIndex: (currentSectorIndex + 1) % sectorCount,
+            });
+          }
+          return holdCurrentShot(leaderCode, pendingDelayExtras);
         }
-        return commitShot(nowSec, 'follow_leader', 'final_lap_lock', leaderCode, false, null, pendingDelayExtras);
+        if (currentPov !== 'trackside' && !phaseChanged && shotElapsed < effectiveMinDwellSec) {
+          return holdCurrentShot(currentTargetCode, pendingDelayExtras);
+        }
+        return commitShot(nowSec, 'trackside', 'final_lap_lock', leaderCode, false, null, {
+          ...pendingDelayExtras,
+          sectorIndex: desiredSector,
+        });
       }
 
-      // 8. Main Race — Start & Early Lap 1 (enforce strict dwell time before leaving start grid)
-      if (input.leaderCompletedLaps === 0 && input.raceClockSec < 9.5) {
+      // 8. Main Race — Start Grid Trackside -> brief Lap 1 launch chase -> Trackside Sector Cams
+      if (input.leaderCompletedLaps === 0 && input.raceClockSec < 8.5) {
         if (input.raceClockSec < 4.5) {
-          return commitShot(nowSec, 'trackside', 'race_start_grid', leaderCode, false, null, pendingDelayExtras);
+          return commitShot(nowSec, 'trackside', 'race_start_grid', leaderCode, false, null, {
+            ...pendingDelayExtras,
+            sectorIndex: 0,
+          });
         }
         if (
           currentReason === 'race_start_grid' &&
           !phaseChanged &&
           shotElapsed < effectiveMinDwellSec
         ) {
-          return holdCurrentShot(pendingDelayExtras);
+          return holdCurrentShot(leaderCode, pendingDelayExtras);
         }
-        return commitShot(nowSec, 'follow_leader', 'lap1_pack', leaderCode, false, null, pendingDelayExtras);
-      }
-
-      // 9. Main Race — Strict Minimum Dwell Time Guard (MIN_CAMERA_DWELL_MS = 5500ms)
-      if (shotElapsed < effectiveMinDwellSec && !phaseChanged) {
-        return holdCurrentShot(pendingDelayExtras);
+        if (currentReason === 'race_start_grid' || currentReason === 'lap1_pack') {
+          return commitShot(nowSec, 'follow_leader', 'lap1_pack', leaderCode, false, null, pendingDelayExtras);
+        }
       }
 
       const tightDuel = findTop5TightDuel(input.leaderboard, config.duelGapThresholdSec);
       const inDuelShot =
         currentReason === 'tight_duel_onboard' || currentReason === 'tight_duel_trackside';
 
+      // 9a. Hold brief 3rd-person overtake duel shot (< 0.15s) then return to Trackside Sector Cam
       if (inDuelShot) {
         const shouldHoldDuel =
           shotElapsed < config.duelHoldMinSec ||
           (tightDuel !== null && shotElapsed < config.duelHoldMaxSec);
         if (shouldHoldDuel) {
-          return holdCurrentShot(pendingDelayExtras);
+          return holdCurrentShot(currentTargetCode, pendingDelayExtras);
         }
-        return commitShot(nowSec, 'follow_leader', 'follow_leader_base', leaderCode, false, null, pendingDelayExtras);
+        lastDuelEndSec = nowSec;
+        return commitShot(nowSec, 'trackside', 'sector_circuit_cam', leaderCode, false, null, {
+          ...pendingDelayExtras,
+          sectorIndex: desiredSector,
+        });
       }
 
-      // Trigger Tight Top-5 Duel Cut (gap < 0.4s)
-      if (tightDuel) {
-        const chosenMode = nextDuelMode;
-        nextDuelMode = chosenMode === 'racer_3rd_person' ? 'trackside' : 'racer_3rd_person';
-        if (chosenMode === 'racer_3rd_person') {
+      // 9b. Hold brief Heli / Grandstand cutaway then return to Trackside Sector Cam
+      if (
+        (currentPov === 'spectator' || currentPov === 'drone') &&
+        (currentReason === 'grandstand_cutaway' || currentReason === 'drone_cutaway')
+      ) {
+        if (shotElapsed < config.cutawayHoldSec && !phaseChanged) {
+          return holdCurrentShot(leaderCode, pendingDelayExtras);
+        }
+        return commitShot(nowSec, 'trackside', 'sector_circuit_cam', leaderCode, false, null, {
+          ...pendingDelayExtras,
+          sectorIndex: desiredSector,
+        });
+      }
+
+      // 9c. Exit brief Lap 1 chase once dwell passes
+      if (currentPov === 'follow_leader') {
+        if (shotElapsed < effectiveMinDwellSec && !phaseChanged) {
+          return holdCurrentShot(leaderCode, pendingDelayExtras);
+        }
+        return commitShot(nowSec, 'trackside', 'sector_circuit_cam', leaderCode, false, null, {
+          ...pendingDelayExtras,
+          sectorIndex: desiredSector,
+        });
+      }
+
+      // 10. Base F1/MotoGP Per-Sector Trackside Circuit Cam (80-85% of race, 4-7s lock per sector)
+      if (currentPov === 'trackside' && currentReason === 'sector_circuit_cam') {
+        if (shotElapsed < config.sectorHoldMinSec && !phaseChanged) {
+          return holdCurrentShot(leaderCode, pendingDelayExtras);
+        }
+
+        // Brief 3rd-person chase ONLY for ultra-tight Top-5 overtake battles (< 0.15s) within <=15-20% budget
+        if (
+          tightDuel &&
+          nowSec - lastDuelEndSec >= config.duelCooldownSec &&
+          canAffordNonTracksideShot(config.duelHoldMaxSec)
+        ) {
           return commitShot(
             nowSec,
             'racer_3rd_person',
@@ -627,50 +752,53 @@ export function createCameraDirector(
             pendingDelayExtras,
           );
         }
-        return commitShot(
-          nowSec,
-          'trackside',
-          'tight_duel_trackside',
-          tightDuel.aheadCode,
-          false,
-          null,
-          pendingDelayExtras,
-        );
+
+        // Periodic Heli / Grandstand cutaway within <=15-20% budget
+        if (
+          nowSec - lastCutawayAtSec >= config.cutawayIntervalSec &&
+          canAffordNonTracksideShot(config.cutawayHoldSec)
+        ) {
+          const cutaway = nextCutawayMode;
+          nextCutawayMode = cutaway === 'drone' ? 'spectator' : 'drone';
+          lastCutawayAtSec = nowSec;
+          return commitShot(
+            nowSec,
+            cutaway,
+            cutaway === 'spectator' ? 'grandstand_cutaway' : 'drone_cutaway',
+            leaderCode,
+            false,
+            null,
+            pendingDelayExtras,
+          );
+        }
+
+        // Clean broadcast cut when leader enters next sector zone OR sector hold reaches 7s cap
+        if (desiredSector !== currentSectorIndex) {
+          return commitShot(nowSec, 'trackside', 'sector_circuit_cam', leaderCode, false, null, {
+            ...pendingDelayExtras,
+            sectorIndex: desiredSector,
+          });
+        }
+        if (shotElapsed >= config.sectorHoldMaxSec) {
+          const nextIdx = (currentSectorIndex + 1) % sectorCount;
+          return commitShot(nowSec, 'trackside', 'sector_circuit_cam', leaderCode, false, null, {
+            ...pendingDelayExtras,
+            sectorIndex: nextIdx,
+          });
+        }
+
+        return holdCurrentShot(leaderCode, pendingDelayExtras);
       }
 
-      // Return from Grandstand / Drone cutaway back to Follow Leader
-      if (
-        (currentPov === 'spectator' || currentPov === 'drone') &&
-        shotElapsed >= config.cutawayHoldSec
-      ) {
-        return commitShot(nowSec, 'follow_leader', 'follow_leader_base', leaderCode, false, null, pendingDelayExtras);
+      // Transition from race_start_grid or initial state into Sector Circuit Cam
+      if (shotElapsed < effectiveMinDwellSec && !phaseChanged && currentReason === 'race_start_grid') {
+        return holdCurrentShot(leaderCode, pendingDelayExtras);
       }
 
-      // Periodic Grandstand & Drone cutaways
-      if (nowSec - lastCutawayAtSec >= config.cutawayIntervalSec) {
-        const cutaway = nextCutawayMode;
-        nextCutawayMode = cutaway === 'spectator' ? 'drone' : 'spectator';
-        lastCutawayAtSec = nowSec;
-        return commitShot(
-          nowSec,
-          cutaway,
-          cutaway === 'spectator' ? 'grandstand_cutaway' : 'drone_cutaway',
-          leaderCode,
-          false,
-          null,
-          pendingDelayExtras,
-        );
-      }
-
-      // Return stale trackside/onboard to base Follow Leader
-      if (
-        (currentPov === 'trackside' || currentPov === 'racer_3rd_person') &&
-        shotElapsed >= config.maxShotHoldSec
-      ) {
-        return commitShot(nowSec, 'follow_leader', 'follow_leader_base', leaderCode, false, null, pendingDelayExtras);
-      }
-
-      return commitShot(nowSec, 'follow_leader', 'follow_leader_base', leaderCode, false, null, pendingDelayExtras);
+      return commitShot(nowSec, 'trackside', 'sector_circuit_cam', leaderCode, false, null, {
+        ...pendingDelayExtras,
+        sectorIndex: desiredSector,
+      });
     },
   };
 }
