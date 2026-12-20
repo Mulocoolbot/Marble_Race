@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, ArrowRight, Crown, Flag } from 'lucide-react';
-import type { CommentatorState } from '../../audio/commentatorEngine';
+import {
+  DEFAULT_TRANSITION_MAX_WAIT_MS,
+  DEFAULT_TRANSITION_MIN_BUFFER_MS,
+  getGlobalCommentatorController,
+  type CommentatorState,
+} from '../../audio/commentatorEngine';
 import type { QualifyingEntrySnapshot } from '../../racing3d/raceController';
 import type { TrackBlueprint } from '../../racing3d/trackTypes';
 import type { CountryCode } from '../../types/tournament';
@@ -40,9 +45,19 @@ export function StartingGridLineupView({
 }: StartingGridLineupViewProps) {
   const slots = useMemo(() => resolveGridSlots(entries, racerRoster), [entries, racerRoster]);
   const poleSlot = slots[0] ?? null;
+  const [globalCommentary, setGlobalCommentary] = useState<CommentatorState>(() =>
+    getGlobalCommentatorController().getState(),
+  );
   const [remainingSec, setRemainingSec] = useState<number>(() =>
     autoAdvanceMs && autoAdvanceMs > 0 ? Math.ceil(autoAdvanceMs / 1000) : 0,
   );
+
+  useEffect(() => {
+    if (commentary !== null) return undefined;
+    return getGlobalCommentatorController().subscribe(setGlobalCommentary);
+  }, [commentary]);
+
+  const activeCommentary = commentary ?? (globalCommentary.currentLine ? globalCommentary : null);
 
   useEffect(() => {
     if (!autoAdvanceMs || autoAdvanceMs <= 0 || isLoading || errorMessage || slots.length === 0) {
@@ -54,7 +69,12 @@ export function StartingGridLineupView({
       setRemainingSec(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
     }, 250);
     const done = window.setTimeout(() => {
-      const guard = onBeforeAutoAdvance ? onBeforeAutoAdvance() : Promise.resolve();
+      const guard = onBeforeAutoAdvance
+        ? onBeforeAutoAdvance()
+        : getGlobalCommentatorController().waitForCurrentUtteranceToFinish({
+            minBufferMs: DEFAULT_TRANSITION_MIN_BUFFER_MS,
+            maxWaitMs: DEFAULT_TRANSITION_MAX_WAIT_MS,
+          });
       void guard
         .catch(() => undefined)
         .then(() => {
@@ -214,9 +234,9 @@ export function StartingGridLineupView({
           </>
         )}
 
-        {commentary && (
+        {activeCommentary && (
           <div className="mt-auto pt-2">
-            <LiveSubtitleBar commentary={commentary} activePov="trackside" muted={muted} />
+            <LiveSubtitleBar commentary={activeCommentary} activePov="trackside" muted={muted} />
           </div>
         )}
       </div>

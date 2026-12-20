@@ -19,6 +19,36 @@ export const TEMPLATE_HISTORY_RING_SIZE = 15;
 export const STALE_EVENT_TTL_MS = 2_500;
 export const MIN_PACING_GAP_MS = 2_000;
 export const MAX_PACING_GAP_MS = 5_000;
+export const DEFAULT_TRANSITION_MIN_BUFFER_MS = 1_500;
+export const DEFAULT_TRANSITION_MAX_WAIT_MS = 8_000;
+
+export type CommentatorUserAbortReason =
+  | 'quit_to_menu'
+  | 'mute_audio'
+  | 'reset_match'
+  | 'page_unload';
+
+export interface WaitForUtteranceOptions {
+  readonly minBufferMs?: number;
+  readonly maxWaitMs?: number;
+}
+
+export interface CommentatorPlaybackMetrics {
+  readonly completedUtterances: number;
+  readonly midUtteranceAborts: number;
+  readonly userAborts: number;
+  readonly staleEvictions: number;
+  readonly isSpeaking: boolean;
+}
+
+interface CommentatorMetricsWindow {
+  __MGP_COMMENTATOR_METRICS__?: CommentatorPlaybackMetrics;
+}
+
+export function publishCommentatorMetricsToWindow(metrics: CommentatorPlaybackMetrics): void {
+  if (typeof window === 'undefined') return;
+  (window as unknown as CommentatorMetricsWindow).__MGP_COMMENTATOR_METRICS__ = metrics;
+}
 
 export type CommentaryPriority = 1 | 2 | 3;
 
@@ -247,12 +277,35 @@ export interface CommentatorEngine {
   setLocalAiEnabled(enabled: boolean): void;
   setMuted(muted: boolean): void;
   setPaused(paused: boolean): void;
+  abortForUserAction(reason: CommentatorUserAbortReason): void;
+  waitForCurrentUtteranceToFinish(options?: WaitForUtteranceOptions): Promise<void>;
   waitForCurrentSpeechToFinish(maxWaitMs?: number): Promise<void>;
   waitForSpeechFinishWithBuffer(minPauseMs?: number, maxWaitMs?: number): Promise<void>;
+  getMetrics(): CommentatorPlaybackMetrics;
   getRecentTemplateIds(): readonly string[];
   getUsedTemplateIds(): readonly string[];
   getState(): CommentatorState;
   dispose(): void;
+}
+
+export interface CommentatorSessionConfig {
+  readonly trackName: string;
+  readonly hostLocation: string;
+  readonly biomeLabel?: string;
+  readonly racerRoster?: Readonly<Record<CountryCode, string>>;
+  readonly seasonStatsByCode?: Readonly<Record<CountryCode, RacerSeasonStats>>;
+  readonly existingTrackRecordMs?: number | null;
+  readonly llmEngine?: LlmCommentatorEngine | null;
+  readonly localAiEnabled?: boolean;
+  readonly speechSink?: CommentatorSpeechSink;
+  readonly getVolume?: () => number;
+  readonly onSpeakingChange?: (speaking: boolean) => void;
+}
+
+export interface GlobalCommentatorController extends CommentatorEngine {
+  configureSession(config: CommentatorSessionConfig): void;
+  detachSession(): void;
+  subscribe(listener: (state: CommentatorState) => void): () => void;
 }
 
 interface QueuedCommentaryItem {
@@ -302,7 +355,7 @@ const KIND_COOLDOWN_MS: Readonly<Record<CommentaryEventKind, number>> = {
 };
 
 const RACER_P3_COOLDOWN_MS = 3000;
-const SUBTITLE_HOLD_AFTER_SPEECH_MS = 1500;
+const SUBTITLE_HOLD_AFTER_SPEECH_MS = 2500;
 
 export function resolveEmotionProsody(emotion: CommentaryEmotion): EmotionProsodyProfile {
   return EMOTION_PROSODY_PROFILES[emotion];
@@ -525,7 +578,6 @@ export function createBrowserSpeechSink(): CommentatorSpeechSink {
       }
 
       try {
-        synth.cancel();
         const utterance = new SpeechSynthesisUtterance(text);
         utterance.lang = 'en-US';
         utterance.rate = Math.max(0.85, Math.min(1.25, speed));
@@ -694,8 +746,16 @@ export function buildTrackRecordCommentaryLines(
 
 export function createCommentatorEngine(options: CommentatorEngineOptions): CommentatorEngine {
   const nowFn = options.now ?? (() => Date.now());
-  const speechSink = options.speechSink ?? createBrowserSpeechSink();
-  const getVolume = options.getVolume ?? (() => 1.0);
+  let sessionTrackName = options.trackName;
+  let sessionHostLocation = options.hostLocation;
+  let sessionBiomeLabel = options.biomeLabel;
+  let sessionRacerRoster = options.racerRoster;
+  let sessionSeasonStatsByCode = options.seasonStatsByCode;
+  let sessionLlmEngine: LlmCommentatorEngine | null = options.llmEngine ?? null;
+  let speechSink: CommentatorSpeechSink = options.speechSink ?? createBrowserSpeechSink();
+  let getVolume: () => number = options.getVolume ?? (() => 1.0);
+  let onSpeakingChangeCb: ((speaking: boolean) => void) | undefined = options.onSpeakingChange;
+  const externalListeners = new Set<(state: CommentatorState) => void>();
 
   let ttsEnabled = true;
   let localAiEnabled = options.localAiEnabled ?? true;
@@ -703,6 +763,12 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
   let paused = false;
   let disposed = false;
   let lineCounter = 0;
+
+  // Metrics for zero cut-off verification
+  let completedUtterances = 0;
+  let midUtteranceAborts = 0;
+  let userAborts = 0;
+  let staleEvictions = 0;
 
   const queue: QueuedCommentaryItem[] = [];
   const lastKindAtMs = new Map<CommentaryEventKind, number>();
@@ -716,7 +782,6 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
   const bufferWaiters = new Set<() => void>();
 
   let currentLine: CommentaryLine | null = null;
-  let activeSpeakingLine: CommentaryLine | null = null;
   let isSpeaking = false;
   let activeSpeechToken = 0;
   let activeSpeechWatchdog: ReturnType<typeof setTimeout> | null = null;
@@ -746,15 +811,27 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
   let prevQualPoleCode: CountryCode | null = null;
   const initialGridRankByCode = new Map<CountryCode, number>();
 
+  const buildMetrics = (): CommentatorPlaybackMetrics => ({
+    completedUtterances,
+    midUtteranceAborts,
+    userAborts,
+    staleEvictions,
+    isSpeaking,
+  });
+
+  const syncMetricsWindow = (): void => {
+    publishCommentatorMetricsToWindow(buildMetrics());
+  };
+
   const resolveRacerLabel = (code: CountryCode | null | undefined): string => {
     if (!code) return 'the field';
-    const racerName = options.racerRoster?.[code];
+    const racerName = sessionRacerRoster?.[code];
     const countryName = COUNTRY_BY_CODE[code]?.name ?? code;
     return racerName ? `${racerName} (${code})` : `${countryName} (${code})`;
   };
 
   const resolveContendersHighlight = (snapshot: RaceTelemetrySnapshot): string => {
-    const statsMap = options.seasonStatsByCode;
+    const statsMap = sessionSeasonStatsByCode;
     const candidates =
       snapshot.leaderboard.length > 0
         ? snapshot.leaderboard.map((e) => e.code)
@@ -789,9 +866,9 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     return 'Every marble is hunting clean air ahead of the 1-lap qualifying sprint.';
   };
 
-  const emitState = (): void => {
+  const buildState = (): CommentatorState => {
     const activeSpeaker = currentLine ? COMMENTATOR_PERSONAS[currentLine.speaker] : null;
-    options.onStateChange?.({
+    return {
       currentLine,
       activeSpeaker,
       isSpeaking,
@@ -800,7 +877,19 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
       voiceFallbackReason: speechSink.getVoiceFallbackReason?.() ?? null,
       ttsBackend:
         speechSink.getBackend?.() ?? (speechSink.isSupported() ? 'speech_synthesis' : 'none'),
-    });
+    };
+  };
+
+  let onDrainScheduleChange: (() => void) | undefined;
+
+  const emitState = (): void => {
+    syncMetricsWindow();
+    const state = buildState();
+    options.onStateChange?.(state);
+    for (const listener of externalListeners) {
+      listener(state);
+    }
+    onDrainScheduleChange?.();
   };
 
   const notifySpeechIdleWaiters = (): void => {
@@ -831,7 +920,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
   const setSpeakingFlag = (speaking: boolean): void => {
     if (isSpeaking === speaking) return;
     isSpeaking = speaking;
-    options.onSpeakingChange?.(speaking);
+    onSpeakingChangeCb?.(speaking);
     if (!speaking) {
       notifySpeechIdleWaiters();
     }
@@ -841,7 +930,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     if (disposed || token !== activeSpeechToken) return;
     clearSpeechWatchdog();
     const doneMs = nowFn();
-    activeSpeakingLine = null;
+    completedUtterances += 1;
     setSpeakingFlag(false);
     lastAnyLineEndedAtMs = doneMs;
     lastAnyLineEndedWallMs = Date.now();
@@ -895,8 +984,8 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     const midTarget = snapshot.leaderboard[midIdx] ?? leader;
     const midChallenger = snapshot.leaderboard[midIdx + 1] ?? runnerUp ?? leader;
     const targetCode = focus.focusedRacerCode ?? midTarget?.code ?? leader?.code ?? null;
-    const targetStats = targetCode ? options.seasonStatsByCode?.[targetCode] : undefined;
-    const leaderStats = leader ? options.seasonStatsByCode?.[leader.code] : undefined;
+    const targetStats = targetCode ? sessionSeasonStatsByCode?.[targetCode] : undefined;
+    const leaderStats = leader ? sessionSeasonStatsByCode?.[leader.code] : undefined;
     const chosenStats = targetStats ?? leaderStats;
     const pointsText = chosenStats
       ? ` Championship tally sits at ${chosenStats.points} points with ${chosenStats.wins} wins.`
@@ -931,9 +1020,9 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
       fastestMs !== null && recordMs !== null ? Math.abs(fastestMs - recordMs) : null;
 
     return {
-      trackName: options.trackName,
-      hostLocation: options.hostLocation,
-      biomeLabel: options.biomeLabel,
+      trackName: sessionTrackName,
+      hostLocation: sessionHostLocation,
+      biomeLabel: sessionBiomeLabel,
       leaderLabel: resolveRacerLabel(leader?.code),
       runnerUpLabel: resolveRacerLabel(runnerUp?.code),
       thirdPlaceLabel: resolveRacerLabel(thirdPlace?.code),
@@ -974,6 +1063,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     for (let i = queue.length - 1; i >= 0; i -= 1) {
       if (nowMs > queue[i]!.expiresAtMs) {
         queue.splice(i, 1);
+        staleEvictions += 1;
       }
     }
   };
@@ -997,15 +1087,15 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
 
     clearSpeechWatchdog();
     hadAnySpeechThisSession = true;
-    activeSpeakingLine = item.line;
     setSpeakingFlag(true);
 
+    // Exact subtitle-to-audio sync: keep active subtitle pinned until onended fires.
     if (!asyncPlaybackStart) {
       currentLine = item.line;
-      subtitleExpiresAtMs = nowMs + estimatedMs + SUBTITLE_HOLD_AFTER_SPEECH_MS;
+      subtitleExpiresAtMs = Number.POSITIVE_INFINITY;
     } else {
       currentLine = null;
-      subtitleExpiresAtMs = nowMs + estimatedMs + 6_000;
+      subtitleExpiresAtMs = Number.POSITIVE_INFINITY;
     }
     emitState();
 
@@ -1033,7 +1123,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
           onPlaybackStart: () => {
             if (disposed || token !== activeSpeechToken) return;
             currentLine = item.line;
-            subtitleExpiresAtMs = nowFn() + estimatedMs + SUBTITLE_HOLD_AFTER_SPEECH_MS;
+            subtitleExpiresAtMs = Number.POSITIVE_INFINITY;
             emitState();
           },
         },
@@ -1049,6 +1139,8 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     const eventTs = input.eventTimestampMs ?? nowMs;
     const maxAgeMs = input.ttlMs ?? TTL_BY_PRIORITY_MS[input.priority];
     if (nowMs - eventTs > maxAgeMs) {
+      staleEvictions += 1;
+      syncMetricsWindow();
       return false;
     }
 
@@ -1116,17 +1208,9 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
       expiresAtMs: eventTs + maxAgeMs,
     };
 
-    // Preemption rule: P1 preempts active P2/P3; P2 preempts active P3. Never preempt equal or higher priority.
-    const preemptTarget = activeSpeakingLine ?? currentLine;
-    if (isSpeaking && preemptTarget && input.priority < preemptTarget.priority) {
-      activeSpeechToken += 1;
-      activeSpeakingLine = null;
-      speechSink.cancel();
-      setSpeakingFlag(false);
-      nextAllowedSpeakMs = nowMs;
-    }
-
-    // Insert sorted by priority (lower number = higher priority), FIFO within same priority
+    // Strict Finish-Current-Utterance-First Policy: never interrupt an active utterance automatically.
+    // New events enter the priority queue (P1 ahead of P2 ahead of P3, FIFO within same priority)
+    // and expire silently past their stale-event TTL while waiting.
     let insertIdx = queue.length;
     for (let i = 0; i < queue.length; i += 1) {
       if (item.line.priority < queue[i]!.line.priority) {
@@ -1137,6 +1221,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     queue.splice(insertIdx, 0, item);
     if (queue.length > 8) {
       queue.pop();
+      staleEvictions += 1;
     }
 
     pruneExpired(nowMs);
@@ -1194,7 +1279,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
       if (!entry) return null;
 
       const label = resolveRacerLabel(code);
-      const stats = options.seasonStatsByCode?.[code];
+      const stats = sessionSeasonStatsByCode?.[code];
       const posText =
         entry.status === 'dnf'
           ? 'currently listed DNF'
@@ -1428,7 +1513,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
 
     const leaderLabel = resolveRacerLabel(leader.code);
     const runnerUpLabel = runnerUp ? resolveRacerLabel(runnerUp.code) : null;
-    const leaderStats = options.seasonStatsByCode?.[leader.code];
+    const leaderStats = sessionSeasonStatsByCode?.[leader.code];
     const standingsContext = leaderStats
       ? `${leaderLabel} P${leaderStats.rank} (${leaderStats.points} pts, ${leaderStats.wins} wins)`
       : `Top 3: ${snapshot.leaderboard
@@ -1445,8 +1530,8 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     return {
       speaker,
       eventType: focus.activePov === 'racer_3rd_person' ? 'onboard_focus' : 'live_race_action',
-      circuitName: options.trackName,
-      biome: options.biomeLabel ?? options.hostLocation,
+      circuitName: sessionTrackName,
+      biome: sessionBiomeLabel ?? sessionHostLocation,
       weather: formatTrackWeatherLabel(snapshot.weatherState.weather),
       lap: Math.min(snapshot.totalLaps, Math.max(1, leader.lap || snapshot.leaderCompletedLaps + 1)),
       totalLaps: snapshot.totalLaps,
@@ -1458,14 +1543,13 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
     };
   };
 
-  return {
-    ingestTelemetry(snapshot, focus) {
+  const ingestTelemetryImpl = (snapshot: RaceTelemetrySnapshot, focus: CameraFocusContext): void => {
       if (disposed) return;
 
       // Priority 2: Pre-Race Opening Commentary (TRACK_INTRO) — Duo Alex Mercer + Elena Vance
       if (prevPhase !== 'TRACK_INTRO' && snapshot.phase === 'TRACK_INTRO') {
         enqueue({
-          text: `Welcome to ${options.trackName} in ${options.hostLocation}! I am Alex Mercer alongside Elena Vance as our helicopter camera sweeps across the drops and active conveyor lift ahead of qualifying!`,
+          text: `Welcome to ${sessionTrackName} in ${sessionHostLocation}! I am Alex Mercer alongside Elena Vance as our helicopter camera sweeps across the drops and active conveyor lift ahead of qualifying!`,
           priority: 2,
           kind: 'intro_welcome',
           pov: 'drone',
@@ -1497,7 +1581,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
         });
         const pole = snapshot.qualifyingGrid[0];
         enqueue({
-          text: `Lights out and away we go at ${options.trackName}! ${resolveRacerLabel(pole)} leads the charge off the grid!`,
+          text: `Lights out and away we go at ${sessionTrackName}! ${resolveRacerLabel(pole)} leads the charge off the grid!`,
           priority: 1,
           kind: 'lights_out',
           pov: focus.activePov,
@@ -1515,7 +1599,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
             ? 'severe storm conditions'
             : 'a multi-marble incident on track';
         enqueue({
-          text: `Red flag! The race at ${options.trackName} has been stopped due to ${reasonText}. Classifications are locked.`,
+          text: `Red flag! The race at ${sessionTrackName} has been stopped due to ${reasonText}. Classifications are locked.`,
           priority: 1,
           kind: 'red_flag',
           pov: focus.activePov,
@@ -1530,7 +1614,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
       if (prevPhase !== 'FINISHED' && snapshot.phase === 'FINISHED') {
         const winnerCode = snapshot.result?.finishOrder[0] ?? snapshot.leaderboard[0]?.code ?? null;
         enqueue({
-          text: `Chequered flag! ${resolveRacerLabel(winnerCode)} takes a sensational victory at ${options.trackName} in ${options.hostLocation}!`,
+          text: `Chequered flag! ${resolveRacerLabel(winnerCode)} takes a sensational victory at ${sessionTrackName} in ${sessionHostLocation}!`,
           priority: 1,
           kind: 'race_winner',
           pov: focus.activePov,
@@ -1691,9 +1775,9 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
           const previousRecordMs = knownTrackRecordMs;
           knownTrackRecordMs = snapshot.fastestLapMs;
           const [alexLine, elenaLine] = buildTrackRecordCommentaryLines({
-            trackName: options.trackName,
+            trackName: sessionTrackName,
             racerCode: snapshot.fastestLapCode,
-            racerName: options.racerRoster?.[snapshot.fastestLapCode],
+            racerName: sessionRacerRoster?.[snapshot.fastestLapCode],
             newMs: snapshot.fastestLapMs,
             previousMs: previousRecordMs,
             weather: snapshot.weatherState.weather,
@@ -1856,7 +1940,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
         !llmInFlight &&
         nowMs - lastAnyLineEndedAtMs >= nextIdleBanterGapMs()
       ) {
-        const llmEngine = options.llmEngine;
+        const llmEngine = sessionLlmEngine;
         if (
           localAiEnabled &&
           llmEngine &&
@@ -1924,10 +2008,195 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
       prevYellowActive = yellowNow;
       prevEmergencyTarget = emergencyTargetNow;
       prevReplayActive = focus.isReplayActive;
+  };
+
+  const abortForUserAction = (reason: CommentatorUserAbortReason): void => {
+    if (disposed) return;
+    userAborts += 1;
+    queue.length = 0;
+    if (isSpeaking) {
+      activeSpeechToken += 1;
+      clearSpeechWatchdog();
+      try {
+        speechSink.cancel();
+      } catch {
+        // ignore sink cancel errors
+      }
+      setSpeakingFlag(false);
+      const nowMs = nowFn();
+      lastAnyLineEndedAtMs = nowMs;
+      lastAnyLineEndedWallMs = Date.now();
+      nextAllowedSpeakMs = nowMs + 300;
+      subtitleExpiresAtMs = nowMs + SUBTITLE_HOLD_AFTER_SPEECH_MS;
+    }
+    if (reason === 'quit_to_menu' || reason === 'reset_match' || reason === 'page_unload') {
+      currentLine = null;
+    }
+    if (!isSpeaking && queue.length === 0 && currentLine === null) {
+      stopDrainTimer();
+    }
+    sessionLlmEngine?.cancelPending();
+    notifySpeechIdleWaiters();
+    notifyBufferWaiters();
+    emitState();
+  };
+
+  const waitForCurrentUtteranceToFinishImpl = (
+    waitOptions?: WaitForUtteranceOptions,
+  ): Promise<void> => {
+    const rawMin = waitOptions?.minBufferMs ?? DEFAULT_TRANSITION_MIN_BUFFER_MS;
+    const rawMax = waitOptions?.maxWaitMs ?? DEFAULT_TRANSITION_MAX_WAIT_MS;
+    if (disposed || muted || !ttsEnabled || getVolume() <= 0.01) {
+      return Promise.resolve();
+    }
+    const safeMax = Number.isFinite(rawMax) ? Math.max(0, rawMax) : DEFAULT_TRANSITION_MAX_WAIT_MS;
+    const safeMin = Number.isFinite(rawMin)
+      ? Math.max(0, Math.min(rawMin, safeMax))
+      : Math.min(DEFAULT_TRANSITION_MIN_BUFFER_MS, safeMax);
+    const startedWallMs = Date.now();
+    const wasActiveOrRecent =
+      isSpeaking ||
+      (hadAnySpeechThisSession &&
+        lastAnyLineEndedWallMs > 0 &&
+        startedWallMs - lastAnyLineEndedWallMs < safeMin);
+
+    if (!isSpeaking && !wasActiveOrRecent) {
+      return Promise.resolve();
+    }
+
+    // Single hard outer deadline timer ensures autoplay-locked AudioContext or throttled
+    // background tabs never hang phase transitions past safeMax and always clean up waiters.
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      let outerTimerId: ReturnType<typeof setTimeout> | null = null;
+      let bufferTimerId: ReturnType<typeof setTimeout> | null = null;
+
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (outerTimerId !== null) {
+          clearTimeout(outerTimerId);
+          outerTimerId = null;
+        }
+        if (bufferTimerId !== null) {
+          clearTimeout(bufferTimerId);
+          bufferTimerId = null;
+        }
+        speechIdleWaiters.delete(onSpeechIdle);
+        bufferWaiters.delete(finish);
+        resolve();
+      };
+
+      const startBufferOrFinish = () => {
+        if (settled) return;
+        if (disposed || muted || !ttsEnabled || getVolume() <= 0.01 || !wasActiveOrRecent) {
+          finish();
+          return;
+        }
+        const elapsedWallMs = Math.max(0, Date.now() - startedWallMs);
+        const remainingMaxMs = Math.max(0, safeMax - elapsedWallMs);
+        const sinceEndedMs =
+          lastAnyLineEndedWallMs > 0 ? Math.max(0, Date.now() - lastAnyLineEndedWallMs) : 0;
+        const neededBufferMs = Math.min(remainingMaxMs, Math.max(0, safeMin - sinceEndedMs));
+        if (neededBufferMs <= 0) {
+          finish();
+          return;
+        }
+        bufferWaiters.add(finish);
+        bufferTimerId = setTimeout(finish, neededBufferMs);
+      };
+
+      const onSpeechIdle = () => {
+        speechIdleWaiters.delete(onSpeechIdle);
+        startBufferOrFinish();
+      };
+
+      outerTimerId = setTimeout(finish, safeMax);
+
+      if (isSpeaking) {
+        speechIdleWaiters.add(onSpeechIdle);
+      } else {
+        startBufferOrFinish();
+      }
+    });
+  };
+
+  const resetSessionTrackers = (config: CommentatorSessionConfig): void => {
+    sessionTrackName = config.trackName;
+    sessionHostLocation = config.hostLocation;
+    sessionBiomeLabel = config.biomeLabel;
+    sessionRacerRoster = config.racerRoster;
+    sessionSeasonStatsByCode = config.seasonStatsByCode;
+    if (config.llmEngine !== undefined) {
+      sessionLlmEngine = config.llmEngine;
+    }
+    if (config.localAiEnabled !== undefined) {
+      localAiEnabled = config.localAiEnabled;
+    }
+    if (config.speechSink !== undefined) {
+      speechSink = config.speechSink;
+    }
+    if (config.getVolume !== undefined) {
+      getVolume = config.getVolume;
+    }
+    onSpeakingChangeCb = config.onSpeakingChange;
+    knownTrackRecordMs = config.existingTrackRecordMs ?? null;
+
+    // Reset per-race telemetry diff trackers WITHOUT interrupting any active utterance or subtitle
+    prevPhase = null;
+    prevLeaderCode = null;
+    prevFastestMs = null;
+    prevYellowActive = false;
+    prevEmergencyTarget = null;
+    prevDnfCodes = new Set<CountryCode>();
+    finalLapAnnounced = false;
+    announcedLapsRemaining = new Set<number>();
+    weatherAlertAnnounced = false;
+    prevReplayActive = false;
+    prevQualRunnerCode = null;
+    prevQualCompletedCount = 0;
+    prevQualPoleCode = null;
+    initialGridRankByCode.clear();
+    seenDedupeKeys.clear();
+    lastKindAtMs.clear();
+    lastRacerP3AtMs.clear();
+    recentTemplateIds.length = 0;
+    spokenTemplateIds.clear();
+    raceTemplateTracker.reset();
+    recentSpokenLines.length = 0;
+    llmInFlight = false;
+    emitState();
+  };
+
+  let drainTimer: ReturnType<typeof setInterval> | null = null;
+  let drainEnabled = false;
+  const stopDrainTimer = (): void => {
+    if (drainTimer !== null) {
+      clearInterval(drainTimer);
+      drainTimer = null;
+    }
+  };
+  const ensureDrainTimer = (): void => {
+    if (!drainEnabled || disposed || drainTimer !== null) return;
+    if (!isSpeaking && queue.length === 0 && currentLine === null) return;
+    drainTimer = setInterval(() => {
+      if (disposed) {
+        stopDrainTimer();
+        return;
+      }
+      engineApi.tick(nowFn());
+      if (!isSpeaking && queue.length === 0 && currentLine === null) {
+        stopDrainTimer();
+      }
+    }, 200);
+  };
+
+  const engineApi: CommentatorEngine = {
+    ingestTelemetry: (snapshot, focus) => {
+      if (disposed) return;
+      ingestTelemetryImpl(snapshot, focus);
     },
-
     enqueue,
-
     announceTrackRecord(params) {
       if (disposed) return;
       if (knownTrackRecordMs === null || params.newMs < knownTrackRecordMs) {
@@ -1937,7 +2206,6 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
       enqueue(alexLine);
       enqueue(elenaLine);
     },
-
     tick(nowOverrideMs) {
       if (disposed || paused) return;
       const nowMs = nowOverrideMs ?? nowFn();
@@ -1956,60 +2224,28 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
         emitState();
       }
     },
-
     setTtsEnabled(enabled) {
+      if (ttsEnabled === enabled) return;
       ttsEnabled = enabled;
       if (!enabled) {
-        if (isSpeaking) {
-          activeSpeechToken += 1;
-          clearSpeechWatchdog();
-          try {
-            speechSink.cancel();
-          } catch {
-            // ignore sink cancel errors
-          }
-          activeSpeakingLine = null;
-          setSpeakingFlag(false);
-          const nowMs = nowFn();
-          lastAnyLineEndedAtMs = nowMs;
-          lastAnyLineEndedWallMs = Date.now();
-          nextAllowedSpeakMs = nowMs + 300;
-          subtitleExpiresAtMs = nowMs + SUBTITLE_HOLD_AFTER_SPEECH_MS;
-        }
-        notifyBufferWaiters();
+        abortForUserAction('mute_audio');
+        return;
       }
       emitState();
     },
-
     setLocalAiEnabled(enabled) {
       localAiEnabled = enabled;
-      options.llmEngine?.setEnabled(enabled);
+      sessionLlmEngine?.setEnabled(enabled);
     },
-
     setMuted(nextMuted) {
+      if (muted === nextMuted) return;
       muted = nextMuted;
       if (nextMuted) {
-        if (isSpeaking) {
-          activeSpeechToken += 1;
-          clearSpeechWatchdog();
-          try {
-            speechSink.cancel();
-          } catch {
-            // ignore sink cancel errors
-          }
-          activeSpeakingLine = null;
-          setSpeakingFlag(false);
-          const nowMs = nowFn();
-          lastAnyLineEndedAtMs = nowMs;
-          lastAnyLineEndedWallMs = Date.now();
-          nextAllowedSpeakMs = nowMs + 300;
-          subtitleExpiresAtMs = nowMs + SUBTITLE_HOLD_AFTER_SPEECH_MS;
-        }
-        notifyBufferWaiters();
+        abortForUserAction('mute_audio');
+        return;
       }
       emitState();
     },
-
     setPaused(nextPaused) {
       paused = nextPaused;
       if (nextPaused) {
@@ -2018,12 +2254,15 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
         speechSink.resume?.();
       }
     },
-
-    waitForCurrentSpeechToFinish(maxWaitMs = 6000) {
+    abortForUserAction,
+    waitForCurrentUtteranceToFinish: waitForCurrentUtteranceToFinishImpl,
+    waitForCurrentSpeechToFinish(maxWaitMs = DEFAULT_TRANSITION_MAX_WAIT_MS) {
       if (disposed || !isSpeaking || muted || !ttsEnabled || getVolume() <= 0.01) {
         return Promise.resolve();
       }
-      const timeoutMs = Number.isFinite(maxWaitMs) ? Math.max(0, maxWaitMs) : 6000;
+      const timeoutMs = Number.isFinite(maxWaitMs)
+        ? Math.max(0, maxWaitMs)
+        : DEFAULT_TRANSITION_MAX_WAIT_MS;
       return new Promise<void>((resolve) => {
         let settled = false;
         let timerId: ReturnType<typeof setTimeout> | null = null;
@@ -2041,99 +2280,30 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
         timerId = setTimeout(finish, timeoutMs);
       });
     },
-
-    async waitForSpeechFinishWithBuffer(minPauseMs = 2000, maxWaitMs = 7000) {
-      if (disposed || muted || !ttsEnabled || getVolume() <= 0.01) {
-        return;
-      }
-      const safeMax = Number.isFinite(maxWaitMs) ? Math.max(0, maxWaitMs) : 7000;
-      const safeMin = Number.isFinite(minPauseMs)
-        ? Math.max(0, Math.min(minPauseMs, safeMax))
-        : Math.min(2000, safeMax);
-      const startedWallMs = Date.now();
-      const wasActiveOrRecent =
-        isSpeaking ||
-        (hadAnySpeechThisSession &&
-          lastAnyLineEndedWallMs > 0 &&
-          startedWallMs - lastAnyLineEndedWallMs < safeMin);
-
-      if (isSpeaking) {
-        await new Promise<void>((resolve) => {
-          let settled = false;
-          let timerId: ReturnType<typeof setTimeout> | null = null;
-          const finish = () => {
-            if (settled) return;
-            settled = true;
-            if (timerId !== null) {
-              clearTimeout(timerId);
-              timerId = null;
-            }
-            speechIdleWaiters.delete(finish);
-            resolve();
-          };
-          speechIdleWaiters.add(finish);
-          timerId = setTimeout(finish, safeMax);
-        });
-      }
-
-      if (disposed || muted || !ttsEnabled || getVolume() <= 0.01 || !wasActiveOrRecent) {
-        return;
-      }
-
-      const elapsedWallMs = Math.max(0, Date.now() - startedWallMs);
-      const remainingMaxMs = Math.max(0, safeMax - elapsedWallMs);
-      const sinceEndedMs =
-        lastAnyLineEndedWallMs > 0 ? Math.max(0, Date.now() - lastAnyLineEndedWallMs) : 0;
-      const neededBufferMs = Math.min(remainingMaxMs, Math.max(0, safeMin - sinceEndedMs));
-      if (neededBufferMs <= 0) {
-        return;
-      }
-
-      await new Promise<void>((resolve) => {
-        let settled = false;
-        let timerId: ReturnType<typeof setTimeout> | null = null;
-        const finish = () => {
-          if (settled) return;
-          settled = true;
-          if (timerId !== null) {
-            clearTimeout(timerId);
-            timerId = null;
-          }
-          bufferWaiters.delete(finish);
-          resolve();
-        };
-        bufferWaiters.add(finish);
-        timerId = setTimeout(finish, neededBufferMs);
+    waitForSpeechFinishWithBuffer(
+      minPauseMs = DEFAULT_TRANSITION_MIN_BUFFER_MS,
+      maxWaitMs = DEFAULT_TRANSITION_MAX_WAIT_MS,
+    ) {
+      return waitForCurrentUtteranceToFinishImpl({
+        minBufferMs: minPauseMs,
+        maxWaitMs,
       });
     },
-
+    getMetrics: buildMetrics,
     getRecentTemplateIds() {
       return [...recentTemplateIds];
     },
-
     getUsedTemplateIds() {
       return raceTemplateTracker.getUsedIds();
     },
-
-    getState() {
-      return {
-        currentLine,
-        activeSpeaker: currentLine ? COMMENTATOR_PERSONAS[currentLine.speaker] : null,
-        isSpeaking,
-        ttsEnabled,
-        queueDepth: queue.length,
-        voiceFallbackReason: speechSink.getVoiceFallbackReason?.() ?? null,
-        ttsBackend:
-          speechSink.getBackend?.() ?? (speechSink.isSupported() ? 'speech_synthesis' : 'none'),
-      };
-    },
-
+    getState: buildState,
     dispose() {
       if (disposed) return;
       disposed = true;
+      stopDrainTimer();
       activeSpeechToken += 1;
       clearSpeechWatchdog();
-      options.llmEngine?.cancelPending();
+      sessionLlmEngine?.cancelPending();
       queue.length = 0;
       seenDedupeKeys.clear();
       prevDnfCodes.clear();
@@ -2144,7 +2314,7 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
       initialGridRankByCode.clear();
       spokenTemplateIds.clear();
       raceTemplateTracker.reset();
-      activeSpeakingLine = null;
+      externalListeners.clear();
       try {
         speechSink.cancel();
       } catch {
@@ -2154,6 +2324,87 @@ export function createCommentatorEngine(options: CommentatorEngineOptions): Comm
       setSpeakingFlag(false);
       notifySpeechIdleWaiters();
       notifyBufferWaiters();
+      syncMetricsWindow();
     },
   };
+
+  onDrainScheduleChange = ensureDrainTimer;
+  syncMetricsWindow();
+
+  return Object.assign(engineApi, {
+    __attachGlobalSessionControls: {
+      configureSession: resetSessionTrackers,
+      detachSession: () => {
+        onSpeakingChangeCb = undefined;
+        getVolume = () => 1.0;
+      },
+      subscribe: (listener: (state: CommentatorState) => void) => {
+        externalListeners.add(listener);
+        listener(buildState());
+        return () => {
+          externalListeners.delete(listener);
+        };
+      },
+      enableDrainTimer: () => {
+        drainEnabled = true;
+        ensureDrainTimer();
+      },
+      stopDrainTimer,
+    },
+  });
+}
+
+type InternalGlobalControls = {
+  readonly __attachGlobalSessionControls: {
+    configureSession(config: CommentatorSessionConfig): void;
+    detachSession(): void;
+    subscribe(listener: (state: CommentatorState) => void): () => void;
+    enableDrainTimer(): void;
+    stopDrainTimer(): void;
+  };
+};
+
+let sharedGlobalCommentator: GlobalCommentatorController | null = null;
+
+export function getGlobalCommentatorController(): GlobalCommentatorController {
+  if (!sharedGlobalCommentator) {
+    const base = createCommentatorEngine({
+      trackName: 'Marble GP World Feed',
+      hostLocation: 'Global Broadcast',
+    }) as CommentatorEngine & InternalGlobalControls;
+    const controls = base.__attachGlobalSessionControls;
+    controls.enableDrainTimer();
+    sharedGlobalCommentator = {
+      ...base,
+      configureSession(config) {
+        controls.configureSession(config);
+      },
+      detachSession() {
+        controls.detachSession();
+      },
+      subscribe(listener) {
+        return controls.subscribe(listener);
+      },
+      dispose() {
+        // Persistent app-level singleton: never dispose on component unmount.
+        controls.detachSession();
+      },
+    };
+  }
+  return sharedGlobalCommentator;
+}
+
+export function resetGlobalCommentatorForTest(): void {
+  if (!sharedGlobalCommentator) return;
+  const internal = sharedGlobalCommentator as unknown as InternalGlobalControls;
+  internal.__attachGlobalSessionControls.stopDrainTimer();
+  sharedGlobalCommentator.abortForUserAction('reset_match');
+  sharedGlobalCommentator = null;
+  publishCommentatorMetricsToWindow({
+    completedUtterances: 0,
+    midUtteranceAborts: 0,
+    userAborts: 0,
+    staleEvictions: 0,
+    isSpeaking: false,
+  });
 }

@@ -3,13 +3,20 @@ import * as THREE from 'three';
 import { getAnthemEngine } from '../audio/anthemEngine';
 import { getAudioMasterBus } from '../audio/audioMasterBus';
 import {
-  createCommentatorEngine,
+  DEFAULT_TRANSITION_MAX_WAIT_MS,
+  DEFAULT_TRANSITION_MIN_BUFFER_MS,
+  getGlobalCommentatorController,
   type CommentatorState,
+  type CommentatorUserAbortReason,
+  type GlobalCommentatorController,
   type RacerSeasonStats,
+  type WaitForUtteranceOptions,
 } from '../audio/commentatorEngine';
 import { getSharedLlmCommentatorEngine } from '../audio/llmCommentatorEngine';
 import {
   createNeuralTtsEngine,
+  getGlobalNeuralTtsEngine,
+  type NeuralTtsEngine,
   type NeuralTtsEngineOptions,
   type NeuralTtsLoadProgress,
 } from '../audio/neuralTtsEngine';
@@ -157,12 +164,14 @@ export interface LiveRaceEngine {
       { readonly finishTimeSec: number | null; readonly gapToLeaderSec: number | null }
     >
   >;
+  waitForCurrentUtteranceToFinish?(options?: WaitForUtteranceOptions): Promise<void>;
+  isCommentatorSpeaking?(): boolean;
   waitForCurrentSpeechToFinish(maxWaitMs?: number): Promise<void>;
   waitForSpeechFinishWithBuffer?(minPauseMs?: number, maxWaitMs?: number): Promise<void>;
   getMasterAudioStream(): MediaStream | null;
   resize(width: number, height: number): void;
   getSnapshot(): RaceTelemetrySnapshot;
-  dispose(): void;
+  dispose(options?: { readonly abortSpeechReason?: CommentatorUserAbortReason }): void;
 }
 
 export const MAX_FRAME_DT = 0.05;
@@ -480,15 +489,25 @@ export async function createLiveRaceEngine(
     audioEngine.unlock();
   }
 
-  const neuralTts = createNeuralTtsEngine({
-    ...options.neuralTtsOptions,
-    audioEngine,
-    onProgress: options.onLoadingProgress,
-  });
+  const hasCustomNeuralTts = Boolean(
+    options.neuralTtsOptions?.loader || options.neuralTtsOptions?.workerFactory,
+  );
+  const neuralTts: NeuralTtsEngine = hasCustomNeuralTts
+    ? createNeuralTtsEngine({
+        ...options.neuralTtsOptions,
+        audioEngine,
+        onProgress: options.onLoadingProgress,
+      })
+    : getGlobalNeuralTtsEngine({
+        ...options.neuralTtsOptions,
+        audioEngine,
+        onProgress: options.onLoadingProgress,
+      });
 
   let disposed = false;
   let rafId = 0;
-  let commentator: ReturnType<typeof createCommentatorEngine> | null = null;
+  let commentator: GlobalCommentatorController | null = null;
+  let unsubscribeCommentator: (() => void) | null = null;
   let awaitingTransitionKey: string | null = null;
   const highlightRecorder: HighlightRecorder = createHighlightRecorder({
     racerRoster: options.racerRoster,
@@ -496,6 +515,8 @@ export async function createLiveRaceEngine(
   let highlightsPlaying = false;
   let highlightsElapsedSec = 0;
   let highlightsMaxDurationSec: number | null = null;
+  let currentHighlightClipIndex: number | null = null;
+  let waitingHighlightClipGate = false;
   let activeHighlightsState: HighlightPlaybackState | null = null;
   let highlightsClosingCommentTriggered = false;
   let resolveHighlightsReel: (() => void) | null = null;
@@ -506,6 +527,8 @@ export async function createLiveRaceEngine(
   const finishHighlightsSession = (): void => {
     const resolver = resolveHighlightsReel;
     resolveHighlightsReel = null;
+    waitingHighlightClipGate = false;
+    currentHighlightClipIndex = null;
     if (highlightsPlaying) {
       highlightsPlaying = false;
       activeHighlightsState = null;
@@ -516,7 +539,7 @@ export async function createLiveRaceEngine(
     resolver?.();
   };
 
-  const cleanupAllResources = (): void => {
+  const cleanupAllResources = (abortSpeechReason?: CommentatorUserAbortReason): void => {
     if (rafId !== 0) {
       window.cancelAnimationFrame(rafId);
       rafId = 0;
@@ -524,9 +547,17 @@ export async function createLiveRaceEngine(
 
     awaitingTransitionKey = null;
     finishHighlightsSession();
-    commentator?.dispose();
-    commentator = null;
-    neuralTts.dispose();
+    unsubscribeCommentator?.();
+    unsubscribeCommentator = null;
+    if (commentator) {
+      if (abortSpeechReason) {
+        commentator.abortForUserAction(abortSpeechReason);
+      } else {
+        commentator.detachSession();
+      }
+      commentator = null;
+    }
+    neuralTts.dispose({ preserveActivePlayback: !abortSpeechReason });
     audioEngine.dispose();
     cameraManager.clearReplayBuffer();
 
@@ -572,7 +603,8 @@ export async function createLiveRaceEngine(
   const effectiveInitialLocalAi = isLocalAiAllowedForProfile(activePerfProfile, userLocalAiEnabled);
   sharedLlm.setEnabled(effectiveInitialLocalAi);
 
-  commentator = createCommentatorEngine({
+  commentator = getGlobalCommentatorController();
+  commentator.configureSession({
     trackName: blueprint.name,
     hostLocation: blueprint.hostLocation,
     biomeLabel: circuitBiome.biome.label,
@@ -586,9 +618,9 @@ export async function createLiveRaceEngine(
     onSpeakingChange: (speaking) => {
       audioEngine.setCommentatorSpeaking(speaking);
     },
-    onStateChange: () => {
-      hudDirty = true;
-    },
+  });
+  unsubscribeCommentator = commentator.subscribe(() => {
+    hudDirty = true;
   });
   if (options.initialAudioSettings) {
     commentator.setMuted(options.initialAudioSettings.masterMuted);
@@ -1294,16 +1326,56 @@ export async function createLiveRaceEngine(
     elapsedSec += dt;
 
     if (highlightsPlaying) {
-      highlightsElapsedSec += dt;
-      const reachedCap =
-        highlightsMaxDurationSec !== null && highlightsElapsedSec >= highlightsMaxDurationSec;
+      if (!waitingHighlightClipGate) {
+        const nextElapsed = highlightsElapsedSec + dt;
+        const reachedCap =
+          highlightsMaxDurationSec !== null && nextElapsed >= highlightsMaxDurationSec;
+        const previewSample = highlightRecorder.samplePlayback(nextElapsed);
+        const crossingClipBoundary =
+          previewSample !== null &&
+          currentHighlightClipIndex !== null &&
+          (previewSample.done || previewSample.state.clipIndex !== currentHighlightClipIndex);
+
+        if (
+          (crossingClipBoundary || reachedCap) &&
+          commentator?.getState().isSpeaking
+        ) {
+          waitingHighlightClipGate = true;
+          void commentator
+            .waitForCurrentUtteranceToFinish({
+              minBufferMs: DEFAULT_TRANSITION_MIN_BUFFER_MS,
+              maxWaitMs: DEFAULT_TRANSITION_MAX_WAIT_MS,
+            })
+            .catch(() => undefined)
+            .then(() => {
+              if (disposed || !highlightsPlaying) return;
+              waitingHighlightClipGate = false;
+              if (reachedCap || previewSample?.done) {
+                const snapNow = controller.getSnapshot();
+                finishHighlightsSession();
+                emitHudNow(snapNow, latestFocus, performance.now());
+                return;
+              }
+              highlightsElapsedSec = nextElapsed;
+              currentHighlightClipIndex = previewSample ? previewSample.state.clipIndex : null;
+            });
+        } else {
+          highlightsElapsedSec = nextElapsed;
+        }
+      }
+
+      const reachedCapNow =
+        !waitingHighlightClipGate &&
+        highlightsMaxDurationSec !== null &&
+        highlightsElapsedSec >= highlightsMaxDurationSec;
       const sampled = highlightRecorder.samplePlayback(highlightsElapsedSec);
 
-      if (!sampled || sampled.done || reachedCap) {
+      if (!waitingHighlightClipGate && (!sampled || sampled.done || reachedCapNow)) {
         const snapshot = controller.getSnapshot();
         finishHighlightsSession();
         emitHudNow(snapshot, latestFocus, now);
-      } else {
+      } else if (sampled) {
+        currentHighlightClipIndex = sampled.state.clipIndex;
         activeHighlightsState = sampled.state;
         applyFrameToScene(sampled.frame);
         positionHighlightCamera(sampled.frame, sampled.state, dt);
@@ -1467,7 +1539,10 @@ export async function createLiveRaceEngine(
       if (awaitingTransitionKey !== transitionKey) {
         awaitingTransitionKey = transitionKey;
         const guard = commentator
-          ? commentator.waitForSpeechFinishWithBuffer(1200, 6000)
+          ? commentator.waitForCurrentUtteranceToFinish({
+              minBufferMs: DEFAULT_TRANSITION_MIN_BUFFER_MS,
+              maxWaitMs: DEFAULT_TRANSITION_MAX_WAIT_MS,
+            })
           : Promise.resolve();
         void guard
           .catch(() => undefined)
@@ -1634,6 +1709,8 @@ export async function createLiveRaceEngine(
 
       highlightsPlaying = true;
       highlightsElapsedSec = 0;
+      currentHighlightClipIndex = 0;
+      waitingHighlightClipGate = false;
       highlightsMaxDurationSec = reelOpts?.maxDurationSec ?? null;
       highlightsClosingCommentTriggered = false;
       const firstSample = highlightRecorder.samplePlayback(0);
@@ -1678,10 +1755,21 @@ export async function createLiveRaceEngine(
       }
       return map;
     },
-    waitForCurrentSpeechToFinish(maxWaitMs = 6000) {
+    waitForCurrentUtteranceToFinish(waitOptions) {
+      return commentator
+        ? commentator.waitForCurrentUtteranceToFinish(waitOptions)
+        : Promise.resolve();
+    },
+    isCommentatorSpeaking() {
+      return Boolean(commentator?.getState().isSpeaking);
+    },
+    waitForCurrentSpeechToFinish(maxWaitMs = DEFAULT_TRANSITION_MAX_WAIT_MS) {
       return commentator ? commentator.waitForCurrentSpeechToFinish(maxWaitMs) : Promise.resolve();
     },
-    waitForSpeechFinishWithBuffer(minPauseMs = 2000, maxWaitMs = 7000) {
+    waitForSpeechFinishWithBuffer(
+      minPauseMs = DEFAULT_TRANSITION_MIN_BUFFER_MS,
+      maxWaitMs = DEFAULT_TRANSITION_MAX_WAIT_MS,
+    ) {
       return commentator
         ? commentator.waitForSpeechFinishWithBuffer(minPauseMs, maxWaitMs)
         : Promise.resolve();
@@ -1703,10 +1791,10 @@ export async function createLiveRaceEngine(
     getSnapshot() {
       return controller.getSnapshot();
     },
-    dispose() {
+    dispose(disposeOptions) {
       if (disposed) return;
       disposed = true;
-      cleanupAllResources();
+      cleanupAllResources(disposeOptions?.abortSpeechReason);
     },
   };
 }

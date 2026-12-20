@@ -105,6 +105,7 @@ export function RaceHighlightsOverlay({
   return (
     <div
       data-testid="race-highlights-overlay"
+      data-clip-index={highlights.clipIndex}
       aria-live="polite"
       aria-label="Race Highlights Broadcast"
       className="pointer-events-none absolute inset-0 z-25 overflow-hidden"

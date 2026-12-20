@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  cancelGlobalSpeechSynthesis,
+  DEFAULT_TRANSITION_MAX_WAIT_MS,
+  DEFAULT_TRANSITION_MIN_BUFFER_MS,
+  getGlobalCommentatorController,
   type RacerSeasonStats,
 } from '../audio/commentatorEngine';
 import { getAnthemEngine } from '../audio/anthemEngine';
@@ -99,6 +101,9 @@ export default function LiveRacePage({
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<LiveRaceEngine | null>(null);
   const submittedRef = useRef(false);
+  const userExitedRef = useRef(false);
+  const userAbortedRef = useRef(false);
+  const gridAdvancePendingRef = useRef(false);
   const submitTimerRef = useRef<number | null>(null);
   const sequencePollRef = useRef<number | null>(null);
   const startingGridOpenRef = useRef(false);
@@ -144,14 +149,33 @@ export default function LiveRacePage({
   }, []);
 
   const handleContinueFromStartingGrid = useCallback(() => {
-    if (!startingGridOpenRef.current) return;
-    startingGridOpenRef.current = false;
-    setStartingGridEntries(null);
-    setPageWipe({
-      key: `lights-out-${request.race.id}`,
-      label: 'LIGHTS OUT — MAIN RACE',
-    });
-    engineRef.current?.proceedFromStartingGrid?.();
+    if (!startingGridOpenRef.current || gridAdvancePendingRef.current) return;
+    const engine = engineRef.current;
+    const commitTransition = () => {
+      gridAdvancePendingRef.current = false;
+      if (!startingGridOpenRef.current) return;
+      startingGridOpenRef.current = false;
+      setStartingGridEntries(null);
+      setPageWipe({
+        key: `lights-out-${request.race.id}`,
+        label: 'LIGHTS OUT — MAIN RACE',
+      });
+      engineRef.current?.proceedFromStartingGrid?.();
+    };
+
+    if (engine?.isCommentatorSpeaking?.() && engine.waitForCurrentUtteranceToFinish) {
+      gridAdvancePendingRef.current = true;
+      void engine
+        .waitForCurrentUtteranceToFinish({
+          minBufferMs: DEFAULT_TRANSITION_MIN_BUFFER_MS,
+          maxWaitMs: DEFAULT_TRANSITION_MAX_WAIT_MS,
+        })
+        .catch(() => undefined)
+        .then(commitTransition);
+      return;
+    }
+
+    commitTransition();
   }, [request.race.id]);
 
   useEffect(() => {
@@ -161,6 +185,9 @@ export default function LiveRacePage({
     getAnthemEngine().stop();
     const abortController = new AbortController();
     submittedRef.current = false;
+    userExitedRef.current = false;
+    userAbortedRef.current = false;
+    gridAdvancePendingRef.current = false;
     setEngineStatus('loading');
     setEngineError(null);
     setLoadingProgress(null);
@@ -248,9 +275,18 @@ export default function LiveRacePage({
           void waitForPostRaceSequences().then(() => {
             if (abortController.signal.aborted) return;
             const engine = engineRef.current;
-            const guard = engine?.waitForSpeechFinishWithBuffer
-              ? engine.waitForSpeechFinishWithBuffer(1200, 6000)
-              : (engine?.waitForCurrentSpeechToFinish(6000) ?? Promise.resolve());
+            const guard = engine?.waitForCurrentUtteranceToFinish
+              ? engine.waitForCurrentUtteranceToFinish({
+                  minBufferMs: DEFAULT_TRANSITION_MIN_BUFFER_MS,
+                  maxWaitMs: DEFAULT_TRANSITION_MAX_WAIT_MS,
+                })
+              : engine?.waitForSpeechFinishWithBuffer
+                ? engine.waitForSpeechFinishWithBuffer(
+                    DEFAULT_TRANSITION_MIN_BUFFER_MS,
+                    DEFAULT_TRANSITION_MAX_WAIT_MS,
+                  )
+                : (engine?.waitForCurrentSpeechToFinish(DEFAULT_TRANSITION_MAX_WAIT_MS) ??
+                  Promise.resolve());
             void guard
               .catch(() => undefined)
               .then(async () => {
@@ -268,9 +304,17 @@ export default function LiveRacePage({
                   await engine.playHighlightsReel().catch(() => undefined);
                   if (abortController.signal.aborted) return;
 
-                  const closingSpeechGuard = engine.waitForSpeechFinishWithBuffer
-                    ? engine.waitForSpeechFinishWithBuffer(800, 4500)
-                    : engine.waitForCurrentSpeechToFinish(4500);
+                  const closingSpeechGuard = engine.waitForCurrentUtteranceToFinish
+                    ? engine.waitForCurrentUtteranceToFinish({
+                        minBufferMs: DEFAULT_TRANSITION_MIN_BUFFER_MS,
+                        maxWaitMs: DEFAULT_TRANSITION_MAX_WAIT_MS,
+                      })
+                    : engine.waitForSpeechFinishWithBuffer
+                      ? engine.waitForSpeechFinishWithBuffer(
+                          DEFAULT_TRANSITION_MIN_BUFFER_MS,
+                          DEFAULT_TRANSITION_MAX_WAIT_MS,
+                        )
+                      : engine.waitForCurrentSpeechToFinish(DEFAULT_TRANSITION_MAX_WAIT_MS);
                   await closingSpeechGuard.catch(() => undefined);
                   if (abortController.signal.aborted) return;
                 }
@@ -322,10 +366,19 @@ export default function LiveRacePage({
     const handlePageHide = () => {
       abortController.abort();
       clearCompletionTimers();
-      cancelGlobalSpeechSynthesis();
       getVideoRecorder().abortAndReleaseStreams();
-      engineRef.current?.dispose();
-      engineRef.current = null;
+      if (!userAbortedRef.current) {
+        userAbortedRef.current = true;
+        if (engineRef.current) {
+          engineRef.current.dispose({ abortSpeechReason: 'page_unload' });
+          engineRef.current = null;
+        } else {
+          getGlobalCommentatorController().abortForUserAction('page_unload');
+        }
+      } else {
+        engineRef.current?.dispose();
+        engineRef.current = null;
+      }
     };
     window.addEventListener('resize', handleResize);
     window.addEventListener('pagehide', handlePageHide);
@@ -353,9 +406,15 @@ export default function LiveRacePage({
           recorder.abortAndReleaseStreams();
         }
       }
-      engineRef.current?.dispose();
+      // Never cut off active commentator speech during normal race completion transitions.
+      // Only abort when the user explicitly quit the arena or unloaded the page (deduplicated).
+      if (userExitedRef.current && !userAbortedRef.current) {
+        userAbortedRef.current = true;
+        engineRef.current?.dispose({ abortSpeechReason: 'quit_to_menu' });
+      } else {
+        engineRef.current?.dispose();
+      }
       engineRef.current = null;
-      cancelGlobalSpeechSynthesis();
     };
   }, [existingTrackRecordMs, liveWeather, postRaceCooldownMs, request, seasonStatsByCode, track]);
 
@@ -379,7 +438,11 @@ export default function LiveRacePage({
   }, [audioSettings, engineStatus]);
 
   const handleExitArena = useCallback(() => {
-    cancelGlobalSpeechSynthesis();
+    userExitedRef.current = true;
+    if (!userAbortedRef.current) {
+      userAbortedRef.current = true;
+      getGlobalCommentatorController().abortForUserAction('quit_to_menu');
+    }
     onCancel();
   }, [onCancel]);
 
@@ -423,7 +486,15 @@ export default function LiveRacePage({
           muted={hud?.audio.muted ?? false}
           autoAdvanceMs={startingGridHoldMs}
           onBeforeAutoAdvance={() =>
-            engineRef.current?.waitForSpeechFinishWithBuffer?.(800, 4500) ?? Promise.resolve()
+            engineRef.current?.waitForCurrentUtteranceToFinish?.({
+              minBufferMs: DEFAULT_TRANSITION_MIN_BUFFER_MS,
+              maxWaitMs: DEFAULT_TRANSITION_MAX_WAIT_MS,
+            }) ??
+            engineRef.current?.waitForSpeechFinishWithBuffer?.(
+              DEFAULT_TRANSITION_MIN_BUFFER_MS,
+              DEFAULT_TRANSITION_MAX_WAIT_MS,
+            ) ??
+            Promise.resolve()
           }
           onContinueToMainRace={handleContinueFromStartingGrid}
         />

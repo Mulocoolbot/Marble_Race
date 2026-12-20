@@ -163,7 +163,7 @@ describe('Sprint 11 — Debugging & Bug-Hunter Audit Suite', () => {
     vi.unstubAllGlobals();
   });
 
-  it('1. stops & disconnects active Kokoro Web Audio source cleanly on Priority 1 preemption and discards stale worker audio', async () => {
+  it('1. finishes active Kokoro Web Audio source without auto-preemption on incoming P1, and stops cleanly on explicit mute/TTS-off', async () => {
     const { bufferSources } = installTrackedAudioContext();
     const mockWorker = createMockWorker();
     const audioEngine = createRaceAudioEngine();
@@ -223,7 +223,7 @@ describe('Sprint 11 — Debugging & Bug-Hunter Audit Suite', () => {
     expect(p3Source.start).toHaveBeenCalledTimes(1);
     expect(p3Source.stop).not.toHaveBeenCalled();
 
-    // 2. Priority 1 Red Flag arrives mid-speech -> MUST immediately stop() & disconnect() p3Source and cancel worker
+    // 2. Priority 1 Red Flag arrives mid-speech -> MUST NOT cut off p3Source; queues for next slot
     nowMs += 250;
     commentator.enqueue({
       text: 'Red flag! Race stopped!',
@@ -231,8 +231,15 @@ describe('Sprint 11 — Debugging & Bug-Hunter Audit Suite', () => {
       kind: 'red_flag',
       pov: 'drone',
     });
-    expect(p3Source.stop).toHaveBeenCalledTimes(1);
-    expect(p3Source.disconnect).toHaveBeenCalledTimes(1);
+    expect(p3Source.stop).not.toHaveBeenCalled();
+    expect(commentator.getState().queueDepth).toBe(1);
+    expect(mockWorker.generateMessages).toHaveLength(1);
+
+    // Finish P3 cleanly via Web Audio onended -> advance past gap -> P1 starts
+    p3Source.onended?.();
+    expect(commentator.getState().isSpeaking).toBe(false);
+    nowMs += 600;
+    commentator.tick(nowMs);
     expect(mockWorker.generateMessages).toHaveLength(2);
     const p1ReqId = mockWorker.generateMessages[1]!.requestId;
 
@@ -248,27 +255,25 @@ describe('Sprint 11 — Debugging & Bug-Hunter Audit Suite', () => {
     expect(p1Source.start).toHaveBeenCalledTimes(1);
     expect(p1Source.stop).not.toHaveBeenCalled();
 
-    // Finish P1 cleanly via Web Audio onended
-    p1Source.onended?.();
+    // 3. Explicit setTtsEnabled(false) mid-speech stops active source & prevents commentator deadlock
+    commentator.setTtsEnabled(false);
+    expect(p1Source.stop).toHaveBeenCalledTimes(1);
+    expect(p1Source.disconnect).toHaveBeenCalledTimes(1);
     expect(commentator.getState().isSpeaking).toBe(false);
+    expect(commentator.getMetrics().userAborts).toBe(1);
+    expect(commentator.getMetrics().midUtteranceAborts).toBe(0);
 
-    // 3. Verify late/stale worker synthesis after P1 preempts an in-flight P3 synthesis is discarded
+    // 4. Verify stale worker output arriving after explicit user cancel is discarded
+    commentator.setTtsEnabled(true);
     nowMs += 10_000;
-    const queuedStale = commentator.enqueue({
-      text: 'Another P3 line in synthesis.',
+    commentator.enqueue({
+      text: 'Line cancelled by mute before worker returns.',
       priority: 3,
       kind: 'camera_pov_flavor',
       pov: 'spectator',
     });
-    expect(queuedStale).toBe(true);
     const staleReqId = mockWorker.generateMessages[2]!.requestId;
-    nowMs += 100;
-    commentator.enqueue({
-      text: 'Lights out and away we go!',
-      priority: 1,
-      kind: 'lights_out',
-      pov: 'trackside',
-    });
+    commentator.abortForUserAction('mute_audio');
     expect(mockWorker.cancelMessages.some((m) => m.requestId === staleReqId)).toBe(true);
 
     const sourcesBeforeLateArrival = bufferSources.length;
@@ -280,22 +285,6 @@ describe('Sprint 11 — Debugging & Bug-Hunter Audit Suite', () => {
     });
     await flushMicrotasks();
     expect(bufferSources.length).toBe(sourcesBeforeLateArrival);
-
-    // 4. Verify setTtsEnabled(false) mid-speech stops active source & prevents commentator deadlock
-    const lightsOutReqId = mockWorker.generateMessages[3]!.requestId;
-    mockWorker.emit({
-      type: 'audio',
-      requestId: lightsOutReqId,
-      audio: new Float32Array([0.2, -0.2]),
-      samplingRate: 24000,
-    });
-    await flushMicrotasks();
-    const lightsOutSource = bufferSources[bufferSources.length - 1]!;
-    expect(commentator.getState().isSpeaking).toBe(true);
-
-    commentator.setTtsEnabled(false);
-    expect(lightsOutSource.stop).toHaveBeenCalledTimes(1);
-    expect(commentator.getState().isSpeaking).toBe(false);
 
     commentator.dispose();
     neuralTts.dispose();

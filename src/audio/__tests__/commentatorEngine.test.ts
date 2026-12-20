@@ -181,7 +181,7 @@ function makeFocus(overrides: Partial<CameraFocusContext> = {}): CameraFocusCont
 }
 
 describe('Sprint 8 — Camera-Aware English Commentator Engine', () => {
-  it('enforces priority preemption (P1 interrupts P3, P1 never interrupts P1) and anti-overlap gap', () => {
+  it('enforces Finish-Current-Utterance-First policy (never cuts off active P3 for incoming P1), orders queue by priority, and allows explicit user abort', () => {
     let nowMs = 10_000;
     const mock = createMockSpeechSink();
     const engine = createCommentatorEngine({
@@ -203,7 +203,7 @@ describe('Sprint 8 — Camera-Aware English Commentator Engine', () => {
     expect(engine.getState().currentLine?.priority).toBe(3);
     expect(engine.getState().isSpeaking).toBe(true);
 
-    // P1 immediately preempts active P3
+    // P1 queues ahead of P2/P3 WITHOUT cutting off active P3
     nowMs += 200;
     expect(
       engine.enqueue({
@@ -213,33 +213,42 @@ describe('Sprint 8 — Camera-Aware English Commentator Engine', () => {
         pov: 'drone',
       }),
     ).toBe(true);
-    expect(mock.cancelCount()).toBe(1);
-    expect(engine.getState().currentLine?.text).toBe('Priority 1 red flag alert');
-
-    // Another P1 must wait in queue rather than cutting off active P1
-    nowMs += 100;
-    expect(
-      engine.enqueue({
-        text: 'Priority 1 race winner',
-        priority: 1,
-        kind: 'race_winner',
-        pov: 'drone',
-      }),
-    ).toBe(true);
-    expect(engine.getState().currentLine?.text).toBe('Priority 1 red flag alert');
+    expect(mock.cancelCount()).toBe(0);
+    expect(engine.getState().currentLine?.text).toBe('Priority 3 ambient view');
     expect(engine.getState().queueDepth).toBe(1);
 
-    // Complete first P1: still blocked during 600ms inter-line gap
+    // Incoming P2 queues behind P1
+    nowMs += 50;
+    expect(
+      engine.enqueue({
+        text: 'Priority 2 lead change',
+        priority: 2,
+        kind: 'lead_change',
+        pov: 'follow_leader',
+      }),
+    ).toBe(true);
+    expect(mock.cancelCount()).toBe(0);
+    expect(engine.getState().queueDepth).toBe(2);
+
+    // Complete P3 -> inter-line gap -> P1 speaks next (ahead of P2)
     mock.completeActive();
     nowMs += 300;
     engine.tick(nowMs);
     expect(engine.getState().isSpeaking).toBe(false);
 
-    // After inter-line gap, queued P1 speaks
     nowMs += 400;
     engine.tick(nowMs);
     expect(engine.getState().isSpeaking).toBe(true);
-    expect(engine.getState().currentLine?.text).toBe('Priority 1 race winner');
+    expect(engine.getState().currentLine?.text).toBe('Priority 1 red flag alert');
+    expect(engine.getMetrics().midUtteranceAborts).toBe(0);
+    expect(engine.getMetrics().completedUtterances).toBe(1);
+
+    // Explicit user abort cancels active utterance cleanly and increments userAborts
+    engine.abortForUserAction('quit_to_menu');
+    expect(mock.cancelCount()).toBe(1);
+    expect(engine.getState().isSpeaking).toBe(false);
+    expect(engine.getMetrics().userAborts).toBe(1);
+    expect(engine.getMetrics().midUtteranceAborts).toBe(0);
     engine.dispose();
   });
 

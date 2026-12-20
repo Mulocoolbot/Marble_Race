@@ -1,6 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowRight, Award, Trophy } from 'lucide-react';
 import { getAnthemEngine } from '../../audio/anthemEngine';
+import {
+  DEFAULT_TRANSITION_MAX_WAIT_MS,
+  DEFAULT_TRANSITION_MIN_BUFFER_MS,
+  getGlobalCommentatorController,
+} from '../../audio/commentatorEngine';
 import { COUNTRY_BY_CODE } from '../../data/countries';
 import {
   createPodiumScene,
@@ -25,6 +30,7 @@ export interface RacePodiumCeremonyViewProps {
   readonly autoAdvanceMs?: number | null;
   readonly isLoading?: boolean;
   readonly errorMessage?: string | null;
+  readonly onBeforeContinue?: () => Promise<void>;
   readonly onContinue: () => void;
 }
 
@@ -46,12 +52,37 @@ export function RacePodiumCeremonyView({
   autoAdvanceMs = 12_000,
   isLoading = false,
   errorMessage = null,
+  onBeforeContinue,
   onContinue,
 }: RacePodiumCeremonyViewProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const advancingRef = useRef(false);
   const { audioSettings } = useAudioSettingsSlice();
   const [webglUnavailable, setWebglUnavailable] = useState<boolean>(() => !isWebGLAvailable());
   const track = useMemo(() => getTrackForRace(race), [race]);
+
+  const handleContinueGuarded = useCallback(() => {
+    if (advancingRef.current) return;
+    const globalCommentator = getGlobalCommentatorController();
+    const shouldWait = Boolean(onBeforeContinue) || globalCommentator.getState().isSpeaking;
+    if (!shouldWait) {
+      onContinue();
+      return;
+    }
+    advancingRef.current = true;
+    const guard = onBeforeContinue
+      ? onBeforeContinue()
+      : globalCommentator.waitForCurrentUtteranceToFinish({
+          minBufferMs: DEFAULT_TRANSITION_MIN_BUFFER_MS,
+          maxWaitMs: DEFAULT_TRANSITION_MAX_WAIT_MS,
+        });
+    void guard
+      .catch(() => undefined)
+      .then(() => {
+        advancingRef.current = false;
+        onContinue();
+      });
+  }, [onBeforeContinue, onContinue]);
 
   const winners = useMemo<readonly PodiumWinnerEntry[]>(() => {
     const finishOrder = race.result?.finishOrder ?? [];
@@ -143,13 +174,27 @@ export function RacePodiumCeremonyView({
     if (isLoading || errorMessage || !autoAdvanceMs || autoAdvanceMs <= 0) {
       return undefined;
     }
+    let cancelled = false;
     const timer = window.setTimeout(() => {
-      onContinue();
+      const guard = onBeforeContinue
+        ? onBeforeContinue()
+        : getGlobalCommentatorController().waitForCurrentUtteranceToFinish({
+            minBufferMs: DEFAULT_TRANSITION_MIN_BUFFER_MS,
+            maxWaitMs: DEFAULT_TRANSITION_MAX_WAIT_MS,
+          });
+      void guard
+        .catch(() => undefined)
+        .then(() => {
+          if (!cancelled) {
+            onContinue();
+          }
+        });
     }, autoAdvanceMs);
     return () => {
+      cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [autoAdvanceMs, errorMessage, isLoading, onContinue]);
+  }, [autoAdvanceMs, errorMessage, isLoading, onBeforeContinue, onContinue]);
 
   if (isLoading) {
     return (
@@ -257,7 +302,7 @@ export function RacePodiumCeremonyView({
 
         <button
           type="button"
-          onClick={onContinue}
+          onClick={handleContinueGuarded}
           className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#E10600] px-5 text-sm font-bold text-white transition-all duration-150 ease-out hover:bg-[#FF1E17] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
         >
           <span>Continue to Official Results</span>

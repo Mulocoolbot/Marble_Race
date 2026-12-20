@@ -170,7 +170,6 @@ export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): Rac
   let crowdBedFilter: BiquadFilterNode | null = null;
   let noiseBuffer: AudioBuffer | null = null;
   const activeSources: AudioBufferSourceNode[] = [];
-  const activeCommentatorSources = new Set<AudioBufferSourceNode>();
 
   let unlocked = false;
   let muted = options.initialMuted ?? false;
@@ -196,19 +195,6 @@ export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): Rac
       options.initialVolumes?.marbleSfx !== undefined
         ? clampMarbleSfxGain(options.initialVolumes.marbleSfx)
         : DEFAULT_MARBLE_SFX_GAIN,
-  };
-
-  const stopAllCommentatorSources = (): void => {
-    for (const src of activeCommentatorSources) {
-      src.onended = null;
-      try {
-        src.stop();
-        src.disconnect();
-      } catch {
-        // ignore already stopped sources
-      }
-    }
-    activeCommentatorSources.clear();
   };
 
   const applyGains = (): void => {
@@ -374,6 +360,11 @@ export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): Rac
     unlockImpl();
   }
 
+  const getEffectiveCommentatorVolumeImpl = (): number => {
+    if (muted) return 0;
+    return clampUnitGain(volumes.master * volumes.commentator * masterBus.getEffectiveMasterGain());
+  };
+
   return {
     unlock: unlockImpl,
 
@@ -420,10 +411,7 @@ export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): Rac
       };
     },
 
-    getEffectiveCommentatorVolume() {
-      if (muted) return 0;
-      return clampUnitGain(volumes.master * volumes.commentator * masterBus.getEffectiveMasterGain());
-    },
+    getEffectiveCommentatorVolume: getEffectiveCommentatorVolumeImpl,
 
     setCommentatorSpeaking(speaking) {
       if (!ctx || !crowdDuckGain) return;
@@ -437,59 +425,14 @@ export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): Rac
 
     playCommentatorPcm(samples, sampleRate, onEnd) {
       if (disposed || samples.length === 0) return null;
-      if (!ensureGraph() || !ctx || !commentatorGain) return null;
+      if (!ensureGraph()) return null;
 
-      // Guarantee strict single-voice exclusivity on the Web Audio master bus
-      stopAllCommentatorSources();
-
-      if (ctx.state === 'suspended' && !paused) {
-        void ctx.resume().catch(() => {});
-      }
-
-      const safeRate = Math.max(8000, Math.min(96000, Math.round(sampleRate || 24000)));
-      const buffer = ctx.createBuffer(1, samples.length, safeRate);
-      buffer.getChannelData(0).set(samples);
-
-      const source = ctx.createBufferSource();
-      source.buffer = buffer;
-      source.connect(commentatorGain);
-      activeCommentatorSources.add(source);
-
-      let settled = false;
-      const cleanup = (notifyEnd: boolean) => {
-        if (settled) return;
-        settled = true;
-        activeCommentatorSources.delete(source);
-        source.onended = null;
-        try {
-          source.disconnect();
-        } catch {
-          // ignore already disconnected source
-        }
-        if (notifyEnd) {
-          onEnd?.();
-        }
-      };
-
-      source.onended = () => cleanup(true);
-      try {
-        source.start(ctx.currentTime);
-      } catch {
-        cleanup(false);
-        return null;
-      }
-
-      return {
-        stop() {
-          if (settled) return;
-          try {
-            source.stop();
-          } catch {
-            // ignore already stopped source
-          }
-          cleanup(false);
-        },
-      };
+      return masterBus.playPcm(
+        samples,
+        sampleRate,
+        getEffectiveCommentatorVolumeImpl(),
+        onEnd,
+      );
     },
 
     getMasterAudioStream() {
@@ -698,7 +641,6 @@ export function createRaceAudioEngine(options: RaceAudioEngineOptions = {}): Rac
       if (disposed) return;
       disposed = true;
       unsubscribeBus();
-      stopAllCommentatorSources();
       for (const src of activeSources) {
         try {
           src.stop();

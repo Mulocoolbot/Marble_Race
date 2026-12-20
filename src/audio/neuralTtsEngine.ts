@@ -91,6 +91,10 @@ export interface NeuralTtsCacheState {
   readonly workerActive: boolean;
 }
 
+export interface NeuralTtsEngineDisposeOptions {
+  readonly preserveActivePlayback?: boolean;
+}
+
 export interface NeuralTtsEngine {
   initialize(
     onProgress?: (progress: NeuralTtsLoadProgress) => void,
@@ -98,8 +102,9 @@ export interface NeuralTtsEngine {
   ): Promise<NeuralTtsLoadProgress>;
   getProgress(): NeuralTtsLoadProgress;
   getBackend(): NeuralTtsBackend;
+  attachOptions?(options: Pick<NeuralTtsEngineOptions, 'audioEngine' | 'onProgress'>): void;
   asSpeechSink(): CommentatorSpeechSink;
-  dispose(): void;
+  dispose(options?: NeuralTtsEngineDisposeOptions): void;
 }
 
 export const DEFAULT_KOKORO_MODEL_ID = 'onnx-community/Kokoro-82M-v1.0-ONNX';
@@ -120,6 +125,7 @@ let sharedWorkerBackend: 'webgpu' | 'wasm' | null = null;
 let sharedWorkerModelId: string | null = null;
 let sharedWorkerInitPromise: Promise<'webgpu' | 'wasm'> | null = null;
 let workerRequestSeq = 0;
+let globalNeuralTtsSingleton: NeuralTtsEngine | null = null;
 
 export function getNeuralTtsCacheState(): NeuralTtsCacheState {
   if (sharedWorker && sharedWorkerBackend) {
@@ -132,6 +138,10 @@ export function getNeuralTtsCacheState(): NeuralTtsCacheState {
 }
 
 export function resetNeuralTtsCacheForTest(): void {
+  if (globalNeuralTtsSingleton) {
+    globalNeuralTtsSingleton.dispose();
+    globalNeuralTtsSingleton = null;
+  }
   if (sharedWorker) {
     try {
       sharedWorker.terminate();
@@ -325,6 +335,11 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
     fallbackSink.cancel();
   };
 
+  let attachedAudioEngine: Pick<RaceAudioEngine, 'playCommentatorPcm' | 'unlock'> | undefined =
+    options.audioEngine;
+  let attachedOnProgress: ((progress: NeuralTtsLoadProgress) => void) | undefined =
+    options.onProgress;
+
   const emitProgress = (
     next: NeuralTtsLoadProgress,
     extraListener?: (progress: NeuralTtsLoadProgress) => void,
@@ -332,7 +347,7 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
     currentProgress = next;
     status = next.status;
     backend = next.backend;
-    options.onProgress?.(next);
+    attachedOnProgress?.(next);
     extraListener?.(next);
   };
 
@@ -864,7 +879,7 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
     finish: () => void,
     speechOptions?: SpeechSynthesisOptions,
   ): void => {
-    const audioEngine = options.audioEngine;
+    const audioEngine = attachedAudioEngine;
     const handle = audioEngine
       ? audioEngine.playCommentatorPcm(generated.audio, generated.sampling_rate, finish)
       : getAudioMasterBus().playPcm(generated.audio, generated.sampling_rate, volume, finish);
@@ -900,7 +915,12 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
       return backend;
     },
     speak(text, volume, onEnd, speechOptions?: SpeechSynthesisOptions) {
-      stopPlayback();
+      // Never cut off audible playback automatically (Finish-Current-Utterance-First).
+      // Only cancel an orphaned, not-yet-playing worker synthesis request to prevent listener leaks.
+      if (activePlayback === null && activeWorkerReqId !== null) {
+        cancelInFlightWorkerRequest();
+        clearTimer();
+      }
       const token = ++speechToken;
       let settled = false;
       const finish = () => {
@@ -932,7 +952,7 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
       if (
         status === 'ready' &&
         activeWorker &&
-        (options.audioEngine || getAudioMasterBus().isSupported())
+        (attachedAudioEngine || getAudioMasterBus().isSupported())
       ) {
         const worker = activeWorker;
         void wasmQueue
@@ -956,7 +976,7 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
         return;
       }
 
-      if (status === 'ready' && instance && (options.audioEngine || getAudioMasterBus().isSupported())) {
+      if (status === 'ready' && instance && (attachedAudioEngine || getAudioMasterBus().isSupported())) {
         const tts = instance;
         void wasmQueue
           .enqueue(
@@ -1007,13 +1027,38 @@ export function createNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): Neu
     getBackend() {
       return backend;
     },
+    attachOptions(next) {
+      if (next.audioEngine !== undefined) {
+        attachedAudioEngine = next.audioEngine;
+      }
+      if (next.onProgress !== undefined) {
+        attachedOnProgress = next.onProgress;
+      }
+    },
     asSpeechSink() {
       return speechSink;
     },
-    dispose() {
+    dispose(disposeOptions) {
+      if (disposeOptions?.preserveActivePlayback) {
+        attachedAudioEngine = undefined;
+        attachedOnProgress = undefined;
+        return;
+      }
       if (disposed) return;
       disposed = true;
       speechSink.dispose?.();
     },
   };
+}
+
+export function getGlobalNeuralTtsEngine(options: NeuralTtsEngineOptions = {}): NeuralTtsEngine {
+  if (!globalNeuralTtsSingleton) {
+    globalNeuralTtsSingleton = createNeuralTtsEngine(options);
+  } else {
+    globalNeuralTtsSingleton.attachOptions?.({
+      audioEngine: options.audioEngine,
+      onProgress: options.onProgress,
+    });
+  }
+  return globalNeuralTtsSingleton;
 }

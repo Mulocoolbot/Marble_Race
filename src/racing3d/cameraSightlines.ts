@@ -81,19 +81,282 @@ export interface SightlineOcclusionResult {
   readonly firstBlockerName: string | null;
 }
 
+interface BakedMeshChunks {
+  readonly worldVerts: Float32Array;
+  readonly indices: Uint32Array | null;
+  readonly triCount: number;
+  readonly chunkBoxes: Float32Array;
+  readonly chunkSize: number;
+  readonly side: THREE.Side;
+}
+
+const BAKED_MESH_CHUNK_SIZE = 64;
+const BAKED_MESH_MIN_TRIS = 128;
+
 // Module-level reusable scratch objects so raycast verification stays zero-GC
 const _raycaster = new THREE.Raycaster();
 const _scratchOrigin = new THREE.Vector3();
-const _scratchTarget = new THREE.Vector3();
 const _scratchDir = new THREE.Vector3();
-const _scratchBoxHit = new THREE.Vector3();
 const _scratchInstMatrix = new THREE.Matrix4();
 const _scratchInstBox = new THREE.Box3();
-const _scratchTempBox = new THREE.Box3();
 const _scratchInstanceMesh = new THREE.Mesh();
 const _scratchHits: THREE.Intersection[] = [];
 const _occluderWorldBoxCache = new WeakMap<THREE.Object3D, THREE.Box3>();
 const _occluderInstanceBoxesCache = new WeakMap<THREE.InstancedMesh, Float32Array>();
+const _bakedMeshChunksCache = new WeakMap<THREE.Mesh, BakedMeshChunks>();
+
+function rayIntersectsAabbSlab(
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  invDx: number,
+  invDy: number,
+  invDz: number,
+  farDist: number,
+  minX: number,
+  minY: number,
+  minZ: number,
+  maxX: number,
+  maxY: number,
+  maxZ: number,
+): boolean {
+  let tmin = 0;
+  let tmax = farDist;
+  if (dx === 0) {
+    if (ox < minX || ox > maxX) return false;
+  } else {
+    let t1 = (minX - ox) * invDx;
+    let t2 = (maxX - ox) * invDx;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tmin) tmin = t1;
+    if (t2 < tmax) tmax = t2;
+    if (tmin > tmax) return false;
+  }
+  if (dy === 0) {
+    if (oy < minY || oy > maxY) return false;
+  } else {
+    let t1 = (minY - oy) * invDy;
+    let t2 = (maxY - oy) * invDy;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tmin) tmin = t1;
+    if (t2 < tmax) tmax = t2;
+    if (tmin > tmax) return false;
+  }
+  if (dz === 0) {
+    if (oz < minZ || oz > maxZ) return false;
+  } else {
+    let t1 = (minZ - oz) * invDz;
+    let t2 = (maxZ - oz) * invDz;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tmin) tmin = t1;
+    if (t2 < tmax) tmax = t2;
+    if (tmin > tmax) return false;
+  }
+  return true;
+}
+
+function buildBakedMeshChunks(mesh: THREE.Mesh, side: THREE.Side): BakedMeshChunks | null {
+  const posAttr = mesh.geometry.getAttribute('position');
+  if (!posAttr || posAttr.count < 3) return null;
+
+  const indexAttr = mesh.geometry.getIndex();
+  const triCount = indexAttr
+    ? Math.floor(indexAttr.count / 3)
+    : Math.floor(posAttr.count / 3);
+  if (triCount < BAKED_MESH_MIN_TRIS) return null;
+
+  const m = mesh.matrixWorld.elements;
+  const m0 = m[0]!;
+  const m1 = m[1]!;
+  const m2 = m[2]!;
+  const m4 = m[4]!;
+  const m5 = m[5]!;
+  const m6 = m[6]!;
+  const m8 = m[8]!;
+  const m9 = m[9]!;
+  const m10 = m[10]!;
+  const m12 = m[12]!;
+  const m13 = m[13]!;
+  const m14 = m[14]!;
+
+  const vertCount = posAttr.count;
+  const worldVerts = new Float32Array(vertCount * 3);
+  for (let i = 0; i < vertCount; i += 1) {
+    const x = posAttr.getX(i);
+    const y = posAttr.getY(i);
+    const z = posAttr.getZ(i);
+    const vo = i * 3;
+    worldVerts[vo] = m0 * x + m4 * y + m8 * z + m12;
+    worldVerts[vo + 1] = m1 * x + m5 * y + m9 * z + m13;
+    worldVerts[vo + 2] = m2 * x + m6 * y + m10 * z + m14;
+  }
+
+  let indices: Uint32Array | null = null;
+  if (indexAttr) {
+    indices = new Uint32Array(triCount * 3);
+    for (let i = 0; i < triCount * 3; i += 1) {
+      indices[i] = indexAttr.getX(i);
+    }
+  }
+
+  const chunkCount = Math.ceil(triCount / BAKED_MESH_CHUNK_SIZE);
+  const chunkBoxes = new Float32Array(chunkCount * 6);
+  for (let c = 0; c < chunkCount; c += 1) {
+    const startTri = c * BAKED_MESH_CHUNK_SIZE;
+    const endTri = Math.min(triCount, startTri + BAKED_MESH_CHUNK_SIZE);
+    let minX = Infinity;
+    let minY = Infinity;
+    let minZ = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    let maxZ = -Infinity;
+    for (let t = startTri; t < endTri; t += 1) {
+      const base = t * 3;
+      const ia = (indices ? indices[base]! : base) * 3;
+      const ib = (indices ? indices[base + 1]! : base + 1) * 3;
+      const ic = (indices ? indices[base + 2]! : base + 2) * 3;
+      for (const vo of [ia, ib, ic]) {
+        const vx = worldVerts[vo]!;
+        const vy = worldVerts[vo + 1]!;
+        const vz = worldVerts[vo + 2]!;
+        if (vx < minX) minX = vx;
+        if (vy < minY) minY = vy;
+        if (vz < minZ) minZ = vz;
+        if (vx > maxX) maxX = vx;
+        if (vy > maxY) maxY = vy;
+        if (vz > maxZ) maxZ = vz;
+      }
+    }
+    const bo = c * 6;
+    chunkBoxes[bo] = minX;
+    chunkBoxes[bo + 1] = minY;
+    chunkBoxes[bo + 2] = minZ;
+    chunkBoxes[bo + 3] = maxX;
+    chunkBoxes[bo + 4] = maxY;
+    chunkBoxes[bo + 5] = maxZ;
+  }
+
+  return {
+    worldVerts,
+    indices,
+    triCount,
+    chunkBoxes,
+    chunkSize: BAKED_MESH_CHUNK_SIZE,
+    side,
+  };
+}
+
+function rayHitsBakedMeshChunks(
+  baked: BakedMeshChunks,
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  invDx: number,
+  invDy: number,
+  invDz: number,
+  nearDist: number,
+  farDist: number,
+): boolean {
+  const { worldVerts, indices, triCount, chunkBoxes, chunkSize, side } = baked;
+  const chunkCount = chunkBoxes.length / 6;
+  const frontOnly = side === THREE.FrontSide;
+  const backOnly = side === THREE.BackSide;
+
+  for (let c = 0; c < chunkCount; c += 1) {
+    const bo = c * 6;
+    if (
+      !rayIntersectsAabbSlab(
+        ox,
+        oy,
+        oz,
+        dx,
+        dy,
+        dz,
+        invDx,
+        invDy,
+        invDz,
+        farDist,
+        chunkBoxes[bo]!,
+        chunkBoxes[bo + 1]!,
+        chunkBoxes[bo + 2]!,
+        chunkBoxes[bo + 3]!,
+        chunkBoxes[bo + 4]!,
+        chunkBoxes[bo + 5]!,
+      )
+    ) {
+      continue;
+    }
+
+    const startTri = c * chunkSize;
+    const endTri = Math.min(triCount, startTri + chunkSize);
+    for (let tri = startTri; tri < endTri; tri += 1) {
+      const base = tri * 3;
+      const ia = (indices ? indices[base]! : base) * 3;
+      const ib = (indices ? indices[base + 1]! : base + 1) * 3;
+      const ic = (indices ? indices[base + 2]! : base + 2) * 3;
+
+      const ax = worldVerts[ia]!;
+      const ay = worldVerts[ia + 1]!;
+      const az = worldVerts[ia + 2]!;
+      const e1x = worldVerts[ib]! - ax;
+      const e1y = worldVerts[ib + 1]! - ay;
+      const e1z = worldVerts[ib + 2]! - az;
+      const e2x = worldVerts[ic]! - ax;
+      const e2y = worldVerts[ic + 1]! - ay;
+      const e2z = worldVerts[ic + 2]! - az;
+
+      const px = dy * e2z - dz * e2y;
+      const py = dz * e2x - dx * e2z;
+      const pz = dx * e2y - dy * e2x;
+      const det = e1x * px + e1y * py + e1z * pz;
+
+      if (frontOnly) {
+        if (det <= 1e-8) continue;
+      } else if (backOnly) {
+        if (det >= -1e-8) continue;
+      } else if (det > -1e-8 && det < 1e-8) {
+        continue;
+      }
+
+      const invDet = 1 / det;
+      const tx = ox - ax;
+      const ty = oy - ay;
+      const tz = oz - az;
+      const u = (tx * px + ty * py + tz * pz) * invDet;
+      if (u < 0 || u > 1) continue;
+
+      const qx = ty * e1z - tz * e1y;
+      const qy = tz * e1x - tx * e1z;
+      const qz = tx * e1y - ty * e1x;
+      const v = (dx * qx + dy * qy + dz * qz) * invDet;
+      if (v < 0 || u + v > 1) continue;
+
+      const t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+      if (t >= nearDist && t <= farDist) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 const EXCLUDED_OCCLUDER_NAMES = new Set<string>([
   'biome-birds',
@@ -827,6 +1090,12 @@ export function collectOccluderMeshes(roots: readonly THREE.Object3D[]): THREE.O
           const worldBox = new THREE.Box3().copy(obj.geometry.boundingBox).applyMatrix4(obj.matrixWorld);
           _occluderWorldBoxCache.set(obj, worldBox);
         }
+        if (mat && !Array.isArray(mat)) {
+          const baked = buildBakedMeshChunks(obj, mat.side);
+          if (baked) {
+            _bakedMeshChunksCache.set(obj, baked);
+          }
+        }
         occluders.push(obj);
       }
     });
@@ -887,20 +1156,30 @@ export function checkRigSightlineOcclusion(
     };
   }
 
-  _scratchOrigin.set(cameraPos[0], cameraPos[1], cameraPos[2]);
+  const ox = cameraPos[0];
+  const oy = cameraPos[1];
+  const oz = cameraPos[2];
+  _scratchOrigin.set(ox, oy, oz);
   let blockedRays = 0;
   let firstBlockerName: string | null = null;
 
   for (let i = 0; i < sampleTargets.length; i += 1) {
     const tgt = sampleTargets[i]!;
-    _scratchTarget.set(tgt[0], tgt[1], tgt[2]);
-    _scratchDir.subVectors(_scratchTarget, _scratchOrigin);
-    const dist = _scratchDir.length();
+    const rawDx = tgt[0] - ox;
+    const rawDy = tgt[1] - oy;
+    const rawDz = tgt[2] - oz;
+    const dist = Math.hypot(rawDx, rawDy, rawDz);
     if (dist < 0.3) continue;
-    _scratchDir.divideScalar(dist);
+    const invDist = 1 / dist;
+    const dx = rawDx * invDist;
+    const dy = rawDy * invDist;
+    const dz = rawDz * invDist;
+    const invDx = dx !== 0 ? 1 / dx : Infinity;
+    const invDy = dy !== 0 ? 1 / dy : Infinity;
+    const invDz = dz !== 0 ? 1 / dz : Infinity;
+    _scratchDir.set(dx, dy, dz);
 
     const farDist = Math.max(0.25, dist - targetStopMarginM);
-    const farSq = farDist * farDist;
     _raycaster.set(_scratchOrigin, _scratchDir);
     _raycaster.near = 0.2;
     _raycaster.far = farDist;
@@ -908,13 +1187,28 @@ export function checkRigSightlineOcclusion(
     for (let j = 0; j < occluders.length; j += 1) {
       const obj = occluders[j]!;
       const worldBox = _occluderWorldBoxCache.get(obj);
-      if (worldBox && !worldBox.containsPoint(_scratchOrigin)) {
-        if (!_raycaster.ray.intersectBox(worldBox, _scratchBoxHit)) {
-          continue;
-        }
-        if (_scratchOrigin.distanceToSquared(_scratchBoxHit) > farSq) {
-          continue;
-        }
+      if (
+        worldBox &&
+        !rayIntersectsAabbSlab(
+          ox,
+          oy,
+          oz,
+          dx,
+          dy,
+          dz,
+          invDx,
+          invDy,
+          invDz,
+          farDist,
+          worldBox.min.x,
+          worldBox.min.y,
+          worldBox.min.z,
+          worldBox.max.x,
+          worldBox.max.y,
+          worldBox.max.z,
+        )
+      ) {
+        continue;
       }
 
       if (obj instanceof THREE.InstancedMesh) {
@@ -924,12 +1218,29 @@ export function checkRigSightlineOcclusion(
           let instHit = false;
           for (let idx = 0; idx < count; idx += 1) {
             const off = idx * 6;
-            _scratchTempBox.min.set(instBoxes[off]!, instBoxes[off + 1]!, instBoxes[off + 2]!);
-            _scratchTempBox.max.set(instBoxes[off + 3]!, instBoxes[off + 4]!, instBoxes[off + 5]!);
-            if (!_scratchTempBox.containsPoint(_scratchOrigin)) {
-              if (!_raycaster.ray.intersectBox(_scratchTempBox, _scratchBoxHit)) continue;
-              if (_scratchOrigin.distanceToSquared(_scratchBoxHit) > farSq) continue;
+            if (
+              !rayIntersectsAabbSlab(
+                ox,
+                oy,
+                oz,
+                dx,
+                dy,
+                dz,
+                invDx,
+                invDy,
+                invDz,
+                farDist,
+                instBoxes[off]!,
+                instBoxes[off + 1]!,
+                instBoxes[off + 2]!,
+                instBoxes[off + 3]!,
+                instBoxes[off + 4]!,
+                instBoxes[off + 5]!,
+              )
+            ) {
+              continue;
             }
+
             obj.getMatrixAt(idx, _scratchInstMatrix);
             _scratchInstanceMesh.geometry = obj.geometry;
             _scratchInstanceMesh.material = obj.material;
@@ -949,6 +1260,35 @@ export function checkRigSightlineOcclusion(
             if (instHit) break;
           }
           if (instHit) {
+            blockedRays += 1;
+            if (firstBlockerName === null) {
+              firstBlockerName = obj.name || 'unnamed-mesh';
+            }
+            break;
+          }
+          continue;
+        }
+      }
+
+      if (obj instanceof THREE.Mesh) {
+        const baked = _bakedMeshChunksCache.get(obj);
+        if (baked) {
+          if (
+            rayHitsBakedMeshChunks(
+              baked,
+              ox,
+              oy,
+              oz,
+              dx,
+              dy,
+              dz,
+              invDx,
+              invDy,
+              invDz,
+              _raycaster.near,
+              farDist,
+            )
+          ) {
             blockedRays += 1;
             if (firstBlockerName === null) {
               firstBlockerName = obj.name || 'unnamed-mesh';

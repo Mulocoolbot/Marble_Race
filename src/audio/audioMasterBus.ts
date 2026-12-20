@@ -310,10 +310,14 @@ export function createAudioMasterBus(): AudioMasterBus {
       source.connect(gainNode);
       gainNode.connect(inputBus);
 
+      const pcmConsumerToken = {};
+      activeConsumers.add(pcmConsumerToken);
+
       let settled = false;
       const cleanup = (notifyEnd: boolean) => {
         if (settled) return;
         settled = true;
+        activeConsumers.delete(pcmConsumerToken);
         source.onended = null;
         disconnectSafe([source, gainNode]);
         if (notifyEnd) {

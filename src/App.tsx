@@ -1,6 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getAnthemEngine } from './audio/anthemEngine';
 import { getAudioMasterBus, installGlobalAudioUnlock } from './audio/audioMasterBus';
+import { getGlobalCommentatorController } from './audio/commentatorEngine';
 import { getVideoRecorder } from './services/videoRecorder';
 import { AuthModal } from './components/AuthModal';
 import { LogoLoadingScreen } from './components/brand/LogoLoadingScreen';
@@ -10,6 +11,7 @@ import { MobileOrientationGuard } from './components/MobileOrientationGuard';
 import { tryLockLandscapeOrientation } from './components/mobileOrientationHelpers';
 import { E2eBroadcastPreview } from './components/race/E2eBroadcastPreview';
 import { resolveE2eBroadcastPreviewMode } from './components/race/e2eBroadcastPreviewHelper';
+import { LiveSubtitleBar } from './components/race/LiveSubtitleBar';
 import { PostRaceResultFlow } from './components/race/PostRaceResultFlow';
 import { PreRoundStandingsView } from './components/race/PreRoundStandingsView';
 import {
@@ -111,7 +113,9 @@ export function App() {
   } | null>(null);
   const [broadcastFlow, setBroadcastFlow] = useState<BroadcastRoundFlowState>({ kind: 'idle' });
   const anthemEngine = useMemo(() => getAnthemEngine(), []);
+  const globalCommentator = useMemo(() => getGlobalCommentatorController(), []);
   const [anthemState, setAnthemState] = useState(() => anthemEngine.getState());
+  const [globalCommentary, setGlobalCommentary] = useState(() => globalCommentator.getState());
   const timerRef = useRef<number | null>(null);
   const podiumTimingsRef = useRef<Readonly<Record<CountryCode, PodiumFinishTiming>> | undefined>(
     undefined,
@@ -141,10 +145,12 @@ export function App() {
 
   useEffect(() => {
     const unsub = anthemEngine.subscribe(setAnthemState);
+    const unsubCommentator = globalCommentator.subscribe(setGlobalCommentary);
     return () => {
       unsub();
+      unsubCommentator();
     };
-  }, [anthemEngine]);
+  }, [anthemEngine, globalCommentator]);
 
   const isMenuView =
     ui.currentView === 'home' ||
@@ -185,6 +191,7 @@ export function App() {
 
     const handlePageHide = () => {
       anthemEngine.stop();
+      globalCommentator.abortForUserAction('page_unload');
       getVideoRecorder().abortAndReleaseStreams();
     };
 
@@ -211,13 +218,25 @@ export function App() {
       window.removeEventListener('pagehide', handlePageHide);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [anthemEngine, shouldPlayMenuAnthem]);
+  }, [anthemEngine, globalCommentator, shouldPlayMenuAnthem]);
 
   useEffect(() => {
     const masterBus = getAudioMasterBus();
     masterBus.setMasterMuted(audioSettings.masterMuted);
     masterBus.setMasterGain(audioSettings.masterVolume);
+    globalCommentator.setMuted(audioSettings.masterMuted);
+    globalCommentator.setTtsEnabled(audioSettings.commentatorEnabled);
+    globalCommentator.setLocalAiEnabled(audioSettings.localAiCommentaryEnabled);
+  }, [
+    audioSettings.commentatorEnabled,
+    audioSettings.localAiCommentaryEnabled,
+    audioSettings.masterMuted,
+    audioSettings.masterVolume,
+    globalCommentator,
+  ]);
 
+  useEffect(() => {
+    const masterBus = getAudioMasterBus();
     const effectiveMuted = audioSettings.masterMuted || !audioSettings.anthemEnabled;
     anthemEngine.setVolume(audioSettings.anthemVolume);
     if (anthemEngine.getState().muted !== effectiveMuted) {
@@ -242,7 +261,6 @@ export function App() {
     audioSettings.anthemEnabled,
     audioSettings.anthemVolume,
     audioSettings.masterMuted,
-    audioSettings.masterVolume,
     broadcastFlow.kind,
     pendingOpening,
     shouldPlayMenuAnthem,
@@ -260,6 +278,7 @@ export function App() {
       }
       const storeState = useGameStore.getState();
       if (storeState.currentView === 'live_race') {
+        globalCommentator.abortForUserAction('quit_to_menu');
         storeState.cancelLiveRace();
         return;
       }
@@ -290,7 +309,7 @@ export function App() {
     return () => {
       window.removeEventListener('popstate', handlePopState);
     };
-  }, [anthemEngine, broadcastFlow.kind, pendingOpening]);
+  }, [anthemEngine, broadcastFlow.kind, globalCommentator, pendingOpening]);
 
   const prevHistoryOverlayRef = useRef<string>('home');
   useEffect(() => {
@@ -380,17 +399,20 @@ export function App() {
   const { closeAuthModal } = auth;
 
   const handleGoHome = useCallback(() => {
+    globalCommentator.abortForUserAction('quit_to_menu');
     navigateTo('home');
-  }, [navigateTo]);
+  }, [globalCommentator, navigateTo]);
 
   const handleGoMainMenu = useCallback(() => {
+    globalCommentator.abortForUserAction('quit_to_menu');
     void tryLockLandscapeOrientation();
     navigateTo('main_menu');
-  }, [navigateTo]);
+  }, [globalCommentator, navigateTo]);
 
   const handleBackToSlots = useCallback(() => {
+    globalCommentator.abortForUserAction('quit_to_menu');
     navigateTo('slots');
-  }, [navigateTo]);
+  }, [globalCommentator, navigateTo]);
 
   const handleOpenCountries = useCallback(() => {
     navigateTo('countries');
@@ -784,6 +806,19 @@ export function App() {
         anthemEngine={anthemEngine}
         onComplete={handleCompleteOpening}
       />
+
+      {ui.currentView !== 'live_race' && globalCommentary.currentLine !== null && (
+        <div
+          data-testid="global-commentator-subtitle"
+          className="pointer-events-none fixed inset-x-3 bottom-3 z-40 mx-auto max-w-xl"
+        >
+          <LiveSubtitleBar
+            commentary={globalCommentary}
+            activePov={globalCommentary.currentLine.pov}
+            muted={audioSettings.masterMuted}
+          />
+        </div>
+      )}
     </div>
   );
 }

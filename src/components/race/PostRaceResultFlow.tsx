@@ -3,8 +3,9 @@ import { ArrowRight, CheckCircle2, Flag, Mic, ShieldAlert, Trophy, Zap } from 'l
 import {
   buildTrackRecordCommentaryLines,
   COMMENTATOR_PERSONAS,
-  createCommentatorEngine,
-  type CommentatorEngine,
+  DEFAULT_TRANSITION_MAX_WAIT_MS,
+  DEFAULT_TRANSITION_MIN_BUFFER_MS,
+  getGlobalCommentatorController,
 } from '../../audio/commentatorEngine';
 import { COUNTRY_BY_CODE } from '../../data/countries';
 import { getTrackForRace } from '../../racing3d/tracks';
@@ -73,7 +74,7 @@ export function PostRaceResultFlow({
   const [step, setStep] = useState<'match_result' | 'updated_standings'>('match_result');
   const [wipeTriggerKey, setWipeTriggerKey] = useState(`post-result-${race.id}`);
   const [wipeLabel, setWipeLabel] = useState('OFFICIAL RACE CLASSIFICATION');
-  const trackRecordCommentatorRef = useRef<CommentatorEngine | null>(null);
+  const advancingRef = useRef(false);
 
   const track = getTrackForRace(race);
   const result = race.result;
@@ -98,16 +99,10 @@ export function PostRaceResultFlow({
 
   useEffect(() => {
     if (!trackRecordBreak?.isNewRecord) {
-      trackRecordCommentatorRef.current = null;
       return undefined;
     }
-    const engine = createCommentatorEngine({
-      trackName: trackRecordBreak.trackName || track.name,
-      hostLocation: track.hostLocation,
-      racerRoster,
-    });
-    trackRecordCommentatorRef.current = engine;
-    engine.announceTrackRecord({
+    const globalCommentator = getGlobalCommentatorController();
+    globalCommentator.announceTrackRecord({
       trackName: trackRecordBreak.trackName || track.name,
       racerCode: trackRecordBreak.countryCode,
       racerName: trackRecordBreak.racerName,
@@ -115,24 +110,51 @@ export function PostRaceResultFlow({
       previousMs: trackRecordBreak.previousMs,
       weather: trackRecordBreak.weather,
     });
-    const tickTimer = window.setInterval(() => {
-      engine.tick();
-    }, 250);
-    return () => {
-      window.clearInterval(tickTimer);
-      if (trackRecordCommentatorRef.current === engine) {
-        trackRecordCommentatorRef.current = null;
-      }
-      engine.dispose();
-    };
-  }, [racerRoster, track.hostLocation, track.name, trackRecordBreak]);
+    return undefined;
+  }, [track.name, trackRecordBreak]);
 
   const advanceToStandings = useCallback(() => {
-    if (step === 'updated_standings') return;
-    setWipeLabel('UPDATED OVERALL STANDINGS');
-    setWipeTriggerKey(`post-standings-${race.id}`);
-    setStep('updated_standings');
+    if (step === 'updated_standings' || advancingRef.current) return;
+    const commit = () => {
+      advancingRef.current = false;
+      setWipeLabel('UPDATED OVERALL STANDINGS');
+      setWipeTriggerKey(`post-standings-${race.id}`);
+      setStep('updated_standings');
+    };
+    const globalCommentator = getGlobalCommentatorController();
+    if (globalCommentator.getState().isSpeaking) {
+      advancingRef.current = true;
+      void globalCommentator
+        .waitForCurrentUtteranceToFinish({
+          minBufferMs: DEFAULT_TRANSITION_MIN_BUFFER_MS,
+          maxWaitMs: DEFAULT_TRANSITION_MAX_WAIT_MS,
+        })
+        .catch(() => undefined)
+        .then(commit);
+      return;
+    }
+    commit();
   }, [race.id, step]);
+
+  const handleFinishGuarded = useCallback(() => {
+    if (advancingRef.current) return;
+    const globalCommentator = getGlobalCommentatorController();
+    if (!globalCommentator.getState().isSpeaking) {
+      onFinish();
+      return;
+    }
+    advancingRef.current = true;
+    void globalCommentator
+      .waitForCurrentUtteranceToFinish({
+        minBufferMs: DEFAULT_TRANSITION_MIN_BUFFER_MS,
+        maxWaitMs: DEFAULT_TRANSITION_MAX_WAIT_MS,
+      })
+      .catch(() => undefined)
+      .then(() => {
+        advancingRef.current = false;
+        onFinish();
+      });
+  }, [onFinish]);
 
   useEffect(() => {
     if (step !== 'match_result' || !autoAdvanceMs || autoAdvanceMs <= 0) {
@@ -140,15 +162,18 @@ export function PostRaceResultFlow({
     }
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      const commentator = trackRecordCommentatorRef.current;
-      const guard = commentator
-        ? commentator.waitForSpeechFinishWithBuffer(2000, 7000)
-        : Promise.resolve();
-      void guard
+      const globalCommentator = getGlobalCommentatorController();
+      void globalCommentator
+        .waitForCurrentUtteranceToFinish({
+          minBufferMs: DEFAULT_TRANSITION_MIN_BUFFER_MS,
+          maxWaitMs: DEFAULT_TRANSITION_MAX_WAIT_MS,
+        })
         .catch(() => undefined)
         .then(() => {
           if (!cancelled) {
-            advanceToStandings();
+            setWipeLabel('UPDATED OVERALL STANDINGS');
+            setWipeTriggerKey(`post-standings-${race.id}`);
+            setStep('updated_standings');
           }
         });
     }, autoAdvanceMs);
@@ -156,7 +181,7 @@ export function PostRaceResultFlow({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [advanceToStandings, autoAdvanceMs, step]);
+  }, [autoAdvanceMs, race.id, step]);
 
   const fastestLapCountry = fastestLapCode ? COUNTRY_BY_CODE[fastestLapCode] : undefined;
   const fastestLapRacer = fastestLapCode
@@ -497,7 +522,7 @@ export function PostRaceResultFlow({
 
               <button
                 type="button"
-                onClick={onFinish}
+                onClick={handleFinishGuarded}
                 className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#E10600] px-5 text-sm font-bold text-white transition-all duration-150 ease-out hover:bg-[#FF1E17] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E10600]"
               >
                 <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
